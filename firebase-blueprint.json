@@ -1,0 +1,332 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile and sync preferences root document.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the profile owner."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown in profile and header."
+        },
+        "email": {
+          "type": "string",
+          "description": "Private Google account email address (UID-restricted PII)."
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional avatar URL."
+        },
+        "language": {
+          "type": "string",
+          "enum": ["VI", "EN"],
+          "description": "Preferred app language."
+        },
+        "dataSaverMode": {
+          "type": "boolean",
+          "description": "Limits background cloud sync on metered connections."
+        },
+        "autoSyncEnabled": {
+          "type": "boolean",
+          "description": "Automatically flushes offline queue when network recovers."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "displayName", "language", "createdAt", "updatedAt"]
+    },
+    "CloudNote": {
+      "title": "CloudNote",
+      "description": "User-authored quick note or client-side encrypted vault note.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Note title."
+        },
+        "content": {
+          "type": "string",
+          "description": "Plaintext or client-side AES-GCM encrypted body."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["GENERAL", "WORK", "STUDY", "IDEA", "VAULT"],
+          "description": "Note category."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether note is pinned to top."
+        },
+        "encrypted": {
+          "type": "boolean",
+          "description": "Whether content is client-side encrypted before cloud upload."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Whether note is archived."
+        },
+        "clientUpdatedAt": {
+          "type": "integer",
+          "description": "Client epoch millis used for deterministic conflict resolution."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["userId", "title", "content", "category", "pinned", "encrypted", "archived", "clientUpdatedAt", "createdAt", "updatedAt"]
+    },
+    "CloudTodo": {
+      "title": "CloudTodo",
+      "description": "Personal task, deadline, and reminder item.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Task title."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional task details."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Completion state."
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["LOW", "MEDIUM", "HIGH"],
+          "description": "Task priority."
+        },
+        "dueAt": {
+          "type": "integer",
+          "description": "Due date epoch millis or 0."
+        },
+        "reminderAt": {
+          "type": "integer",
+          "description": "Reminder epoch millis or 0."
+        },
+        "category": {
+          "type": "string",
+          "description": "Personal tag or category."
+        },
+        "clientUpdatedAt": {
+          "type": "integer",
+          "description": "Client epoch millis for LWW conflict detection."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["userId", "title", "note", "completed", "priority", "dueAt", "reminderAt", "category", "clientUpdatedAt", "createdAt", "updatedAt"]
+    },
+    "CloudExpense": {
+      "title": "CloudExpense",
+      "description": "Personal income or expense transaction entry.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Transaction description."
+        },
+        "amountVnd": {
+          "type": "integer",
+          "description": "Amount in VND."
+        },
+        "entryType": {
+          "type": "string",
+          "enum": ["EXPENSE", "INCOME"],
+          "description": "Expense or income."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["FOOD", "TRANSPORT", "BILLS", "SHOPPING", "HEALTH", "SALARY", "OTHER"],
+          "description": "Spending/income category."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional memo."
+        },
+        "occurredAt": {
+          "type": "integer",
+          "description": "Transaction timestamp epoch millis."
+        },
+        "clientUpdatedAt": {
+          "type": "integer",
+          "description": "Client edit timestamp epoch millis."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["userId", "title", "amountVnd", "entryType", "category", "note", "occurredAt", "clientUpdatedAt", "createdAt", "updatedAt"]
+    },
+    "CloudToolHistory": {
+      "title": "CloudToolHistory",
+      "description": "Sanitized execution summary for a utility tool run.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "toolId": {
+          "type": "string",
+          "description": "Tool identifier."
+        },
+        "toolName": {
+          "type": "string",
+          "description": "Localized tool name."
+        },
+        "category": {
+          "type": "string",
+          "description": "Tool category identifier."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Sanitized short summary without secrets."
+        },
+        "success": {
+          "type": "boolean",
+          "description": "Execution outcome."
+        },
+        "durationMs": {
+          "type": "integer",
+          "description": "Execution duration in milliseconds."
+        },
+        "ranAt": {
+          "type": "integer",
+          "description": "Client execution epoch millis."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["userId", "toolId", "toolName", "category", "summary", "success", "durationMs", "ranAt", "createdAt", "updatedAt"]
+    },
+    "CloudSettings": {
+      "title": "CloudSettings",
+      "description": "User cloud-synced preferences and pinned tools.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "language": {
+          "type": "string",
+          "enum": ["VI", "EN"],
+          "description": "Language setting."
+        },
+        "dataSaverMode": {
+          "type": "boolean",
+          "description": "Data saver toggle."
+        },
+        "autoSyncEnabled": {
+          "type": "boolean",
+          "description": "Auto-sync toggle."
+        },
+        "monthlyBudgetVnd": {
+          "type": "integer",
+          "description": "Monthly expense budget target."
+        },
+        "pinnedToolIds": {
+          "type": "array",
+          "description": "Pinned tool IDs (max 20)."
+        },
+        "aiDefaultModel": {
+          "type": "string",
+          "description": "Preferred AI model name."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["userId", "language", "dataSaverMode", "autoSyncEnabled", "monthlyBudgetVnd", "pinnedToolIds", "aiDefaultModel", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile scoped strictly to owner UID."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/CloudNote" },
+      "description": "Synced quick notes and encrypted vault notes for a user."
+    },
+    "/users/{userId}/todos/{todoId}": {
+      "schema": { "$ref": "#/entities/CloudTodo" },
+      "description": "Synced personal tasks and reminders for a user."
+    },
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/CloudExpense" },
+      "description": "Synced personal income/expense entries for a user."
+    },
+    "/users/{userId}/tool_history/{historyId}": {
+      "schema": { "$ref": "#/entities/CloudToolHistory" },
+      "description": "Synced sanitized utility execution history for a user."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CloudSettings" },
+      "description": "Synced user preferences document (preferences)."
+    }
+  }
+}

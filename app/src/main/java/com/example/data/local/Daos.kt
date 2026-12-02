@@ -1,0 +1,272 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface UserDao {
+  @Query("SELECT * FROM users ORDER BY createdAt ASC")
+  fun observeAll(): Flow<List<UserEntity>>
+
+  @Query("SELECT * FROM users WHERE username = :username LIMIT 1")
+  suspend fun findByUsername(username: String): UserEntity?
+
+  @Query("SELECT * FROM users WHERE id = :id LIMIT 1")
+  suspend fun findById(id: Long): UserEntity?
+
+  @Query("SELECT COUNT(*) FROM users WHERE role = 'super_admin'")
+  suspend fun countSuperAdmins(): Int
+
+  @Query("SELECT COUNT(*) FROM users WHERE role = 'super_admin'")
+  fun observeSuperAdminCount(): Flow<Int>
+
+  @Insert(onConflict = OnConflictStrategy.ABORT)
+  suspend fun insert(user: UserEntity): Long
+
+  @Update
+  suspend fun update(user: UserEntity)
+}
+
+@Dao
+interface SessionDao {
+  @Query("SELECT * FROM sessions WHERE isRevoked = 0 ORDER BY createdAt DESC")
+  fun observeActiveSessions(): Flow<List<SessionEntity>>
+
+  @Query("SELECT * FROM sessions WHERE token = :token AND isRevoked = 0 LIMIT 1")
+  suspend fun findActiveByToken(token: String): SessionEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(session: SessionEntity)
+
+  @Query("UPDATE sessions SET isRevoked = 1 WHERE token = :token")
+  suspend fun revokeToken(token: String)
+
+  @Query("UPDATE sessions SET isRevoked = 1 WHERE userId = :userId")
+  suspend fun revokeUserSessions(userId: Long)
+}
+
+@Dao
+interface LicenseDao {
+  @Query("SELECT * FROM license_plans ORDER BY priceVnd ASC")
+  fun observePlans(): Flow<List<LicensePlanEntity>>
+
+  @Query("SELECT * FROM license_plans WHERE code = :code LIMIT 1")
+  suspend fun findPlan(code: String): LicensePlanEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertPlan(plan: LicensePlanEntity)
+
+  @Query("SELECT * FROM user_licenses WHERE userId = :userId AND isRevoked = 0 ORDER BY activatedAt DESC LIMIT 1")
+  fun observeLatestLicense(userId: Long): Flow<UserLicenseEntity?>
+
+  @Query("SELECT * FROM user_licenses WHERE userId = :userId ORDER BY activatedAt DESC")
+  fun observeLicenseHistory(userId: Long): Flow<List<UserLicenseEntity>>
+
+  @Query("SELECT * FROM user_licenses ORDER BY activatedAt DESC")
+  fun observeAllLicenses(): Flow<List<UserLicenseEntity>>
+
+  @Query("SELECT * FROM user_licenses WHERE userId = :userId AND isRevoked = 0 ORDER BY activatedAt DESC LIMIT 1")
+  suspend fun getActiveLicenseForUser(userId: Long): UserLicenseEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertLicense(lic: UserLicenseEntity): Long
+
+  @Update
+  suspend fun updateLicense(lic: UserLicenseEntity)
+
+  @Query("UPDATE user_licenses SET isRevoked = 1 WHERE userId = :userId AND isRevoked = 0")
+  suspend fun revokeActiveForUser(userId: Long)
+}
+
+@Dao
+interface PaymentDao {
+  @Query("SELECT * FROM activation_codes ORDER BY createdAt DESC")
+  fun observeCodes(): Flow<List<ActivationCodeEntity>>
+
+  @Query("SELECT * FROM activation_codes WHERE codeHash = :hash LIMIT 1")
+  suspend fun findCode(hash: String): ActivationCodeEntity?
+
+  @Insert(onConflict = OnConflictStrategy.ABORT)
+  suspend fun insertCode(code: ActivationCodeEntity)
+
+  @Update
+  suspend fun updateCode(code: ActivationCodeEntity)
+
+  @Query("SELECT * FROM payment_requests ORDER BY createdAt DESC")
+  fun observeAllPayments(): Flow<List<PaymentRequestEntity>>
+
+  @Query("SELECT * FROM payment_requests WHERE userId = :userId ORDER BY createdAt DESC")
+  fun observeUserPayments(userId: Long): Flow<List<PaymentRequestEntity>>
+
+  @Query("SELECT * FROM payment_requests WHERE userId = :userId AND campaignId = :campaignId AND createdAt > :sinceMs LIMIT 1")
+  suspend fun findRecentCampaignClaim(userId: Long, campaignId: Long, sinceMs: Long): PaymentRequestEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertPayment(req: PaymentRequestEntity): Long
+
+  @Update
+  suspend fun updatePayment(req: PaymentRequestEntity)
+
+  @Query("SELECT * FROM campaigns ORDER BY id ASC")
+  fun observeCampaigns(): Flow<List<CampaignEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertCampaign(campaign: CampaignEntity): Long
+}
+
+@Dao
+interface ToolDao {
+  @Query("SELECT * FROM tool_configs")
+  fun observeConfigs(): Flow<List<ToolConfigEntity>>
+
+  @Query("SELECT * FROM tool_configs WHERE toolId = :toolId LIMIT 1")
+  suspend fun findConfig(toolId: String): ToolConfigEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertConfig(config: ToolConfigEntity)
+
+  @Query("SELECT * FROM tool_history WHERE userId = :userId ORDER BY timestamp DESC LIMIT 100")
+  fun observeUserHistory(userId: Long): Flow<List<ToolHistoryEntity>>
+
+  @Query("SELECT * FROM tool_history ORDER BY timestamp DESC LIMIT 200")
+  fun observeAllHistory(): Flow<List<ToolHistoryEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertHistory(entry: ToolHistoryEntity)
+
+  @Query("DELETE FROM tool_history WHERE userId = :userId")
+  suspend fun clearHistory(userId: Long)
+}
+
+@Dao
+interface AiDao {
+  @Query("SELECT * FROM ai_key_configs ORDER BY providerId ASC")
+  fun observeConfigs(): Flow<List<AiKeyConfigEntity>>
+
+  @Query("SELECT * FROM ai_key_configs WHERE providerId = :providerId LIMIT 1")
+  suspend fun findConfig(providerId: String): AiKeyConfigEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertConfig(config: AiKeyConfigEntity)
+
+  @Query("DELETE FROM ai_key_configs WHERE providerId = :providerId")
+  suspend fun deleteConfig(providerId: String)
+
+  @Query("UPDATE ai_key_configs SET isDefault = (providerId = :providerId)")
+  suspend fun setDefaultProvider(providerId: String)
+
+  @Query("UPDATE ai_key_configs SET isFallback = (providerId = :providerId)")
+  suspend fun setFallbackProvider(providerId: String)
+
+  @Query("SELECT * FROM ai_messages WHERE userId = :userId ORDER BY timestamp ASC")
+  fun observeMessages(userId: Long): Flow<List<AiMessageEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertMessage(msg: AiMessageEntity): Long
+
+  @Update
+  suspend fun updateMessage(msg: AiMessageEntity)
+
+  @Query("DELETE FROM ai_messages WHERE userId = :userId")
+  suspend fun clearMessages(userId: Long)
+}
+
+@Dao
+interface SystemDao {
+  @Query("SELECT * FROM plugins ORDER BY installedAt DESC")
+  fun observePlugins(): Flow<List<PluginEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertPlugin(plugin: PluginEntity)
+
+  @Query("DELETE FROM plugins WHERE id = :id")
+  suspend fun deletePlugin(id: String)
+
+  @Query("SELECT * FROM notifications ORDER BY createdAt DESC")
+  fun observeNotifications(): Flow<List<NotificationEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertNotification(notification: NotificationEntity)
+
+  @Query("UPDATE notifications SET isRead = 1")
+  suspend fun markAllRead()
+
+  @Query("SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT 300")
+  fun observeAuditLogs(): Flow<List<AuditLogEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertAudit(log: AuditLogEntity)
+}
+
+@Dao
+interface PersonalDao {
+  // Notes
+  @Query("SELECT * FROM personal_notes WHERE ownerKey = :ownerKey AND syncStatus != 'PENDING_DELETE' ORDER BY pinned DESC, updatedAt DESC")
+  fun observeNotes(ownerKey: String): Flow<List<PersonalNoteEntity>>
+
+  @Query("SELECT * FROM personal_notes WHERE ownerKey = :ownerKey")
+  suspend fun getAllNotesOnce(ownerKey: String): List<PersonalNoteEntity>
+
+  @Query("SELECT * FROM personal_notes WHERE id = :id LIMIT 1")
+  suspend fun findNote(id: String): PersonalNoteEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertNote(note: PersonalNoteEntity)
+
+  @Query("DELETE FROM personal_notes WHERE id = :id")
+  suspend fun deleteNoteHard(id: String)
+
+  @Query("DELETE FROM personal_notes WHERE ownerKey = :ownerKey")
+  suspend fun clearNotesForOwner(ownerKey: String)
+
+  @Query("UPDATE personal_notes SET ownerKey = :newOwner, syncStatus = 'PENDING_UPSERT' WHERE ownerKey = 'guest'")
+  suspend fun migrateGuestNotesTo(newOwner: String)
+
+  // Todos
+  @Query("SELECT * FROM personal_todos WHERE ownerKey = :ownerKey AND syncStatus != 'PENDING_DELETE' ORDER BY completed ASC, dueAt ASC, updatedAt DESC")
+  fun observeTodos(ownerKey: String): Flow<List<PersonalTodoEntity>>
+
+  @Query("SELECT * FROM personal_todos WHERE ownerKey = :ownerKey")
+  suspend fun getAllTodosOnce(ownerKey: String): List<PersonalTodoEntity>
+
+  @Query("SELECT * FROM personal_todos WHERE id = :id LIMIT 1")
+  suspend fun findTodo(id: String): PersonalTodoEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertTodo(todo: PersonalTodoEntity)
+
+  @Query("DELETE FROM personal_todos WHERE id = :id")
+  suspend fun deleteTodoHard(id: String)
+
+  @Query("DELETE FROM personal_todos WHERE ownerKey = :ownerKey")
+  suspend fun clearTodosForOwner(ownerKey: String)
+
+  @Query("UPDATE personal_todos SET ownerKey = :newOwner, syncStatus = 'PENDING_UPSERT' WHERE ownerKey = 'guest'")
+  suspend fun migrateGuestTodosTo(newOwner: String)
+
+  // Expenses
+  @Query("SELECT * FROM personal_expenses WHERE ownerKey = :ownerKey AND syncStatus != 'PENDING_DELETE' ORDER BY occurredAt DESC")
+  fun observeExpenses(ownerKey: String): Flow<List<PersonalExpenseEntity>>
+
+  @Query("SELECT * FROM personal_expenses WHERE ownerKey = :ownerKey")
+  suspend fun getAllExpensesOnce(ownerKey: String): List<PersonalExpenseEntity>
+
+  @Query("SELECT * FROM personal_expenses WHERE id = :id LIMIT 1")
+  suspend fun findExpense(id: String): PersonalExpenseEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertExpense(expense: PersonalExpenseEntity)
+
+  @Query("DELETE FROM personal_expenses WHERE id = :id")
+  suspend fun deleteExpenseHard(id: String)
+
+  @Query("DELETE FROM personal_expenses WHERE ownerKey = :ownerKey")
+  suspend fun clearExpensesForOwner(ownerKey: String)
+
+  @Query("UPDATE personal_expenses SET ownerKey = :newOwner, syncStatus = 'PENDING_UPSERT' WHERE ownerKey = 'guest'")
+  suspend fun migrateGuestExpensesTo(newOwner: String)
+}

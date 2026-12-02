@@ -1,0 +1,6 @@
+{
+  "name": "Vuz Tool",
+  "description": "Vuz Tool — Modern Dark Cyberpunk multi-tool ecosystem with 67 network, security, system, developer, file, and diagnostic tools, multi-provider BYOK AI Assistant, RBAC, licensing, and audit center.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

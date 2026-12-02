@@ -1,0 +1,205 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.language in ['VI', 'EN'] &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 120)) &&
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             (!('dataSaverMode' in data) || data.dataSaverMode is bool) &&
+             (!('autoSyncEnabled' in data) || data.autoSyncEnabled is bool);
+    }
+
+    function isValidNote(data, userId) {
+      return data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.content is string && data.content.size() <= 20000 &&
+             data.category in ['GENERAL', 'WORK', 'STUDY', 'IDEA', 'VAULT'] &&
+             data.pinned is bool &&
+             data.encrypted is bool &&
+             data.archived is bool &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0;
+    }
+
+    function isValidTodo(data, userId) {
+      return data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.note is string && data.note.size() <= 1000 &&
+             data.completed is bool &&
+             data.priority in ['LOW', 'MEDIUM', 'HIGH'] &&
+             data.dueAt is int && data.dueAt >= 0 &&
+             data.reminderAt is int && data.reminderAt >= 0 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0;
+    }
+
+    function isValidExpense(data, userId) {
+      return data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.amountVnd is int && data.amountVnd >= 0 && data.amountVnd <= 1000000000000 &&
+             data.entryType in ['EXPENSE', 'INCOME'] &&
+             data.category in ['FOOD', 'TRANSPORT', 'BILLS', 'SHOPPING', 'HEALTH', 'SALARY', 'OTHER'] &&
+             data.note is string && data.note.size() <= 500 &&
+             data.occurredAt is int && data.occurredAt >= 0 &&
+             data.clientUpdatedAt is int && data.clientUpdatedAt >= 0;
+    }
+
+    function isValidToolHistory(data, userId) {
+      return data.userId == userId &&
+             data.toolId is string && data.toolId.size() >= 1 && data.toolId.size() <= 80 &&
+             data.toolName is string && data.toolName.size() >= 1 && data.toolName.size() <= 120 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             data.summary is string && data.summary.size() <= 500 &&
+             data.success is bool &&
+             data.durationMs is int && data.durationMs >= 0 &&
+             data.ranAt is int && data.ranAt >= 0;
+    }
+
+    function isValidSettings(data, userId) {
+      return data.userId == userId &&
+             data.language in ['VI', 'EN'] &&
+             data.dataSaverMode is bool &&
+             data.autoSyncEnabled is bool &&
+             data.monthlyBudgetVnd is int && data.monthlyBudgetVnd >= 0 && data.monthlyBudgetVnd <= 1000000000000 &&
+             data.pinnedToolIds is list && data.pinnedToolIds.size() <= 20 &&
+             (data.pinnedToolIds.size() == 0 || (data.pinnedToolIds[0] is string && data.pinnedToolIds[0].size() <= 80)) &&
+             data.aiDefaultModel is string && data.aiDefaultModel.size() >= 1 && data.aiDefaultModel.size() <= 80;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId) && isOwner(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'language', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'language', 'dataSaverMode', 'autoSyncEnabled', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isValidId(userId) && isOwner(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'language', 'dataSaverMode', 'autoSyncEnabled', 'updatedAt']);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /notes/{noteId} {
+        allow get: if isValidId(userId) && isValidId(noteId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) && isValidId(noteId) && isOwner(userId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'content', 'category', 'pinned', 'encrypted', 'archived', 'clientUpdatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'content', 'category', 'pinned', 'encrypted', 'archived', 'clientUpdatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidNote(incoming(), userId);
+
+        allow update: if isValidId(userId) && isValidId(noteId) && isOwner(userId) &&
+                         isValidNote(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'pinned', 'encrypted', 'archived', 'clientUpdatedAt', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(noteId) && isOwner(userId);
+      }
+
+      match /todos/{todoId} {
+        allow get: if isValidId(userId) && isValidId(todoId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) && isValidId(todoId) && isOwner(userId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'note', 'completed', 'priority', 'dueAt', 'reminderAt', 'category', 'clientUpdatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'note', 'completed', 'priority', 'dueAt', 'reminderAt', 'category', 'clientUpdatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidTodo(incoming(), userId);
+
+        allow update: if isValidId(userId) && isValidId(todoId) && isOwner(userId) &&
+                         isValidTodo(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'note', 'completed', 'priority', 'dueAt', 'reminderAt', 'category', 'clientUpdatedAt', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(todoId) && isOwner(userId);
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isValidId(userId) && isValidId(expenseId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) && isValidId(expenseId) && isOwner(userId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'amountVnd', 'entryType', 'category', 'note', 'occurredAt', 'clientUpdatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'amountVnd', 'entryType', 'category', 'note', 'occurredAt', 'clientUpdatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidExpense(incoming(), userId);
+
+        allow update: if isValidId(userId) && isValidId(expenseId) && isOwner(userId) &&
+                         isValidExpense(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'amountVnd', 'entryType', 'category', 'note', 'occurredAt', 'clientUpdatedAt', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(expenseId) && isOwner(userId);
+      }
+
+      match /tool_history/{historyId} {
+        allow get: if isValidId(userId) && isValidId(historyId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) && isValidId(historyId) && isOwner(userId) &&
+                         incoming().keys().hasAll(['userId', 'toolId', 'toolName', 'category', 'summary', 'success', 'durationMs', 'ranAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'toolId', 'toolName', 'category', 'summary', 'success', 'durationMs', 'ranAt', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidToolHistory(incoming(), userId);
+
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(historyId) && isOwner(userId);
+      }
+
+      match /settings/{settingId} {
+        allow get: if isValidId(userId) && settingId == 'preferences' && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId) && settingId == 'preferences' && isOwner(userId) &&
+                         incoming().keys().hasAll(['userId', 'language', 'dataSaverMode', 'autoSyncEnabled', 'monthlyBudgetVnd', 'pinnedToolIds', 'aiDefaultModel', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'language', 'dataSaverMode', 'autoSyncEnabled', 'monthlyBudgetVnd', 'pinnedToolIds', 'aiDefaultModel', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidSettings(incoming(), userId);
+
+        allow update: if isValidId(userId) && settingId == 'preferences' && isOwner(userId) &&
+                         isValidSettings(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['language', 'dataSaverMode', 'autoSyncEnabled', 'monthlyBudgetVnd', 'pinnedToolIds', 'aiDefaultModel', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && settingId == 'preferences' && isOwner(userId);
+      }
+    }
+  }
+}

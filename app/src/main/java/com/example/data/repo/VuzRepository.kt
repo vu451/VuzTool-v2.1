@@ -1,0 +1,974 @@
+package com.example.data.repo
+
+import android.content.Context
+import android.os.Build
+import com.example.data.local.*
+import com.example.data.model.*
+import com.example.data.remote.AiCompletionResponse
+import com.example.data.remote.AiProviderClient
+import com.example.data.remote.FirebaseAiService
+import com.example.data.remote.FirebaseAiStreamEvent
+import com.example.data.remote.VuzServerClient
+import com.example.security.CryptoVault
+import com.example.tools.ToolDefinitions
+import com.example.tools.ToolEngine
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import org.json.JSONArray
+import org.json.JSONObject
+
+class VuzRepository(private val context: Context) {
+  val db: VuzDatabase = VuzDatabase.getInstance(context)
+  val prefs: AppPreferences = AppPreferences(context)
+  val toolEngine: ToolEngine = ToolEngine(context)
+  val aiClient: AiProviderClient = AiProviderClient()
+  val firebaseAi: FirebaseAiService = FirebaseAiService()
+  val serverClient: VuzServerClient = VuzServerClient()
+  val personalRepo: PersonalSyncRepository = PersonalSyncRepository(context, db, prefs)
+
+  val deviceId: String by lazy { CryptoVault.computeDeviceId(context) }
+
+  private val reservedUsernames = setOf("root", "system", "administrator", "null", "undefined")
+  private val usernameRegex = Regex("^[A-Za-z0-9_.]{3,32}$")
+
+  companion object {
+    @Volatile private var instance: VuzRepository? = null
+    fun shared(context: Context): VuzRepository =
+      instance ?: synchronized(this) {
+        instance ?: VuzRepository(context.applicationContext).also { instance = it }
+      }
+  }
+
+  suspend fun initialize() {
+    VuzDatabase.seedDefaultsIfEmpty(db)
+  }
+
+  // ==================== OBSERVERS ====================
+  fun observeSettings(): Flow<SystemSettingsState> = prefs.settingsFlow
+  fun observeSuperAdminCount(): Flow<Int> = db.userDao().observeSuperAdminCount()
+  fun observeAllUsers(): Flow<List<UserEntity>> = db.userDao().observeAll()
+  fun observeActiveSessions(): Flow<List<SessionEntity>> = db.sessionDao().observeActiveSessions()
+  fun observePlans(): Flow<List<LicensePlanEntity>> = db.licenseDao().observePlans()
+  fun observeAllLicenses(): Flow<List<UserLicenseEntity>> = db.licenseDao().observeAllLicenses()
+  fun observeUserLicense(userId: Long): Flow<UserLicenseEntity?> = db.licenseDao().observeLatestLicense(userId)
+  fun observeUserLicenseHistory(userId: Long): Flow<List<UserLicenseEntity>> = db.licenseDao().observeLicenseHistory(userId)
+  fun observeCodes(): Flow<List<ActivationCodeEntity>> = db.paymentDao().observeCodes()
+  fun observeAllPayments(): Flow<List<PaymentRequestEntity>> = db.paymentDao().observeAllPayments()
+  fun observeUserPayments(userId: Long): Flow<List<PaymentRequestEntity>> = db.paymentDao().observeUserPayments(userId)
+  fun observeCampaigns(): Flow<List<CampaignEntity>> = db.paymentDao().observeCampaigns()
+  fun observeToolConfigs(): Flow<List<ToolConfigEntity>> = db.toolDao().observeConfigs()
+  fun observeToolHistory(userId: Long): Flow<List<ToolHistoryEntity>> = db.toolDao().observeUserHistory(userId)
+  fun observeAllToolHistory(): Flow<List<ToolHistoryEntity>> = db.toolDao().observeAllHistory()
+  fun observeAiConfigs(): Flow<List<AiKeyConfigEntity>> = db.aiDao().observeConfigs()
+  fun observeAiMessages(userId: Long): Flow<List<AiMessageEntity>> = db.aiDao().observeMessages(userId)
+  fun observePlugins(): Flow<List<PluginEntity>> = db.systemDao().observePlugins()
+  fun observeNotifications(): Flow<List<NotificationEntity>> = db.systemDao().observeNotifications()
+  fun observeAuditLogs(): Flow<List<AuditLogEntity>> = db.systemDao().observeAuditLogs()
+
+  // ==================== AUTH & RBAC ====================
+  suspend fun restoreSession(): AuthSessionState? {
+    val token = prefs.settingsFlow.first().currentSessionToken
+    if (token.isBlank()) return null
+    val session = db.sessionDao().findActiveByToken(token) ?: return null
+    if (session.expiresAt < System.currentTimeMillis()) {
+      db.sessionDao().revokeToken(token)
+      prefs.setSessionToken("")
+      return null
+    }
+    val user = db.userDao().findById(session.userId) ?: return null
+    if (user.isLocked) {
+      db.sessionDao().revokeToken(token)
+      prefs.setSessionToken("")
+      return null
+    }
+    return toAuthState(user, session.token)
+  }
+
+  suspend fun createInitialSuperAdmin(usernameRaw: String, password: String): Result<Pair<AuthSessionState, List<String>>> {
+    val username = usernameRaw.trim()
+    if (!usernameRegex.matches(username) || username.lowercase() in reservedUsernames) {
+      return Result.failure(IllegalArgumentException("Tên đăng nhập 3-32 ký tự (chữ/số/_ .) và không dùng tên hệ thống."))
+    }
+    CryptoVault.passwordProblem(password, username)?.let {
+      return Result.failure(IllegalArgumentException(it))
+    }
+    // Enforce strictly ONE Super Admin
+    if (db.userDao().countSuperAdmins() > 0) {
+      audit("system", "superadmin.blocked_duplicate", username, "Attempted second Super Admin", "ALERT")
+      return Result.failure(IllegalStateException("Hệ thống chỉ cho phép duy nhất 1 Super Admin."))
+    }
+    val recoveryCodes = CryptoVault.generateRecoveryCodes(4)
+    val recoveryHashes = recoveryCodes.joinToString(",") { CryptoVault.sha256Hex(it) }
+    val allPerms = AdminPermission.entries.joinToString(",") { it.key }
+    val user = UserEntity(
+      username = username,
+      pwHash = CryptoVault.hashPassword(password),
+      role = UserRole.SUPER_ADMIN.dbValue,
+      permissionsCsv = allPerms,
+      recoveryHashesCsv = recoveryHashes,
+    )
+    val userId = db.userDao().insert(user)
+    grantLicenseInternal(userId, PlanType.LIFETIME.code, "system_bootstrap")
+    val session = createSession(user.copy(id = userId))
+    audit(username, "superadmin.create", username, "Initial Super Admin bootstrapped", "INFO")
+    return Result.success(session to recoveryCodes)
+  }
+
+  suspend fun registerFreeUser(usernameRaw: String, password: String): Result<Pair<AuthSessionState, List<String>>> {
+    val username = usernameRaw.trim()
+    if (!usernameRegex.matches(username) || username.lowercase() in reservedUsernames) {
+      return Result.failure(IllegalArgumentException("Tên đăng nhập 3-32 ký tự (chữ/số/_ .) và không dùng tên hệ thống."))
+    }
+    CryptoVault.passwordProblem(password, username)?.let {
+      return Result.failure(IllegalArgumentException(it))
+    }
+    if (db.userDao().findByUsername(username) != null) {
+      return Result.failure(IllegalArgumentException("Tên người dùng đã tồn tại."))
+    }
+    val recoveryCodes = CryptoVault.generateRecoveryCodes(4)
+    val user = UserEntity(
+      username = username,
+      pwHash = CryptoVault.hashPassword(password),
+      role = UserRole.USER.dbValue,
+      permissionsCsv = "",
+      recoveryHashesCsv = recoveryCodes.joinToString(",") { CryptoVault.sha256Hex(it) },
+    )
+    val userId = db.userDao().insert(user)
+    grantLicenseInternal(userId, PlanType.FREE.code, "self_register")
+    val session = createSession(user.copy(id = userId))
+    audit(username, "user.register", username, "Self-registered Free account", "INFO")
+    return Result.success(session to recoveryCodes)
+  }
+
+  suspend fun login(usernameRaw: String, password: String): Result<AuthSessionState> {
+    val username = usernameRaw.trim()
+    val user = db.userDao().findByUsername(username)
+      ?: return Result.failure(IllegalArgumentException("Sai tên đăng nhập hoặc mật khẩu."))
+
+    if (user.isLocked) {
+      audit(username, "auth.login_blocked_locked", username, "Account locked", "WARN")
+      return Result.failure(IllegalStateException("Tài khoản đã bị khóa bởi quản trị viên."))
+    }
+    val now = System.currentTimeMillis()
+    if (user.lockoutUntil > now) {
+      val remainSec = ((user.lockoutUntil - now) / 1000L).coerceAtLeast(1)
+      return Result.failure(IllegalStateException("Tạm khóa đăng nhập do nhập sai nhiều lần. Thử lại sau ${remainSec}s."))
+    }
+    if (!CryptoVault.verifyPassword(password, user.pwHash)) {
+      val attempts = user.failedAttempts + 1
+      val lockUntil = if (attempts >= 5) now + 60_000L else 0L
+      db.userDao().update(user.copy(failedAttempts = attempts, lockoutUntil = lockUntil))
+      audit(username, "auth.login_failed", username, "Attempt #$attempts", if (attempts >= 5) "ALERT" else "WARN")
+      return Result.failure(IllegalArgumentException("Sai tên đăng nhập hoặc mật khẩu ($attempts/5)."))
+    }
+
+    db.userDao().update(user.copy(failedAttempts = 0, lockoutUntil = 0L))
+    val session = createSession(user)
+    audit(username, "auth.login", username, "Device $deviceId", "INFO")
+    return Result.success(session)
+  }
+
+  suspend fun recoverPassword(usernameRaw: String, recoveryCodeRaw: String, newPassword: String): Result<Unit> {
+    val username = usernameRaw.trim()
+    val user = db.userDao().findByUsername(username)
+      ?: return Result.failure(IllegalArgumentException("Không tìm thấy tài khoản."))
+    CryptoVault.passwordProblem(newPassword, username)?.let {
+      return Result.failure(IllegalArgumentException(it))
+    }
+    val codeHash = CryptoVault.sha256Hex(recoveryCodeRaw.trim().uppercase())
+    val existingHashes = user.recoveryHashesCsv.split(",").filter { it.isNotBlank() }.toMutableList()
+    if (codeHash !in existingHashes) {
+      audit(username, "auth.recovery_failed", username, "Invalid recovery code", "WARN")
+      return Result.failure(IllegalArgumentException("Mã khôi phục không hợp lệ hoặc đã dùng."))
+    }
+    existingHashes.remove(codeHash)
+    db.userDao().update(
+      user.copy(
+        pwHash = CryptoVault.hashPassword(newPassword),
+        recoveryHashesCsv = existingHashes.joinToString(","),
+        failedAttempts = 0,
+        lockoutUntil = 0L,
+      )
+    )
+    db.sessionDao().revokeUserSessions(user.id)
+    audit(username, "auth.recovery_success", username, "Password reset via one-time code", "INFO")
+    return Result.success(Unit)
+  }
+
+  suspend fun logout(session: AuthSessionState) {
+    db.sessionDao().revokeToken(session.sessionToken)
+    prefs.setSessionToken("")
+    audit(session.username, "auth.logout", session.username, "Session closed", "INFO")
+  }
+
+  private suspend fun createSession(user: UserEntity): AuthSessionState {
+    val token = CryptoVault.generateToken(32)
+    val now = System.currentTimeMillis()
+    val entity = SessionEntity(
+      token = token,
+      userId = user.id,
+      username = user.username,
+      deviceId = deviceId,
+      deviceName = "${Build.MANUFACTURER} ${Build.MODEL}",
+      createdAt = now,
+      expiresAt = now + 14L * 86_400_000L,
+    )
+    db.sessionDao().insert(entity)
+    prefs.setSessionToken(token)
+    return toAuthState(user, token)
+  }
+
+  private fun toAuthState(user: UserEntity, token: String): AuthSessionState {
+    val role = UserRole.fromDb(user.role)
+    val perms = if (role == UserRole.SUPER_ADMIN) {
+      AdminPermission.entries.toSet()
+    } else if (role == UserRole.ADMIN) {
+      user.permissionsCsv.split(",").mapNotNull { key ->
+        AdminPermission.entries.firstOrNull { it.key == key.trim() }
+      }.toSet()
+    } else {
+      emptySet()
+    }
+    return AuthSessionState(user.id, user.username, role, perms, token, deviceId)
+  }
+
+  // ==================== ADMIN RBAC GUARDED ACTIONS ====================
+  suspend fun createAdmin(
+    actor: AuthSessionState,
+    usernameRaw: String,
+    password: String,
+    permissions: Set<AdminPermission>,
+  ): Result<Unit> {
+    if (actor.role != UserRole.SUPER_ADMIN) {
+      audit(actor.username, "rbac.denied_create_admin", usernameRaw, "Non-super-admin attempted admin creation", "ALERT")
+      return Result.failure(SecurityException("Chỉ Super Admin mới có quyền tạo Admin."))
+    }
+    val username = usernameRaw.trim()
+    if (!usernameRegex.matches(username) || username.lowercase() in reservedUsernames) {
+      return Result.failure(IllegalArgumentException("Tên đăng nhập không hợp lệ."))
+    }
+    CryptoVault.passwordProblem(password, username)?.let {
+      return Result.failure(IllegalArgumentException(it))
+    }
+    if (db.userDao().findByUsername(username) != null) {
+      return Result.failure(IllegalArgumentException("Tên người dùng đã tồn tại."))
+    }
+    val recovery = CryptoVault.generateRecoveryCodes(4).joinToString(",") { CryptoVault.sha256Hex(it) }
+    val entity = UserEntity(
+      username = username,
+      pwHash = CryptoVault.hashPassword(password),
+      role = UserRole.ADMIN.dbValue,
+      permissionsCsv = permissions.joinToString(",") { it.key },
+      recoveryHashesCsv = recovery,
+    )
+    val id = db.userDao().insert(entity)
+    grantLicenseInternal(id, PlanType.LIFETIME.code, actor.username)
+    audit(actor.username, "admin.create", username, "Perms=${permissions.map { it.key }}", "INFO")
+    return Result.success(Unit)
+  }
+
+  suspend fun setUserLocked(actor: AuthSessionState, targetUserId: Long, locked: Boolean): Result<Unit> {
+    if (!hasPerm(actor, AdminPermission.USERS_MANAGE)) return denied(actor, "users.lock")
+    val target = db.userDao().findById(targetUserId) ?: return Result.failure(IllegalArgumentException("User not found"))
+    val targetRole = UserRole.fromDb(target.role)
+    if (targetRole == UserRole.SUPER_ADMIN) return Result.failure(SecurityException("Không thể khóa Super Admin."))
+    if (targetRole == UserRole.ADMIN && actor.role != UserRole.SUPER_ADMIN) {
+      return Result.failure(SecurityException("Admin thường không được tác động Admin khác."))
+    }
+    db.userDao().update(target.copy(isLocked = locked))
+    if (locked) db.sessionDao().revokeUserSessions(target.id)
+    audit(actor.username, if (locked) "user.lock" else "user.unlock", target.username, "Updated lock=$locked", "WARN")
+    return Result.success(Unit)
+  }
+
+  suspend fun updateAdminPermissions(
+    actor: AuthSessionState,
+    targetUserId: Long,
+    permissions: Set<AdminPermission>,
+  ): Result<Unit> {
+    if (actor.role != UserRole.SUPER_ADMIN) return denied(actor, "admin.perms")
+    val target = db.userDao().findById(targetUserId) ?: return Result.failure(IllegalArgumentException("User not found"))
+    if (UserRole.fromDb(target.role) != UserRole.ADMIN) {
+      return Result.failure(IllegalArgumentException("Chỉ phân quyền cho tài khoản Admin."))
+    }
+    db.userDao().update(target.copy(permissionsCsv = permissions.joinToString(",") { it.key }))
+    audit(actor.username, "admin.perms_update", target.username, permissions.joinToString(",") { it.key }, "INFO")
+    return Result.success(Unit)
+  }
+
+  suspend fun revokeSession(actor: AuthSessionState, token: String): Result<Unit> {
+    if (!hasPerm(actor, AdminPermission.USERS_MANAGE)) return denied(actor, "session.revoke")
+    db.sessionDao().revokeToken(token)
+    audit(actor.username, "session.revoke", token.take(10), "Session revoked", "WARN")
+    return Result.success(Unit)
+  }
+
+  // ==================== LICENSING & DEVICE BINDING ====================
+  suspend fun evaluateLicense(userId: Long): LicenseStatusSummary {
+    val lic = db.licenseDao().getActiveLicenseForUser(userId)
+    val freePlan = db.licenseDao().findPlan(PlanType.FREE.code)
+    if (lic == null) {
+      return LicenseStatusSummary(
+        planCode = PlanType.FREE.code,
+        planNameVi = freePlan?.nameVi ?: "Miễn phí",
+        planNameEn = freePlan?.nameEn ?: "Free",
+        isActive = true,
+        isOfflineGraceValid = true,
+        deviceBound = false,
+        deviceId = deviceId,
+        expiresAt = null,
+        offlineGraceUntil = Long.MAX_VALUE,
+        transferCount = 0,
+        maxTransfers = 1,
+        anomalyDetected = false,
+        allowedCategories = parseCategories(freePlan?.allowedCategoriesCsv),
+      )
+    }
+
+    val plan = db.licenseDao().findPlan(lic.planCode) ?: freePlan
+    val now = System.currentTimeMillis()
+    val payload = licensePayload(lic.userId, lic.planCode, lic.deviceId, lic.expiresAt, lic.offlineGraceUntil)
+    val signatureValid = CryptoVault.verifyLicensePayload(payload, lic.signatureHmac)
+    val notExpired = lic.expiresAt == null || lic.expiresAt > now
+    val graceValid = now <= lic.offlineGraceUntil
+    val sameDevice = lic.deviceId == deviceId
+    val anomaly = !signatureValid || !sameDevice || lic.anomalyFlag
+
+    if (!signatureValid && !lic.anomalyFlag) {
+      db.licenseDao().updateLicense(lic.copy(anomalyFlag = true))
+      audit("system", "license.tamper_detected", "user:$userId", "HMAC signature mismatch", "ALERT")
+    }
+
+    val effectiveActive = !lic.isRevoked && signatureValid && notExpired && graceValid && sameDevice
+    return LicenseStatusSummary(
+      planCode = lic.planCode,
+      planNameVi = plan?.nameVi ?: lic.planCode,
+      planNameEn = plan?.nameEn ?: lic.planCode,
+      isActive = effectiveActive,
+      isOfflineGraceValid = graceValid,
+      deviceBound = true,
+      deviceId = lic.deviceId,
+      expiresAt = lic.expiresAt,
+      offlineGraceUntil = lic.offlineGraceUntil,
+      transferCount = lic.transferCount,
+      maxTransfers = plan?.maxDeviceTransfers ?: 3,
+      anomalyDetected = anomaly,
+      allowedCategories = if (effectiveActive) parseCategories(plan?.allowedCategoriesCsv) else parseCategories(freePlan?.allowedCategoriesCsv),
+    )
+  }
+
+  suspend fun transferLicenseToThisDevice(session: AuthSessionState): Result<Unit> {
+    val lic = db.licenseDao().getActiveLicenseForUser(session.userId)
+      ?: return Result.failure(IllegalArgumentException("Không có giấy phép để chuyển thiết bị."))
+    val plan = db.licenseDao().findPlan(lic.planCode)
+    val maxTransfers = plan?.maxDeviceTransfers ?: 3
+    if (lic.deviceId == deviceId) return Result.success(Unit)
+    if (lic.transferCount >= maxTransfers) {
+      audit(session.username, "license.transfer_limit", lic.planCode, "Exceeded $maxTransfers transfers", "ALERT")
+      return Result.failure(IllegalStateException("Vượt giới hạn chuyển thiết bị ($maxTransfers lần). Liên hệ Admin để đặt lại."))
+    }
+    val graceHours = plan?.offlineGraceHours ?: prefs.settingsFlow.first().offlineGraceHoursDefault
+    val graceUntil = System.currentTimeMillis() + graceHours * 3_600_000L
+    val payload = licensePayload(lic.userId, lic.planCode, deviceId, lic.expiresAt, graceUntil)
+    db.licenseDao().updateLicense(
+      lic.copy(
+        deviceId = deviceId,
+        transferCount = lic.transferCount + 1,
+        offlineGraceUntil = graceUntil,
+        lastVerifiedAt = System.currentTimeMillis(),
+        signatureHmac = CryptoVault.signLicensePayload(payload),
+        anomalyFlag = false,
+      )
+    )
+    audit(session.username, "license.device_transfer", lic.planCode, "Bound to $deviceId", "INFO")
+    return Result.success(Unit)
+  }
+
+  suspend fun refreshOfflineGrace(session: AuthSessionState): Result<Unit> {
+    val lic = db.licenseDao().getActiveLicenseForUser(session.userId) ?: return Result.success(Unit)
+    val plan = db.licenseDao().findPlan(lic.planCode)
+    val graceHours = plan?.offlineGraceHours ?: prefs.settingsFlow.first().offlineGraceHoursDefault
+    val graceUntil = System.currentTimeMillis() + graceHours * 3_600_000L
+    val payload = licensePayload(lic.userId, lic.planCode, lic.deviceId, lic.expiresAt, graceUntil)
+    db.licenseDao().updateLicense(
+      lic.copy(
+        lastVerifiedAt = System.currentTimeMillis(),
+        offlineGraceUntil = graceUntil,
+        signatureHmac = CryptoVault.signLicensePayload(payload),
+      )
+    )
+    return Result.success(Unit)
+  }
+
+  suspend fun adminResetDeviceBinding(actor: AuthSessionState, targetUserId: Long): Result<Unit> {
+    if (!hasPerm(actor, AdminPermission.LICENSES_MANAGE)) return denied(actor, "license.reset_device")
+    val lic = db.licenseDao().getActiveLicenseForUser(targetUserId)
+      ?: return Result.failure(IllegalArgumentException("Người dùng chưa có giấy phép."))
+    val payload = licensePayload(lic.userId, lic.planCode, deviceId, lic.expiresAt, lic.offlineGraceUntil)
+    db.licenseDao().updateLicense(
+      lic.copy(
+        deviceId = deviceId,
+        transferCount = 0,
+        anomalyFlag = false,
+        signatureHmac = CryptoVault.signLicensePayload(payload),
+      )
+    )
+    audit(actor.username, "license.reset_device", "user:$targetUserId", "Reset transfer count & binding", "INFO")
+    return Result.success(Unit)
+  }
+
+  suspend fun adminGrantOrRevokeLicense(
+    actor: AuthSessionState,
+    targetUserId: Long,
+    planCode: String?,
+  ): Result<Unit> {
+    if (!hasPerm(actor, AdminPermission.LICENSES_MANAGE)) return denied(actor, "license.manage")
+    if (planCode == null) {
+      db.licenseDao().revokeActiveForUser(targetUserId)
+      audit(actor.username, "license.revoke", "user:$targetUserId", "Revoked active license", "WARN")
+    } else {
+      grantLicenseInternal(targetUserId, planCode, actor.username)
+    }
+    return Result.success(Unit)
+  }
+
+  suspend fun savePlan(actor: AuthSessionState, plan: LicensePlanEntity): Result<Unit> {
+    if (actor.role != UserRole.SUPER_ADMIN) return denied(actor, "plan.edit")
+    db.licenseDao().upsertPlan(plan)
+    audit(actor.username, "plan.update", plan.code, "Price=${plan.priceVnd}, Days=${plan.durationDays}, Grace=${plan.offlineGraceHours}h", "INFO")
+    return Result.success(Unit)
+  }
+
+  // ==================== PAYMENTS, CODES & LINK CAMPAIGNS ====================
+  suspend fun generateActivationCode(actor: AuthSessionState, planCode: String, durationDays: Int): Result<String> {
+    if (!hasPerm(actor, AdminPermission.CODES_MANAGE)) return denied(actor, "codes.generate")
+    val rawCode = CryptoVault.generateActivationCode()
+    db.paymentDao().insertCode(
+      ActivationCodeEntity(
+        codeHash = CryptoVault.sha256Hex(rawCode),
+        codePreview = rawCode.take(8) + "••••" + rawCode.takeLast(4),
+        planCode = planCode,
+        durationDays = durationDays,
+        createdBy = actor.username,
+      )
+    )
+    audit(actor.username, "code.generate", planCode, "Days=$durationDays (${rawCode.take(8)}...)", "INFO")
+    return Result.success(rawCode)
+  }
+
+  suspend fun redeemActivationCode(session: AuthSessionState, rawCode: String): Result<String> {
+    val normalized = rawCode.trim().uppercase()
+    val code = db.paymentDao().findCode(CryptoVault.sha256Hex(normalized))
+      ?: return Result.failure(IllegalArgumentException("Mã kích hoạt không tồn tại."))
+    if (code.isRevoked || code.usedBy != null) {
+      audit(session.username, "code.redeem_duplicate", code.codePreview, "Attempted reused/revoked code", "WARN")
+      return Result.failure(IllegalStateException("Mã kích hoạt đã được sử dụng hoặc bị thu hồi."))
+    }
+    db.paymentDao().updateCode(code.copy(usedBy = session.username, usedAt = System.currentTimeMillis()))
+    grantLicenseInternal(session.userId, code.planCode, "code:${code.codePreview}", overrideDays = code.durationDays)
+    db.paymentDao().insertPayment(
+      PaymentRequestEntity(
+        userId = session.userId,
+        username = session.username,
+        planCode = code.planCode,
+        amountVnd = 0L,
+        method = "ACTIVATION_CODE",
+        transferRef = code.codePreview,
+        status = "APPROVED",
+        note = "Redeemed activation code",
+        resolvedBy = "system",
+        resolvedAt = System.currentTimeMillis(),
+      )
+    )
+    audit(session.username, "code.redeem", code.planCode, code.codePreview, "INFO")
+    return Result.success("Kích hoạt thành công gói ${code.planCode}!")
+  }
+
+  suspend fun submitBankTransferRequest(session: AuthSessionState, planCode: String): Result<PaymentRequestEntity> {
+    val plan = db.licenseDao().findPlan(planCode)
+      ?: return Result.failure(IllegalArgumentException("Gói không tồn tại."))
+    val ref = "VUZ-${session.username.uppercase().take(6)}-${CryptoVault.generateToken(3).uppercase().take(5)}"
+    val req = PaymentRequestEntity(
+      userId = session.userId,
+      username = session.username,
+      planCode = plan.code,
+      amountVnd = plan.priceVnd,
+      method = "BANK_TRANSFER",
+      transferRef = ref,
+      status = "PENDING",
+      note = "Chờ đối chiếu sao kê (không nhận ảnh chụp).",
+    )
+    val id = db.paymentDao().insertPayment(req)
+    audit(session.username, "payment.request", ref, "Plan=${plan.code}, Amount=${plan.priceVnd}", "INFO")
+    return Result.success(req.copy(id = id))
+  }
+
+  suspend fun claimLinkCampaign(session: AuthSessionState, campaign: CampaignEntity, verificationCode: String): Result<String> {
+    if (!campaign.isActive) return Result.failure(IllegalStateException("Chiến dịch đang tạm dừng."))
+    val sinceMs = System.currentTimeMillis() - campaign.cooldownHours * 3_600_000L
+    if (db.paymentDao().findRecentCampaignClaim(session.userId, campaign.id, sinceMs) != null) {
+      audit(session.username, "campaign.cooldown_hit", campaign.name, "Anti-spam cooldown active", "WARN")
+      return Result.failure(IllegalStateException("Bạn đã nhận thưởng chiến dịch này gần đây. Thử lại sau ${campaign.cooldownHours}h."))
+    }
+    val ref = "LNK-${campaign.id}-${verificationCode.trim().take(12).ifBlank { CryptoVault.generateToken(3).uppercase() }}"
+    db.paymentDao().insertPayment(
+      PaymentRequestEntity(
+        userId = session.userId,
+        username = session.username,
+        planCode = campaign.rewardPlanCode,
+        amountVnd = 0L,
+        method = "LINK_CAMPAIGN",
+        transferRef = ref,
+        campaignId = campaign.id,
+        status = "PENDING",
+        note = "Chờ Admin / Webhook xác minh vượt liên kết (${campaign.stepsCount} bước).",
+      )
+    )
+    audit(session.username, "campaign.claim", campaign.name, ref, "INFO")
+    return Result.success("Đã gửi yêu cầu xác minh ($ref). Quản trị viên sẽ duyệt sau khi đối chiếu.")
+  }
+
+  suspend fun resolvePayment(actor: AuthSessionState, paymentId: Long, approve: Boolean): Result<Unit> {
+    if (!hasPerm(actor, AdminPermission.PAYMENTS_CONFIRM)) return denied(actor, "payment.resolve")
+    val list = db.paymentDao().observeAllPayments().first()
+    val req = list.firstOrNull { it.id == paymentId } ?: return Result.failure(IllegalArgumentException("Không tìm thấy giao dịch."))
+    if (req.status != "PENDING") return Result.failure(IllegalStateException("Giao dịch đã được xử lý."))
+    val now = System.currentTimeMillis()
+    db.paymentDao().updatePayment(
+      req.copy(
+        status = if (approve) "APPROVED" else "REJECTED",
+        resolvedBy = actor.username,
+        resolvedAt = now,
+      )
+    )
+    if (approve) {
+      grantLicenseInternal(req.userId, req.planCode, "payment:${req.transferRef}")
+    }
+    audit(actor.username, if (approve) "payment.approve" else "payment.reject", req.transferRef, "User=${req.username}, Plan=${req.planCode}", "INFO")
+    return Result.success(Unit)
+  }
+
+  suspend fun saveCampaign(actor: AuthSessionState, campaign: CampaignEntity): Result<Unit> {
+    if (actor.role != UserRole.SUPER_ADMIN) return denied(actor, "campaign.edit")
+    db.paymentDao().upsertCampaign(campaign)
+    audit(actor.username, "campaign.save", campaign.name, "Reward=${campaign.rewardPlanCode}", "INFO")
+    return Result.success(Unit)
+  }
+
+  // ==================== TOOLS & PLUGINS ====================
+  suspend fun runTool(
+    session: AuthSessionState,
+    toolId: String,
+    params: Map<String, String>,
+  ): ToolExecutionResult {
+    val def = ToolDefinitions.find(toolId)
+      ?: return ToolExecutionResult(toolId, false, "Tool không tồn tại: $toolId")
+    val cfg = db.toolDao().findConfig(toolId)
+    if (cfg != null && !cfg.isEnabled) {
+      return ToolExecutionResult(toolId, false, "Công cụ đã bị quản trị viên tạm tắt.")
+    }
+    val lic = evaluateLicense(session.userId)
+    if (def.category !in lic.allowedCategories && session.role == UserRole.USER) {
+      return ToolExecutionResult(toolId, false, "Gói hiện tại (${lic.planCode}) không bao gồm nhóm ${def.category.labelVi}.")
+    }
+
+    val res = toolEngine.executeTool(toolId, params) { prompt ->
+      val aiResp = sendAiPrompt(session, AiMode.CHAT, prompt, saveToChat = false)
+      aiResp.text
+    }
+
+    val newCount = (cfg?.runCount ?: 0) + 1
+    db.toolDao().upsertConfig(
+      (cfg ?: ToolConfigEntity(toolId = toolId)).copy(runCount = newCount, lastRunAt = System.currentTimeMillis())
+    )
+    // Never store secret tool inputs (like passwords or TOTP secrets) in history
+    val safeParams = params.filterKeys { k ->
+      def.params.none { it.key == k && it.isSecret }
+    }
+    db.toolDao().insertHistory(
+      ToolHistoryEntity(
+        userId = session.userId,
+        toolId = def.id,
+        toolName = def.nameVi,
+        category = def.category.id,
+        paramsJson = JSONObject(safeParams).toString(),
+        outputSummary = res.summary,
+        rawOutput = if (def.aiCallable) res.rawOutput.take(2500) else "(output hidden from log for privacy)",
+        success = res.success,
+        durationMs = res.durationMs,
+      )
+    )
+    return res
+  }
+
+  suspend fun toggleFavoriteTool(toolId: String) {
+    val cur = db.toolDao().findConfig(toolId) ?: ToolConfigEntity(toolId = toolId)
+    db.toolDao().upsertConfig(cur.copy(isFavorite = !cur.isFavorite))
+  }
+
+  suspend fun setToolEnabled(actor: AuthSessionState, toolId: String, enabled: Boolean): Result<Unit> {
+    if (!hasPerm(actor, AdminPermission.TOOLS_MANAGE)) return denied(actor, "tool.toggle")
+    val cur = db.toolDao().findConfig(toolId) ?: ToolConfigEntity(toolId = toolId)
+    db.toolDao().upsertConfig(cur.copy(isEnabled = enabled))
+    audit(actor.username, "tool.toggle", toolId, "enabled=$enabled", "INFO")
+    return Result.success(Unit)
+  }
+
+  suspend fun installPlugin(actor: AuthSessionState, id: String, name: String, desc: String, workflowJson: String): Result<Unit> {
+    val cleanId = id.trim().lowercase().replace(Regex("[^a-z0-9_]"), "_")
+    require(cleanId.isNotBlank() && name.isNotBlank()) { "Plugin ID and name required" }
+    val sha = CryptoVault.sha256Hex(workflowJson)
+    db.systemDao().upsertPlugin(
+      PluginEntity(
+        id = cleanId,
+        name = name.trim(),
+        version = "1.0.0",
+        description = desc.trim(),
+        author = actor.username,
+        category = "custom",
+        sha256 = sha,
+        workflowJson = workflowJson,
+        isTrusted = false,
+        isEnabled = false,
+      )
+    )
+    audit(actor.username, "plugin.install", cleanId, "SHA256=${sha.take(12)} (untrusted)", "INFO")
+    return Result.success(Unit)
+  }
+
+  suspend fun setPluginTrust(actor: AuthSessionState, plugin: PluginEntity, trust: Boolean): Result<Unit> {
+    val actualHash = CryptoVault.sha256Hex(plugin.workflowJson)
+    if (actualHash != plugin.sha256) {
+      audit(actor.username, "plugin.hash_mismatch", plugin.id, "Integrity mismatch!", "ALERT")
+      return Result.failure(SecurityException("Plugin đã bị sửa đổi (SHA-256 mismatch)."))
+    }
+    db.systemDao().upsertPlugin(plugin.copy(isTrusted = trust, isEnabled = trust))
+    audit(actor.username, if (trust) "plugin.trust" else "plugin.untrust", plugin.id, "SHA256 verified", "INFO")
+    return Result.success(Unit)
+  }
+
+  // ==================== AI ASSISTANT & BYOK ====================
+  suspend fun saveAiProviderConfig(
+    actor: AuthSessionState,
+    provider: AiProvider,
+    rawApiKey: String?,
+    model: String,
+    baseUrl: String,
+    setDefault: Boolean,
+    setFallback: Boolean,
+  ): Result<Unit> {
+    val urlErr = aiClient.validateBaseUrl(provider, baseUrl)
+    if (urlErr != null) return Result.failure(IllegalArgumentException(urlErr))
+    val cur = db.aiDao().findConfig(provider.id) ?: AiKeyConfigEntity(
+      providerId = provider.id,
+      encryptedApiKey = "",
+      keyMask = "",
+      baseUrl = provider.defaultBaseUrl,
+      selectedModel = provider.defaultModel,
+    )
+    val enc = if (rawApiKey == null) cur.encryptedApiKey else if (rawApiKey.isBlank()) "" else CryptoVault.encryptSecret(rawApiKey.trim())
+    val mask = if (rawApiKey == null) cur.keyMask else CryptoVault.maskApiKey(rawApiKey)
+    db.aiDao().upsertConfig(
+      cur.copy(
+        encryptedApiKey = enc,
+        keyMask = mask,
+        selectedModel = model.trim().ifBlank { provider.defaultModel },
+        baseUrl = baseUrl.trim().ifBlank { provider.defaultBaseUrl },
+      )
+    )
+    if (setDefault) {
+      db.aiDao().setDefaultProvider(provider.id)
+      // Ensure Primary and Fallback are not the same provider
+      if (cur.isFallback && !setFallback) {
+        db.aiDao().setFallbackProvider(if (provider == AiProvider.LOCAL) AiProvider.GEMINI.id else AiProvider.LOCAL.id)
+      }
+    }
+    if (setFallback && !setDefault) {
+      db.aiDao().setFallbackProvider(provider.id)
+    }
+    // Never log raw API key!
+    audit(actor.username, "ai.config_update", provider.id, "Model=${model.ifBlank { provider.defaultModel }}, Default=$setDefault", "INFO")
+    return Result.success(Unit)
+  }
+
+  suspend fun testAiProvider(providerId: String): Pair<Boolean, String> {
+    val cfg = db.aiDao().findConfig(providerId) ?: return false to "Not found"
+    val (ok, msg) = aiClient.testConnection(cfg)
+    db.aiDao().upsertConfig(cfg.copy(lastTestedAt = System.currentTimeMillis(), testStatus = msg.take(120)))
+    return ok to msg
+  }
+
+  suspend fun sendAiPrompt(
+    session: AuthSessionState,
+    mode: AiMode,
+    userText: String,
+    saveToChat: Boolean = true,
+    onStreamingChunk: ((String) -> Unit)? = null,
+  ): AiCompletionResponse {
+    val lang = prefs.settingsFlow.first().language
+    if (saveToChat) {
+      db.aiDao().insertMessage(
+        AiMessageEntity(userId = session.userId, role = "user", mode = mode.name, content = userText)
+      )
+    }
+    val configs = db.aiDao().observeConfigs().first()
+    val primary = configs.firstOrNull { it.isDefault }
+      ?: configs.firstOrNull { it.providerId == AiProvider.FIREBASE_AI.id }
+      ?: configs.first { it.providerId == AiProvider.LOCAL.id }
+    val fallback = configs.firstOrNull { it.isFallback && it.providerId != primary.providerId }
+
+    val history = db.aiDao().observeMessages(session.userId).first()
+      .filter { it.role != "system" }
+      .takeLast(8)
+      .map { it.role to it.content }
+
+    val lic = evaluateLicense(session.userId)
+    val allowedTools = ToolDefinitions.allTools.filter { it.aiCallable && (it.category in lic.allowedCategories || session.role != UserRole.USER) }
+
+    suspend fun runConfig(cfg: AiKeyConfigEntity): AiCompletionResponse {
+      val provider = AiProvider.fromId(cfg.providerId)
+      if (provider != AiProvider.FIREBASE_AI) {
+        return aiClient.complete(cfg, mode, lang, userText, history, allowedTools)
+      }
+      var finalResp: AiCompletionResponse? = null
+      firebaseAi.streamChat(
+        modelName = cfg.selectedModel,
+        mode = mode,
+        language = lang,
+        userPrompt = userText,
+        history = history,
+        allowedTools = allowedTools,
+      ).collect { ev ->
+        when (ev) {
+          is FirebaseAiStreamEvent.Chunk -> onStreamingChunk?.invoke(ev.accumulated)
+          is FirebaseAiStreamEvent.Done -> {
+            finalResp = AiCompletionResponse(
+              success = true,
+              text = ev.finalText,
+              providerUsed = AiProvider.FIREBASE_AI,
+              promptTokens = (userText.length / 4).toLong().coerceAtLeast(1),
+              completionTokens = (ev.finalText.length / 4).toLong().coerceAtLeast(1),
+            )
+          }
+          is FirebaseAiStreamEvent.Error -> {
+            finalResp = AiCompletionResponse(
+              success = false,
+              text = ev.message,
+              providerUsed = AiProvider.FIREBASE_AI,
+              isRetryableError = true,
+            )
+          }
+        }
+      }
+      return finalResp ?: AiCompletionResponse(false, "Firebase AI không phản hồi.", AiProvider.FIREBASE_AI, isRetryableError = true)
+    }
+
+    var response = runConfig(primary)
+    var usedCfg = primary
+
+    // Brief retry once on transient 503/429 before failing over
+    if (!response.success && response.isRetryableError && !response.isAuthError && primary.providerId != AiProvider.FIREBASE_AI.id) {
+      kotlinx.coroutines.delay(600)
+      response = runConfig(primary)
+    }
+
+    // Automatic fallback ONLY on retryable provider errors (429/5xx/network), NEVER on invalid auth key
+    if (!response.success && response.isRetryableError && !response.isAuthError && fallback != null) {
+      val fbResp = runConfig(fallback)
+      if (fbResp.success) {
+        val primaryErr = response.text
+        response = fbResp.copy(
+          text = "[${primary.providerId.uppercase()} (${primaryErr.take(80)}) -> Dự phòng ${fbResp.providerUsed.displayName}]\n${fbResp.text}"
+        )
+        usedCfg = fallback
+      }
+    }
+
+    // Track token usage
+    if (response.success) {
+      db.aiDao().upsertConfig(
+        usedCfg.copy(
+          promptTokens = usedCfg.promptTokens + response.promptTokens,
+          completionTokens = usedCfg.completionTokens + response.completionTokens,
+          totalRequests = usedCfg.totalRequests + 1,
+        )
+      )
+    }
+
+    if (saveToChat) {
+      val paramsJson = if (response.proposedToolParams.isNotEmpty()) JSONObject(response.proposedToolParams).toString() else null
+      db.aiDao().insertMessage(
+        AiMessageEntity(
+          userId = session.userId,
+          role = "assistant",
+          mode = mode.name,
+          content = response.text,
+          providerUsed = response.providerUsed.displayName,
+          tokensUsed = response.promptTokens + response.completionTokens,
+          proposedToolId = response.proposedToolId,
+          proposedParamsJson = paramsJson,
+        )
+      )
+    }
+    return response
+  }
+
+  suspend fun executeApprovedAgentTool(session: AuthSessionState, message: AiMessageEntity): ToolExecutionResult {
+    val toolId = message.proposedToolId ?: return ToolExecutionResult("unknown", false, "No tool proposed")
+    val params = runCatching {
+      val obj = JSONObject(message.proposedParamsJson ?: "{}")
+      buildMap { obj.keys().forEach { k -> put(k, obj.optString(k)) } }
+    }.getOrDefault(emptyMap())
+    val res = runTool(session, toolId, params)
+    db.aiDao().updateMessage(message.copy(toolExecuted = true))
+    db.aiDao().insertMessage(
+      AiMessageEntity(
+        userId = session.userId,
+        role = "assistant",
+        mode = AiMode.AGENT.name,
+        content = "[Tool Result: $toolId]\n${res.summary}\n${res.rawOutput.take(1200)}",
+        providerUsed = "ToolEngine",
+      )
+    )
+    audit(session.username, "ai.agent_tool_run", toolId, "success=${res.success}", "INFO")
+    return res
+  }
+
+  // ==================== NOTIFICATIONS, UPDATES, BACKUP ====================
+  suspend fun broadcastNotification(
+    actor: AuthSessionState,
+    titleVi: String,
+    titleEn: String,
+    bodyVi: String,
+    bodyEn: String,
+    kind: String,
+    versionTag: String? = null,
+  ): Result<Unit> {
+    if (!hasPerm(actor, AdminPermission.NOTIFICATIONS_MANAGE)) return denied(actor, "notif.send")
+    db.systemDao().insertNotification(
+      NotificationEntity(
+        titleVi = titleVi,
+        titleEn = titleEn.ifBlank { titleVi },
+        bodyVi = bodyVi,
+        bodyEn = bodyEn.ifBlank { bodyVi },
+        kind = kind,
+        versionTag = versionTag,
+      )
+    )
+    audit(actor.username, "notification.broadcast", kind, titleVi, "INFO")
+    return Result.success(Unit)
+  }
+
+  suspend fun exportEncryptedBackup(actor: AuthSessionState, passphrase: String): Result<String> {
+    if (passphrase.length < 8) return Result.failure(IllegalArgumentException("Mật khẩu sao lưu phải >= 8 ký tự."))
+    val plans = db.licenseDao().observePlans().first()
+    val campaigns = db.paymentDao().observeCampaigns().first()
+    val payload = JSONObject().apply {
+      put("exportedAt", System.currentTimeMillis())
+      put("exportedBy", actor.username)
+      put("plans", JSONArray().apply {
+        plans.forEach { p ->
+          put(JSONObject().put("code", p.code).put("priceVnd", p.priceVnd).put("durationDays", p.durationDays).put("offlineGraceHours", p.offlineGraceHours))
+        }
+      })
+      put("campaignsCount", campaigns.size)
+    }.toString()
+    val encrypted = CryptoVault.encryptWithPassphrase(payload, passphrase)
+    audit(actor.username, "backup.export", "encrypted_vuzbak", "Exported ${plans.size} plans", "INFO")
+    return Result.success(encrypted)
+  }
+
+  suspend fun restoreEncryptedBackup(actor: AuthSessionState, encryptedJson: String, passphrase: String): Result<String> {
+    val plain = CryptoVault.decryptWithPassphrase(encryptedJson, passphrase)
+      ?: return Result.failure(IllegalArgumentException("Giải mã thất bại (sai mật khẩu hoặc tệp hỏng)."))
+    val obj = JSONObject(plain)
+    val plansArr = obj.optJSONArray("plans") ?: JSONArray()
+    var restored = 0
+    for (i in 0 until plansArr.length()) {
+      val item = plansArr.getJSONObject(i)
+      val existing = db.licenseDao().findPlan(item.getString("code"))
+      if (existing != null) {
+        db.licenseDao().upsertPlan(
+          existing.copy(
+            priceVnd = item.optLong("priceVnd", existing.priceVnd),
+            durationDays = item.optInt("durationDays", existing.durationDays),
+            offlineGraceHours = item.optInt("offlineGraceHours", existing.offlineGraceHours),
+          )
+        )
+        restored++
+      }
+    }
+    audit(actor.username, "backup.restore", "encrypted_vuzbak", "Restored $restored plan configs", "WARN")
+    return Result.success("Khôi phục thành công $restored cấu hình gói từ bản sao lưu mã hóa.")
+  }
+
+  // ==================== INTERNAL HELPERS ====================
+  private suspend fun grantLicenseInternal(
+    userId: Long,
+    planCode: String,
+    actor: String,
+    overrideDays: Int? = null,
+  ) {
+    val plan = db.licenseDao().findPlan(planCode) ?: return
+    val current = db.licenseDao().getActiveLicenseForUser(userId)
+    val now = System.currentTimeMillis()
+    val days = overrideDays ?: plan.durationDays
+
+    // Cumulative duration if extending same/paid plan
+    val baseStart = if (current != null && current.expiresAt != null && current.expiresAt > now && current.planCode == plan.code) {
+      current.expiresAt
+    } else {
+      now
+    }
+    val expiresAt = if (days <= 0) null else baseStart + days * 86_400_000L
+    val graceUntil = now + plan.offlineGraceHours * 3_600_000L
+
+    db.licenseDao().revokeActiveForUser(userId)
+    val targetDevice = current?.deviceId ?: deviceId
+    val payload = licensePayload(userId, plan.code, targetDevice, expiresAt, graceUntil)
+    db.licenseDao().insertLicense(
+      UserLicenseEntity(
+        userId = userId,
+        planCode = plan.code,
+        deviceId = targetDevice,
+        transferCount = current?.transferCount ?: 0,
+        activatedAt = now,
+        expiresAt = expiresAt,
+        lastVerifiedAt = now,
+        offlineGraceUntil = graceUntil,
+        signatureHmac = CryptoVault.signLicensePayload(payload),
+      )
+    )
+    audit(actor, "license.grant", "user:$userId", "Plan=${plan.code}, Days=$days", "INFO")
+  }
+
+  private fun licensePayload(
+    userId: Long,
+    planCode: String,
+    devId: String,
+    expiresAt: Long?,
+    graceUntil: Long,
+  ): String = "$userId|$planCode|$devId|${expiresAt ?: 0L}|$graceUntil"
+
+  private fun parseCategories(csv: String?): Set<ToolCategory> {
+    if (csv.isNullOrBlank()) return ToolCategory.entries.toSet()
+    return csv.split(",").mapNotNull { id ->
+      ToolCategory.entries.firstOrNull { it.id == id.trim() }
+    }.toSet()
+  }
+
+  private fun hasPerm(actor: AuthSessionState, perm: AdminPermission): Boolean {
+    return actor.role == UserRole.SUPER_ADMIN || (actor.role == UserRole.ADMIN && perm in actor.permissions)
+  }
+
+  private suspend fun <T> denied(actor: AuthSessionState, action: String): Result<T> {
+    audit(actor.username, "rbac.denied", action, "Role=${actor.role.dbValue}", "ALERT")
+    return Result.failure(SecurityException("Không đủ quyền thực hiện: $action"))
+  }
+
+  suspend fun audit(actor: String, action: String, target: String, details: String, severity: String) {
+    db.systemDao().insertAudit(
+      AuditLogEntity(actor = actor, action = action, target = target, details = details, severity = severity)
+    )
+  }
+}

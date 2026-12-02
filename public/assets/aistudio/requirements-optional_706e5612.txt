@@ -1,0 +1,2 @@
+# Vuz Hub chỉ dùng thư viện chuẩn của Python. Gói dưới đây là TÙY CHỌN:
+qrcode    # vẽ mã QR trong terminal (hoặc dùng: pkg install qrencode)

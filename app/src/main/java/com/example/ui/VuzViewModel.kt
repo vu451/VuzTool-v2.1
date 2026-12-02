@@ -1,0 +1,537 @@
+package com.example.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.*
+import com.example.data.model.*
+import com.example.data.remote.BackendProbeResult
+import com.example.data.remote.GoogleAuthHelper
+import com.example.data.repo.VuzRepository
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+
+data class ToolRunUiState(
+  val runningToolId: String? = null,
+  val lastResult: ToolExecutionResult? = null,
+)
+
+class VuzViewModel(application: Application) : AndroidViewModel(application) {
+  val repo = VuzRepository.shared(application)
+
+  private val _session = MutableStateFlow<AuthSessionState?>(null)
+  val session: StateFlow<AuthSessionState?> = _session.asStateFlow()
+
+  private val _isBooting = MutableStateFlow(true)
+  val isBooting: StateFlow<Boolean> = _isBooting.asStateFlow()
+
+  private val _licenseSummary = MutableStateFlow<LicenseStatusSummary?>(null)
+  val licenseSummary: StateFlow<LicenseStatusSummary?> = _licenseSummary.asStateFlow()
+
+  private val _statusBanner = MutableStateFlow<String?>(null)
+  val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+  private val _recoveryCodesOnce = MutableStateFlow<List<String>?>(null)
+  val recoveryCodesOnce: StateFlow<List<String>?> = _recoveryCodesOnce.asStateFlow()
+
+  private val _toolRunState = MutableStateFlow(ToolRunUiState())
+  val toolRunState: StateFlow<ToolRunUiState> = _toolRunState.asStateFlow()
+
+  private val _aiSending = MutableStateFlow(false)
+  val aiSending: StateFlow<Boolean> = _aiSending.asStateFlow()
+
+  private val _streamingAiText = MutableStateFlow<String?>(null)
+  val streamingAiText: StateFlow<String?> = _streamingAiText.asStateFlow()
+
+  private val _backendProbe = MutableStateFlow<BackendProbeResult?>(null)
+  val backendProbe: StateFlow<BackendProbeResult?> = _backendProbe.asStateFlow()
+
+  val settings: StateFlow<SystemSettingsState> = repo.observeSettings()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SystemSettingsState())
+
+  val superAdminCount: StateFlow<Int> = repo.observeSuperAdminCount()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1)
+
+  val plans: StateFlow<List<LicensePlanEntity>> = repo.observePlans()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val toolConfigs: StateFlow<List<ToolConfigEntity>> = repo.observeToolConfigs()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val aiConfigs: StateFlow<List<AiKeyConfigEntity>> = repo.observeAiConfigs()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val plugins: StateFlow<List<PluginEntity>> = repo.observePlugins()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val notifications: StateFlow<List<NotificationEntity>> = repo.observeNotifications()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val campaigns: StateFlow<List<CampaignEntity>> = repo.observeCampaigns()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val allUsers: StateFlow<List<UserEntity>> = repo.observeAllUsers()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val activeSessions: StateFlow<List<SessionEntity>> = repo.observeActiveSessions()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val allPayments: StateFlow<List<PaymentRequestEntity>> = repo.observeAllPayments()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val allCodes: StateFlow<List<ActivationCodeEntity>> = repo.observeCodes()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val auditLogs: StateFlow<List<AuditLogEntity>> = repo.observeAuditLogs()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val allToolHistory: StateFlow<List<ToolHistoryEntity>> = repo.observeAllToolHistory()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val allLicenses: StateFlow<List<UserLicenseEntity>> = repo.observeAllLicenses()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  val userToolHistory: StateFlow<List<ToolHistoryEntity>> = _session
+    .flatMapLatest { s -> repo.observeToolHistory(s?.userId ?: 0L) }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  val userPayments: StateFlow<List<PaymentRequestEntity>> = _session
+    .flatMapLatest { s -> if (s == null) flowOf(emptyList()) else repo.observeUserPayments(s.userId) }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  val userLicenseHistory: StateFlow<List<UserLicenseEntity>> = _session
+    .flatMapLatest { s -> if (s == null) flowOf(emptyList()) else repo.observeUserLicenseHistory(s.userId) }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  val aiMessages: StateFlow<List<AiMessageEntity>> = _session
+    .flatMapLatest { s -> repo.observeAiMessages(s?.userId ?: 0L) }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  init {
+    viewModelScope.launch {
+      repo.initialize()
+      val restored = repo.restoreSession()
+      _session.value = restored
+      if (restored != null) {
+        _licenseSummary.value = repo.evaluateLicense(restored.userId)
+      } else {
+        GoogleAuthHelper.attemptAutoSignIn(application)
+        _licenseSummary.value = repo.evaluateLicense(0L)
+      }
+      _isBooting.value = false
+    }
+  }
+
+  fun clearBanner() { _statusBanner.value = null }
+  fun dismissRecoveryCodes() { _recoveryCodesOnce.value = null }
+  fun clearToolResult() { _toolRunState.value = ToolRunUiState() }
+
+  fun completeOnboarding() {
+    viewModelScope.launch { repo.prefs.setOnboardingCompleted(true) }
+  }
+
+  fun enterGuestOfflineMode() {
+    viewModelScope.launch {
+      repo.prefs.setGuestOfflineActive(true)
+      if (_licenseSummary.value == null) {
+        _licenseSummary.value = repo.evaluateLicense(0L)
+      }
+    }
+  }
+
+  fun leaveGuestToAuth() {
+    viewModelScope.launch { repo.prefs.setGuestOfflineActive(false) }
+  }
+
+  private fun effectiveWorkspaceSession(): AuthSessionState {
+    _session.value?.let { return it }
+    val fbUser = Firebase.auth.currentUser
+    val label = fbUser?.displayName?.takeIf { it.isNotBlank() } ?: fbUser?.email ?: "Guest"
+    return AuthSessionState(
+      userId = 0L,
+      username = label,
+      role = UserRole.USER,
+      permissions = emptySet(),
+      sessionToken = "workspace",
+      deviceId = repo.deviceId,
+    )
+  }
+
+  fun toggleLanguage() {
+    viewModelScope.launch {
+      val next = if (settings.value.language == AppLanguage.VI) AppLanguage.EN else AppLanguage.VI
+      repo.prefs.setLanguage(next)
+    }
+  }
+
+  fun createSuperAdmin(username: String, password: String) {
+    viewModelScope.launch {
+      repo.createInitialSuperAdmin(username, password).fold(
+        onSuccess = { (s, codes) ->
+          _session.value = s
+          _recoveryCodesOnce.value = codes
+          _licenseSummary.value = repo.evaluateLicense(s.userId)
+        },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun registerFreeUser(username: String, password: String) {
+    viewModelScope.launch {
+      repo.registerFreeUser(username, password).fold(
+        onSuccess = { (s, codes) ->
+          _session.value = s
+          _recoveryCodesOnce.value = codes
+          _licenseSummary.value = repo.evaluateLicense(s.userId)
+        },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun login(username: String, password: String) {
+    viewModelScope.launch {
+      repo.login(username, password).fold(
+        onSuccess = { s ->
+          _session.value = s
+          _licenseSummary.value = repo.evaluateLicense(s.userId)
+        },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun recoverPassword(username: String, code: String, newPw: String, onDone: () -> Unit) {
+    viewModelScope.launch {
+      repo.recoverPassword(username, code, newPw).fold(
+        onSuccess = {
+          _statusBanner.value = "Đặt lại mật khẩu thành công. Hãy đăng nhập lại."
+          onDone()
+        },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun logout() {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.logout(cur)
+      _session.value = null
+      _licenseSummary.value = null
+    }
+  }
+
+  fun refreshLicense() {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.refreshOfflineGrace(cur)
+      _licenseSummary.value = repo.evaluateLicense(cur.userId)
+      _statusBanner.value = "Đã đồng bộ & làm mới thời hạn ngoại tuyến."
+    }
+  }
+
+  fun transferDevice() {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.transferLicenseToThisDevice(cur).fold(
+        onSuccess = {
+          _licenseSummary.value = repo.evaluateLicense(cur.userId)
+          _statusBanner.value = "Đã chuyển giấy phép sang thiết bị này."
+        },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun runTool(toolId: String, params: Map<String, String>) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      _toolRunState.value = ToolRunUiState(runningToolId = toolId)
+      val res = repo.runTool(cur, toolId, params)
+      _toolRunState.value = ToolRunUiState(runningToolId = null, lastResult = res)
+    }
+  }
+
+  fun toggleFavorite(toolId: String) {
+    viewModelScope.launch { repo.toggleFavoriteTool(toolId) }
+  }
+
+  fun sendAiMessage(mode: AiMode, text: String) {
+    val cur = effectiveWorkspaceSession()
+    if (text.isBlank()) return
+    viewModelScope.launch {
+      _aiSending.value = true
+      _streamingAiText.value = null
+      repo.sendAiPrompt(cur, mode, text.trim()) { chunk ->
+        _streamingAiText.value = chunk
+      }
+      _streamingAiText.value = null
+      _aiSending.value = false
+    }
+  }
+
+  fun approveAgentTool(message: AiMessageEntity) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      _aiSending.value = true
+      repo.executeApprovedAgentTool(cur, message)
+      _aiSending.value = false
+    }
+  }
+
+  fun clearAiChat() {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch { repo.db.aiDao().clearMessages(cur.userId) }
+  }
+
+  fun saveAiProvider(
+    provider: AiProvider,
+    rawKey: String?,
+    model: String,
+    baseUrl: String,
+    setDefault: Boolean,
+    setFallback: Boolean,
+  ) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.saveAiProviderConfig(cur, provider, rawKey, model, baseUrl, setDefault, setFallback).fold(
+        onSuccess = { _statusBanner.value = "Đã lưu cấu hình ${provider.displayName} (mã hóa Keystore)." },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun testAiProvider(providerId: String) {
+    viewModelScope.launch {
+      val (ok, msg) = repo.testAiProvider(providerId)
+      _statusBanner.value = if (ok) "OK: $msg" else "Lỗi: $msg"
+    }
+  }
+
+  fun redeemCode(code: String) {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.redeemActivationCode(cur, code).fold(
+        onSuccess = {
+          _licenseSummary.value = repo.evaluateLicense(cur.userId)
+          _statusBanner.value = it
+        },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun requestBankTransfer(planCode: String) {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.submitBankTransferRequest(cur, planCode).fold(
+        onSuccess = { req -> _statusBanner.value = "Đã tạo yêu cầu ${req.transferRef}. Chuyển khoản đúng nội dung để Admin xác nhận." },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun claimCampaign(campaign: CampaignEntity, verificationCode: String) {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.claimLinkCampaign(cur, campaign, verificationCode).fold(
+        onSuccess = { _statusBanner.value = it },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun probeBackend(url: String) {
+    viewModelScope.launch {
+      repo.prefs.setBackendUrl(url)
+      _backendProbe.value = repo.serverClient.probeHealth(url)
+    }
+  }
+
+  fun installPlugin(id: String, name: String, desc: String, workflowJson: String) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.installPlugin(cur, id, name, desc, workflowJson).fold(
+        onSuccess = { _statusBanner.value = "Đã cài plugin $name (chờ tin cậy SHA-256)." },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun togglePluginTrust(plugin: PluginEntity) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.setPluginTrust(cur, plugin, !plugin.isTrusted).fold(
+        onSuccess = { _statusBanner.value = if (!plugin.isTrusted) "Đã tin cậy & bật ${plugin.name}" else "Đã tắt ${plugin.name}" },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun runPlugin(plugin: PluginEntity, input: String) {
+    viewModelScope.launch {
+      _toolRunState.value = ToolRunUiState(runningToolId = plugin.id)
+      val res = repo.toolEngine.executePlugin(plugin, input)
+      _toolRunState.value = ToolRunUiState(runningToolId = null, lastResult = res)
+    }
+  }
+
+  // ==================== ADMIN ACTIONS ====================
+  fun createAdmin(username: String, password: String, perms: Set<AdminPermission>) {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.createAdmin(cur, username, password, perms).fold(
+        onSuccess = { _statusBanner.value = "Đã tạo Admin $username." },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun toggleUserLock(user: UserEntity) {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.setUserLocked(cur, user.id, !user.isLocked).fold(
+        onSuccess = { _statusBanner.value = "Đã cập nhật trạng thái ${user.username}." },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun resolvePayment(id: Long, approve: Boolean) {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.resolvePayment(cur, id, approve).fold(
+        onSuccess = {
+          _licenseSummary.value = repo.evaluateLicense(cur.userId)
+          _statusBanner.value = if (approve) "Đã duyệt & cấp giấy phép." else "Đã từ chối giao dịch."
+        },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun generateCode(planCode: String, days: Int, onCode: (String) -> Unit) {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.generateActivationCode(cur, planCode, days).fold(
+        onSuccess = {
+          onCode(it)
+          _statusBanner.value = "Đã tạo mã kích hoạt: $it"
+        },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun resetDeviceBinding(userId: Long) {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.adminResetDeviceBinding(cur, userId).fold(
+        onSuccess = { _statusBanner.value = "Đã đặt lại ràng buộc thiết bị." },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun grantUserPlan(userId: Long, planCode: String?) {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.adminGrantOrRevokeLicense(cur, userId, planCode).fold(
+        onSuccess = {
+          if (userId == cur.userId) _licenseSummary.value = repo.evaluateLicense(cur.userId)
+          _statusBanner.value = if (planCode == null) "Đã thu hồi giấy phép." else "Đã cấp gói $planCode."
+        },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun updatePlan(plan: LicensePlanEntity) {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.savePlan(cur, plan).fold(
+        onSuccess = { _statusBanner.value = "Đã cập nhật gói ${plan.code}." },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun toggleToolEnabled(toolId: String, enabled: Boolean) {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.setToolEnabled(cur, toolId, enabled).fold(
+        onSuccess = {},
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun broadcastNotification(titleVi: String, bodyVi: String, kind: String) {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.broadcastNotification(cur, titleVi, titleVi, bodyVi, bodyVi, kind).fold(
+        onSuccess = { _statusBanner.value = "Đã phát thông báo tới hệ thống." },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun markNotificationsRead() {
+    viewModelScope.launch { repo.db.systemDao().markAllRead() }
+  }
+
+  fun publishUpdate(version: String, channel: String, notes: String, paused: Boolean) {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.prefs.publishUpdateRelease(version, channel, notes, paused)
+      repo.broadcastNotification(
+        cur,
+        "Bản cập nhật $version ($channel)",
+        "Update $version ($channel)",
+        notes,
+        notes,
+        "UPDATE",
+        version,
+      )
+      _statusBanner.value = if (paused) "Đã tạm dừng phát hành $version." else "Đã phát hành $version ($channel)."
+    }
+  }
+
+  fun revokeSession(token: String) {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.revokeSession(cur, token).fold(
+        onSuccess = { _statusBanner.value = "Đã thu hồi phiên đăng nhập." },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun exportBackup(passphrase: String, onEncrypted: (String) -> Unit) {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.exportEncryptedBackup(cur, passphrase).fold(
+        onSuccess = { onEncrypted(it) },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun restoreBackup(encryptedJson: String, passphrase: String) {
+    val cur = _session.value ?: return
+    viewModelScope.launch {
+      repo.restoreEncryptedBackup(cur, encryptedJson, passphrase).fold(
+        onSuccess = { _statusBanner.value = it },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+}
