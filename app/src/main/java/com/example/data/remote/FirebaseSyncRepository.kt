@@ -1,8 +1,8 @@
 package com.example.data.remote
 
 import android.content.Context
-import com.example.R
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -16,14 +16,44 @@ sealed interface CloudUpsertOutcome {
 }
 
 class FirebaseSyncRepository(
-  private val db: FirebaseFirestore,
-  private val auth: FirebaseAuth = Firebase.auth,
+  private val dbProvider: () -> FirebaseFirestore?,
+  private val authProvider: () -> FirebaseAuth? = {
+    runCatching {
+      FirebaseApp.getInstance()
+      Firebase.auth
+    }.getOrNull()
+  },
 ) {
+  constructor(
+    db: FirebaseFirestore,
+    auth: FirebaseAuth = Firebase.auth,
+  ) : this({ db }, { auth })
+
   constructor(context: Context) : this(
-    FirebaseFirestore.getInstance(
-      context.applicationContext.getString(R.string.firestore_database_id)
-    )
+    dbProvider = {
+      runCatching {
+        FirebaseApp.getInstance()
+        val resId = context.applicationContext.resources.getIdentifier(
+          "firestore_database_id",
+          "string",
+          context.applicationContext.packageName,
+        )
+        if (resId != 0) {
+          FirebaseFirestore.getInstance(context.applicationContext.getString(resId))
+        } else {
+          FirebaseFirestore.getInstance()
+        }
+      }.getOrNull()
+    }
   )
+
+  private val db: FirebaseFirestore
+    get() = dbProvider()
+      ?: throw IllegalStateException("Firebase chưa được cấu hình trong bản build này (thiếu google-services.json).")
+
+  private val auth: FirebaseAuth
+    get() = authProvider()
+      ?: throw IllegalStateException("Firebase Auth chưa được cấu hình trong bản build này.")
 
   private fun requireSignedInUid(expectedUid: String): String {
     val activeUid = auth.currentUser?.uid

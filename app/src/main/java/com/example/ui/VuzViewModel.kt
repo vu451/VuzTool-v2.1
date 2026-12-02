@@ -9,6 +9,7 @@ import com.example.data.remote.BackendProbeResult
 import com.example.data.remote.GoogleAuthHelper
 import com.example.data.repo.VuzRepository
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -151,7 +152,10 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
 
   private fun effectiveWorkspaceSession(): AuthSessionState {
     _session.value?.let { return it }
-    val fbUser = Firebase.auth.currentUser
+    val fbUser = runCatching {
+      FirebaseApp.getInstance()
+      Firebase.auth.currentUser
+    }.getOrNull()
     val label = fbUser?.displayName?.takeIf { it.isNotBlank() } ?: fbUser?.email ?: "Guest"
     return AuthSessionState(
       userId = 0L,

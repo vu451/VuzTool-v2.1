@@ -14,6 +14,7 @@ import com.example.tools.CacheCleanupInfo
 import com.example.tools.OnlineSpeedAndWebTools
 import com.example.tools.SpeedTestResult
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
@@ -27,12 +28,16 @@ class PersonalSyncViewModel @JvmOverloads constructor(
 ) : AndroidViewModel(application) {
   private val repo = VuzRepository.shared(application)
   private val personalRepo = repo.personalRepo
+  private val firebaseAuth: FirebaseAuth? = runCatching {
+    FirebaseApp.getInstance()
+    Firebase.auth
+  }.getOrNull()
 
-  private val _firebaseUser = MutableStateFlow(Firebase.auth.currentUser)
+  private val _firebaseUser = MutableStateFlow(firebaseAuth?.currentUser)
   val firebaseUser: StateFlow<FirebaseUser?> = _firebaseUser.asStateFlow()
 
   private val _localSessionUsername = MutableStateFlow<String?>(null)
-  private val _ownerKey = MutableStateFlow(computeOwnerKey(Firebase.auth.currentUser, null))
+  private val _ownerKey = MutableStateFlow(computeOwnerKey(firebaseAuth?.currentUser, null))
   val ownerKey: StateFlow<String> = _ownerKey.asStateFlow()
 
   private val authListener = FirebaseAuth.AuthStateListener { auth ->
@@ -90,7 +95,7 @@ class PersonalSyncViewModel @JvmOverloads constructor(
   val messageBanner: StateFlow<String?> = _messageBanner.asStateFlow()
 
   init {
-    Firebase.auth.addAuthStateListener(authListener)
+    firebaseAuth?.addAuthStateListener(authListener)
     viewModelScope.launch {
       combine(firebaseUser, networkStatus, settings) { user, net, cfg ->
         Triple(user, net, cfg)
@@ -107,7 +112,7 @@ class PersonalSyncViewModel @JvmOverloads constructor(
 
   override fun onCleared() {
     super.onCleared()
-    Firebase.auth.removeAuthStateListener(authListener)
+    firebaseAuth?.removeAuthStateListener(authListener)
   }
 
   fun bindLocalUsername(username: String?) {
