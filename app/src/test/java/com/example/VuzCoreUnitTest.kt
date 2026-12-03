@@ -86,6 +86,10 @@ class VuzCoreUnitTest {
     assertTrue(srv.isAllowedBackendUrl("http://127.0.0.1:8787").first)
     assertTrue(srv.isAllowedBackendUrl("https://vuz.example.com").first)
     assertFalse(srv.isAllowedBackendUrl("http://vuz.example.com").first)
+    assertTrue(VuzServerClient.compareVersions("v2.1.12", "2.1.0") > 0)
+    assertTrue(VuzServerClient.compareVersions("2.2.0", "2.1.0") > 0)
+    assertEquals(0, VuzServerClient.compareVersions("v2.1.0", "2.1.0"))
+    assertTrue(VuzServerClient.compareVersions("v2.0.9", "2.1.0") < 0)
   }
 
   @Test

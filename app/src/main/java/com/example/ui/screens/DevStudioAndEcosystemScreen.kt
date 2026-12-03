@@ -48,9 +48,10 @@ import org.json.JSONObject
 
 private enum class StudioTab(val labelVi: String, val labelEn: String) {
   ECOSYSTEM("Hệ sinh thái", "Ecosystem"),
-  EDITOR("Code Editor", "Code Editor"),
-  LOGCAT_API("Logcat & API", "Logcat & API"),
-  APK_PRIVACY("APK & EXIF", "APK & EXIF"),
+  EDITOR("Code", "Code"),
+  LOGCAT_API("Log/API", "Log/API"),
+  APK_PRIVACY("APK/EXIF", "APK/EXIF"),
+  HARDWARE("Phần cứng", "Hardware"),
 }
 
 @Composable
@@ -93,6 +94,7 @@ fun DevStudioAndEcosystemScreen(
       StudioTab.EDITOR -> MiniCodeEditorPanel(language = language, context = context, onShowBanner = onShowBanner)
       StudioTab.LOGCAT_API -> LogcatAndApiTesterPanel(language = language, context = context, onShowBanner = onShowBanner)
       StudioTab.APK_PRIVACY -> ApkAndExifPrivacyPanel(language = language, context = context, scope = scope, onShowBanner = onShowBanner)
+      StudioTab.HARDWARE -> HardwareDiagnosticsPanel(language = language, onShowBanner = onShowBanner)
     }
   }
 }

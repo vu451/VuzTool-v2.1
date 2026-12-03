@@ -105,5 +105,14 @@ class EcosystemSecurityAndCompatTest {
     val pm = ctx.packageManager
     val resolvedVpn = pm.resolveService(Intent("android.net.VpnService").setPackage(ctx.packageName), 0)
     assertNotNull(resolvedVpn)
+
+    val scheduled = com.example.tools.ReminderNotifier.scheduleTodoReminder(
+      ctx,
+      "todo-test-1",
+      "Check backup",
+      System.currentTimeMillis() + 600_000L,
+    )
+    assertTrue(scheduled)
+    com.example.tools.ReminderNotifier.cancelTodoReminder(ctx, "todo-test-1")
   }
 }

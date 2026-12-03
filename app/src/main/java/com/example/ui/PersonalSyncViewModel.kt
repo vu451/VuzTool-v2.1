@@ -12,6 +12,7 @@ import com.example.data.repo.SyncRunSummary
 import com.example.data.repo.VuzRepository
 import com.example.tools.CacheCleanupInfo
 import com.example.tools.OnlineSpeedAndWebTools
+import com.example.tools.ReminderNotifier
 import com.example.tools.SpeedTestResult
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -177,8 +178,17 @@ class PersonalSyncViewModel @JvmOverloads constructor(
     category: String,
   ) {
     viewModelScope.launch {
-      personalRepo.saveTodo(_ownerKey.value, existingId, title, note, priority, dueAt, reminderAt, category)
-      _messageBanner.value = "Đã lưu công việc."
+      val saved = personalRepo.saveTodo(_ownerKey.value, existingId, title, note, priority, dueAt, reminderAt, category)
+      if (saved.reminderAt > System.currentTimeMillis() && !saved.completed) {
+        ReminderNotifier.scheduleTodoReminder(getApplication(), saved.id, saved.title, saved.reminderAt)
+      } else {
+        ReminderNotifier.cancelTodoReminder(getApplication(), saved.id)
+      }
+      _messageBanner.value = if (saved.reminderAt > System.currentTimeMillis()) {
+        "Đã lưu công việc & đặt hẹn nhắc offline."
+      } else {
+        "Đã lưu công việc."
+      }
       autoSyncIfAllowed()
     }
   }
@@ -186,12 +196,16 @@ class PersonalSyncViewModel @JvmOverloads constructor(
   fun toggleTodoDone(todo: PersonalTodoEntity) {
     viewModelScope.launch {
       personalRepo.toggleTodoCompleted(todo)
+      if (!todo.completed) {
+        ReminderNotifier.cancelTodoReminder(getApplication(), todo.id)
+      }
       autoSyncIfAllowed()
     }
   }
 
   fun deleteTodo(todo: PersonalTodoEntity) {
     viewModelScope.launch {
+      ReminderNotifier.cancelTodoReminder(getApplication(), todo.id)
       personalRepo.deleteTodo(todo)
       autoSyncIfAllowed()
     }
@@ -364,6 +378,53 @@ class PersonalSyncViewModel @JvmOverloads constructor(
           } else {
             err.localizedMessage ?: "Đăng nhập Google thất bại."
           }
+          _googleAuthStatus.value = msg
+          _messageBanner.value = msg
+        },
+      )
+    }
+  }
+
+  fun signInWithEmail(email: String, password: String) {
+    if (_googleAuthInProgress.value) return
+    viewModelScope.launch {
+      _googleAuthInProgress.value = true
+      _googleAuthStatus.value = null
+      GoogleAuthHelper.signInWithEmail(email, password).fold(
+        onSuccess = { user ->
+          _googleAuthInProgress.value = false
+          repo.prefs.setGuestOfflineActive(false)
+          _firebaseUser.value = user
+          _ownerKey.value = computeOwnerKey(user, _localSessionUsername.value)
+          triggerSync(silent = false)
+        },
+        onFailure = { err ->
+          _googleAuthInProgress.value = false
+          val msg = err.localizedMessage ?: "Đăng nhập Email thất bại."
+          _googleAuthStatus.value = msg
+          _messageBanner.value = msg
+        },
+      )
+    }
+  }
+
+  fun registerWithEmail(email: String, password: String) {
+    if (_googleAuthInProgress.value) return
+    viewModelScope.launch {
+      _googleAuthInProgress.value = true
+      _googleAuthStatus.value = null
+      GoogleAuthHelper.registerWithEmail(email, password).fold(
+        onSuccess = { user ->
+          _googleAuthInProgress.value = false
+          repo.prefs.setGuestOfflineActive(false)
+          _firebaseUser.value = user
+          _ownerKey.value = computeOwnerKey(user, _localSessionUsername.value)
+          _messageBanner.value = "Đã tạo tài khoản Cloud Sync thành công."
+          triggerSync(silent = false)
+        },
+        onFailure = { err ->
+          _googleAuthInProgress.value = false
+          val msg = err.localizedMessage ?: "Đăng ký Email thất bại."
           _googleAuthStatus.value = msg
           _messageBanner.value = msg
         },

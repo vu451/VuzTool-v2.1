@@ -483,20 +483,50 @@ private fun TodosAndCalendarView(
 ) {
   val context = LocalContext.current
   var showAdd by remember { mutableStateOf(false) }
+  var showCalendar by remember { mutableStateOf(true) }
   var dateFilter by remember { mutableIntStateOf(0) } // 0=All, 1=Today, 2=Upcoming
+  var calMonthOffset by remember { mutableIntStateOf(0) }
+  var selectedDayMillis by remember { mutableStateOf<Long?>(null) }
   val dateFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
 
-  val filtered = remember(todos, dateFilter) {
+  val displayCal = remember(calMonthOffset) {
+    Calendar.getInstance().apply {
+      set(Calendar.DAY_OF_MONTH, 1)
+      add(Calendar.MONTH, calMonthOffset)
+    }
+  }
+  val monthTitle = remember(calMonthOffset, language) {
+    SimpleDateFormat("MM / yyyy", Locale.getDefault()).format(displayCal.time)
+  }
+
+  val daysWithTodos = remember(todos, calMonthOffset) {
+    val yr = displayCal.get(Calendar.YEAR)
+    val mo = displayCal.get(Calendar.MONTH)
+    todos.filter { it.dueAt > 0L && !it.completed }.mapNotNull { t ->
+      val c = Calendar.getInstance().apply { timeInMillis = t.dueAt }
+      if (c.get(Calendar.YEAR) == yr && c.get(Calendar.MONTH) == mo) c.get(Calendar.DAY_OF_MONTH) else null
+    }.toSet()
+  }
+
+  val filtered = remember(todos, dateFilter, selectedDayMillis) {
     val now = System.currentTimeMillis()
     val endOfToday = Calendar.getInstance().apply {
       set(Calendar.HOUR_OF_DAY, 23)
       set(Calendar.MINUTE, 59)
       set(Calendar.SECOND, 59)
     }.timeInMillis
-    when (dateFilter) {
+    val base = when (dateFilter) {
       1 -> todos.filter { it.dueAt in 1L..endOfToday }
       2 -> todos.filter { it.dueAt > endOfToday && it.dueAt <= now + 7L * 86_400_000L }
       else -> todos
+    }
+    val sel = selectedDayMillis
+    if (sel == null) base else base.filter { t ->
+      if (t.dueAt <= 0L) false else {
+        val c1 = Calendar.getInstance().apply { timeInMillis = t.dueAt }
+        val c2 = Calendar.getInstance().apply { timeInMillis = sel }
+        c1.get(Calendar.YEAR) == c2.get(Calendar.YEAR) && c1.get(Calendar.DAY_OF_YEAR) == c2.get(Calendar.DAY_OF_YEAR)
+      }
     }
   }
 
@@ -507,9 +537,9 @@ private fun TodosAndCalendarView(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        FilterChip(selected = dateFilter == 0, onClick = { dateFilter = 0 }, label = { Text(VuzStrings.t(language, "Tất cả", "All")) })
-        FilterChip(selected = dateFilter == 1, onClick = { dateFilter = 1 }, label = { Text(VuzStrings.t(language, "Hôm nay", "Today")) })
-        FilterChip(selected = dateFilter == 2, onClick = { dateFilter = 2 }, label = { Text(VuzStrings.t(language, "7 ngày", "7 Days")) })
+        FilterChip(selected = dateFilter == 0 && selectedDayMillis == null, onClick = { dateFilter = 0; selectedDayMillis = null }, label = { Text(VuzStrings.t(language, "Tất cả", "All")) })
+        FilterChip(selected = dateFilter == 1 && selectedDayMillis == null, onClick = { dateFilter = 1; selectedDayMillis = null }, label = { Text(VuzStrings.t(language, "Hôm nay", "Today")) })
+        FilterChip(selected = showCalendar, onClick = { showCalendar = !showCalendar }, label = { Text(VuzStrings.t(language, "Lịch", "Cal")) })
       }
       Button(
         onClick = { showAdd = true },
@@ -527,6 +557,83 @@ private fun TodosAndCalendarView(
       verticalArrangement = Arrangement.spacedBy(8.dp),
       contentPadding = PaddingValues(bottom = 16.dp),
     ) {
+      if (showCalendar) {
+        item {
+          CyberCard(accentColor = ElectricPurple) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+              IconButton(onClick = { calMonthOffset-- }, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Filled.ChevronLeft, contentDescription = "Previous month", tint = NeonCyan)
+              }
+              Text(
+                text = VuzStrings.t(language, "Tháng $monthTitle", "Month $monthTitle"),
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+              )
+              IconButton(onClick = { calMonthOffset++ }, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Filled.ChevronRight, contentDescription = "Next month", tint = NeonCyan)
+              }
+            }
+            val firstDow = (displayCal.get(Calendar.DAY_OF_WEEK) + 5) % 7 // Monday = 0
+            val maxDays = displayCal.getActualMaximum(Calendar.DAY_OF_MONTH)
+            val totalCells = firstDow + maxDays
+            val weeks = (totalCells + 6) / 7
+            Row(Modifier.fillMaxWidth()) {
+              listOf("T2", "T3", "T4", "T5", "T6", "T7", "CN").forEach { dow ->
+                Text(dow, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = TextMuted)
+              }
+            }
+            Spacer(Modifier.height(4.dp))
+            for (w in 0 until weeks) {
+              Row(Modifier.fillMaxWidth()) {
+                for (d in 0 until 7) {
+                  val cell = w * 7 + d - firstDow + 1
+                  if (cell in 1..maxDays) {
+                    val dayMs = (displayCal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, cell) }.timeInMillis
+                    val hasTask = cell in daysWithTodos
+                    val isSel = selectedDayMillis?.let { s ->
+                      val cs = Calendar.getInstance().apply { timeInMillis = s }
+                      cs.get(Calendar.YEAR) == displayCal.get(Calendar.YEAR) &&
+                        cs.get(Calendar.MONTH) == displayCal.get(Calendar.MONTH) &&
+                        cs.get(Calendar.DAY_OF_MONTH) == cell
+                    } ?: false
+                    Column(
+                      modifier = Modifier
+                        .weight(1f)
+                        .clickable {
+                          selectedDayMillis = if (isSel) null else dayMs
+                        }
+                        .padding(vertical = 4.dp),
+                      horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                      Text(
+                        text = "$cell",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = when {
+                          isSel -> NeonCyan
+                          hasTask -> ElectricPurple
+                          else -> TextPrimary
+                        },
+                        fontWeight = if (isSel || hasTask) FontWeight.Bold else FontWeight.Normal,
+                      )
+                      if (hasTask || isSel) {
+                        Box(
+                          modifier = Modifier
+                            .size(5.dp)
+                            .background(if (isSel) NeonCyan else ElectricPurple, RoundedCornerShape(3.dp)),
+                        )
+                      }
+                    }
+                  } else {
+                    Spacer(Modifier.weight(1f))
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
       if (filtered.isEmpty()) {
         item {
           CyberCard {

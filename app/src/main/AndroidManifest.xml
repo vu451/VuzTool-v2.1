@@ -72,6 +72,10 @@
                 android:value="System telemetry floating HUD overlay" />
         </service>
 
+        <receiver
+            android:name=".tools.TodoReminderReceiver"
+            android:exported="false" />
+
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"

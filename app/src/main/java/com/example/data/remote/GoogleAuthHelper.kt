@@ -161,6 +161,48 @@ object GoogleAuthHelper {
     }
   }
 
+  suspend fun signInWithEmail(email: String, password: String): Result<FirebaseUser> {
+    val auth = safeAuth()
+      ?: return Result.failure(IllegalStateException("Firebase chưa được cấu hình trong bản APK này (thiếu google-services.json)."))
+    val cleanEmail = email.trim()
+    if (!cleanEmail.contains("@") || !cleanEmail.contains(".")) {
+      return Result.failure(IllegalArgumentException("Địa chỉ Email không hợp lệ."))
+    }
+    if (password.length < 6) {
+      return Result.failure(IllegalArgumentException("Mật khẩu Firebase cần tối thiểu 6 ký tự."))
+    }
+    return try {
+      val res = auth.signInWithEmailAndPassword(cleanEmail, password).await()
+      val user = res.user ?: return Result.failure(IllegalStateException("Không lấy được tài khoản Firebase."))
+      Result.success(user)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Result.failure(IllegalStateException(e.localizedMessage ?: "Đăng nhập Email thất bại."))
+    }
+  }
+
+  suspend fun registerWithEmail(email: String, password: String): Result<FirebaseUser> {
+    val auth = safeAuth()
+      ?: return Result.failure(IllegalStateException("Firebase chưa được cấu hình trong bản APK này (thiếu google-services.json)."))
+    val cleanEmail = email.trim()
+    if (!cleanEmail.contains("@") || !cleanEmail.contains(".")) {
+      return Result.failure(IllegalArgumentException("Địa chỉ Email không hợp lệ."))
+    }
+    if (password.length < 6) {
+      return Result.failure(IllegalArgumentException("Mật khẩu Firebase cần tối thiểu 6 ký tự."))
+    }
+    return try {
+      val res = auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+      val user = res.user ?: return Result.failure(IllegalStateException("Không tạo được tài khoản Firebase."))
+      Result.success(user)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Result.failure(IllegalStateException(e.localizedMessage ?: "Đăng ký Email thất bại."))
+    }
+  }
+
   fun signOut(context: Context, scope: CoroutineScope, onComplete: () -> Unit = {}) {
     val credentialManager = CredentialManager.create(context.applicationContext)
     scope.launch {

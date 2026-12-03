@@ -43,6 +43,8 @@ fun AuthScreen(
   onToggleLanguage: () -> Unit,
   onGoogleSignIn: () -> Unit,
   onGoogleOneTapSignIn: () -> Unit = {},
+  onEmailSignIn: (String, String) -> Unit = { _, _ -> },
+  onEmailRegister: (String, String) -> Unit = { _, _ -> },
   onContinueOffline: () -> Unit,
   onCreateSuperAdmin: (String, String) -> Unit,
   onLogin: (String, String) -> Unit,
@@ -52,6 +54,10 @@ fun AuthScreen(
 ) {
   var showSuperSetup by remember(superAdminExists) { mutableStateOf(false) }
   var showLocalAuth by remember { mutableStateOf(false) }
+  var showEmailCloudAuth by remember { mutableStateOf(false) }
+  var emailCloudRegisterMode by remember { mutableStateOf(false) }
+  var cloudEmail by remember { mutableStateOf("") }
+  var cloudPass by remember { mutableStateOf("") }
   var tab by remember { mutableStateOf(AuthTab.LOGIN) }
 
   var username by remember { mutableStateOf("") }
@@ -158,6 +164,74 @@ fun AuthScreen(
             ) {
               Text(VuzStrings.t(language, "Thử Google One Tap", "Try Google One Tap"))
             }
+          }
+        }
+      }
+      Spacer(Modifier.height(10.dp))
+      OutlinedButton(
+        onClick = { showEmailCloudAuth = !showEmailCloudAuth },
+        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("email_cloud_toggle_button"),
+      ) {
+        Icon(Icons.Filled.Email, contentDescription = null, tint = ElectricPurple)
+        Spacer(Modifier.width(8.dp))
+        Text(
+          VuzStrings.t(language, "Đăng nhập Email (Cloud Sync)", "Email & Password (Cloud Sync)"),
+          color = ElectricPurple,
+        )
+      }
+      AnimatedVisibility(
+        visible = showEmailCloudAuth,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically(),
+      ) {
+        Column(modifier = Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+              selected = !emailCloudRegisterMode,
+              onClick = { emailCloudRegisterMode = false },
+              label = { Text(VuzStrings.signInBtn(language)) },
+            )
+            FilterChip(
+              selected = emailCloudRegisterMode,
+              onClick = { emailCloudRegisterMode = true },
+              label = { Text(VuzStrings.t(language, "Tạo tài khoản Email", "Sign Up Email")) },
+            )
+          }
+          OutlinedTextField(
+            value = cloudEmail,
+            onValueChange = { cloudEmail = it },
+            label = { Text("Email") },
+            leadingIcon = { Icon(Icons.Filled.AlternateEmail, contentDescription = null) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("email_cloud_input"),
+          )
+          OutlinedTextField(
+            value = cloudPass,
+            onValueChange = { cloudPass = it },
+            label = { Text(VuzStrings.passwordLabel(language)) },
+            leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+            singleLine = true,
+            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+              IconButton(onClick = { showPassword = !showPassword }) {
+                Icon(if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, contentDescription = "Toggle password")
+              }
+            },
+            modifier = Modifier.fillMaxWidth().testTag("email_cloud_password_input"),
+          )
+          Button(
+            onClick = {
+              if (emailCloudRegisterMode) onEmailRegister(cloudEmail, cloudPass)
+              else onEmailSignIn(cloudEmail, cloudPass)
+            },
+            enabled = !googleAuthInProgress && cloudEmail.isNotBlank() && cloudPass.length >= 6,
+            colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple, contentColor = TextPrimary),
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("email_cloud_submit_button"),
+          ) {
+            Text(
+              if (emailCloudRegisterMode) VuzStrings.t(language, "Đăng ký Email Cloud", "Register Email Cloud")
+              else VuzStrings.t(language, "Đăng nhập Email Cloud", "Sign In Email Cloud"),
+            )
           }
         }
       }

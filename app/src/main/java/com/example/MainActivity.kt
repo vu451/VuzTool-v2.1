@@ -3,6 +3,8 @@ package com.example
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -123,6 +125,8 @@ fun VuzToolApp(
   val streamingAiText by vm.streamingAiText.collectAsStateWithLifecycle()
   val toolRunState by vm.toolRunState.collectAsStateWithLifecycle()
   val backendProbe by vm.backendProbe.collectAsStateWithLifecycle()
+  val availableUpdate by vm.availableUpdate.collectAsStateWithLifecycle()
+  val updateDialogVisible by vm.updateDialogVisible.collectAsStateWithLifecycle()
 
   val allUsers by vm.allUsers.collectAsStateWithLifecycle()
   val activeSessions by vm.activeSessions.collectAsStateWithLifecycle()
@@ -167,6 +171,12 @@ fun VuzToolApp(
 
   val isWorkspaceEntered = !isBooting && settings.onboardingCompleted &&
     (session != null || firebaseUser != null || settings.guestOfflineActive)
+
+  LaunchedEffect(isWorkspaceEntered, networkStatus.isOnline) {
+    if (isWorkspaceEntered && networkStatus.isOnline) {
+      vm.checkForAppUpdate(silent = true)
+    }
+  }
 
   if (isWorkspaceEntered && currentDest != MainDestination.HOME) {
     BackHandler { currentDest = MainDestination.HOME }
@@ -219,6 +229,8 @@ fun VuzToolApp(
           onToggleLanguage = vm::toggleLanguage,
           onGoogleSignIn = { syncVm.signInWithGoogle(context) },
           onGoogleOneTapSignIn = { syncVm.signInWithGoogle(context, useOneTapFallback = true) },
+          onEmailSignIn = syncVm::signInWithEmail,
+          onEmailRegister = syncVm::registerWithEmail,
           onContinueOffline = vm::enterGuestOfflineMode,
           onCreateSuperAdmin = vm::createSuperAdmin,
           onLogin = vm::login,
@@ -420,6 +432,8 @@ fun VuzToolApp(
                   onTransferDevice = vm::transferDevice,
                   onMarkNotifsRead = vm::markNotificationsRead,
                   onOpenDevStudio = { currentDest = MainDestination.DEV_STUDIO },
+                  availableUpdate = availableUpdate,
+                  onOpenUpdateDialog = vm::showUpdateDialog,
                 )
 
                 MainDestination.DEV_STUDIO -> DevStudioAndEcosystemScreen(
@@ -686,8 +700,8 @@ fun VuzToolApp(
           Text(
             VuzStrings.t(
               language,
-              "• Hằng ngày: Ghi chú (có khóa AES-GCM), Việc làm, Thu/chi, Máy tính, Đổi đơn vị, Bấm giờ, QR.\n• Đồng bộ Cloud: Dữ liệu lưu máy trước; đăng nhập Google tại Tài khoản để đồng bộ Firestore.\n• Trợ lý AI: Dùng Firebase AI khi có mạng, Local Engine khi ngoại tuyến hoặc nhập khóa BYOK.\n• Menu trái: Mở Trung tâm Online, Danh mục 67 công cụ và Cài đặt sao lưu.",
-              "• Daily: Notes (AES-GCM lock), To-dos, Budget, Calc, Units, Timer, QR.\n• Cloud Sync: Offline-first storage; link Google in Profile for Firestore sync.\n• AI Hub: Firebase AI online, Local Engine offline, or custom BYOK keys.\n• Drawer Menu: Access Online Center, 67 Pro Tools, and Backup Settings.",
+              "• Hằng ngày: Ghi chú (có khóa AES-GCM), Việc làm & Lịch nhắc, Thu/chi, Máy tính, Đổi đơn vị, Bấm giờ, QR.\n• Đồng bộ Cloud: Dữ liệu lưu máy trước; đăng nhập Google hoặc Email tại Tài khoản để đồng bộ Firestore.\n• Trợ lý AI: Dùng Firebase AI khi có mạng, Local Engine khi ngoại tuyến hoặc nhập khóa BYOK (bảo vệ 5 cấp Risk Guard).\n• Menu trái: Mở Dev Studio & Kiểm tra Phần cứng, Trung tâm Online, Danh mục 73 công cụ và Cài đặt sao lưu.",
+              "• Daily: Notes (AES-GCM lock), To-dos & Calendar, Budget, Calc, Units, Timer, QR.\n• Cloud Sync: Offline-first storage; link Google or Email in Profile for Firestore sync.\n• AI Hub: Firebase AI online, Local Engine offline, or custom BYOK keys (5-level Risk Guard).\n• Drawer Menu: Access Dev Studio & Hardware Diag, Online Center, 73 Pro Tools, and Backup Settings.",
             ),
             style = MaterialTheme.typography.bodySmall,
             color = TextPrimary,
@@ -697,6 +711,71 @@ fun VuzToolApp(
       confirmButton = {
         Button(onClick = { showGuideDialog = false }) {
           Text(VuzStrings.t(language, "Đã hiểu", "Got it"))
+        }
+      },
+    )
+  }
+
+  if (updateDialogVisible && availableUpdate?.hasUpdate == true) {
+    val upd = availableUpdate!!
+    AlertDialog(
+      onDismissRequest = vm::dismissUpdateDialog,
+      containerColor = SurfaceDark,
+      title = {
+        Text(
+          VuzStrings.t(language, "Có bản cập nhật mới v${upd.latestVersion}", "Update Available: v${upd.latestVersion}"),
+          color = NeonCyan,
+        )
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            VuzStrings.t(
+              language,
+              "Hiện tại: v${upd.currentVersion} → Mới nhất: v${upd.latestVersion} (${upd.source})",
+              "Current: v${upd.currentVersion} → Latest: v${upd.latestVersion} (${upd.source})",
+            ),
+            style = MaterialTheme.typography.labelMedium,
+            color = EmeraldSuccess,
+          )
+          if (upd.releaseNotes.isNotBlank()) {
+            Text(
+              text = upd.releaseNotes,
+              style = MaterialTheme.typography.bodySmall,
+              color = TextPrimary,
+              modifier = Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState()),
+            )
+          }
+          if (upd.sha256.isNotBlank()) {
+            Text(
+              text = "SHA-256: ${upd.sha256.take(24)}...",
+              style = MaterialTheme.typography.labelSmall,
+              color = TextSecondary,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            if (upd.sha256.isNotBlank()) {
+              val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+              cm.setPrimaryClip(ClipData.newPlainText("vuz_apk_sha256", upd.sha256))
+            }
+            val openUrl = upd.downloadUrl.ifBlank { upd.releasePageUrl }
+            runCatching {
+              context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(openUrl)))
+            }
+            vm.dismissUpdateDialog()
+          },
+          modifier = Modifier.testTag("in_app_update_now_button"),
+        ) {
+          Text(VuzStrings.t(language, "Cập nhật ngay", "Update Now"))
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = vm::dismissUpdateDialog) {
+          Text(VuzStrings.t(language, "Để sau", "Later"))
         }
       },
     )

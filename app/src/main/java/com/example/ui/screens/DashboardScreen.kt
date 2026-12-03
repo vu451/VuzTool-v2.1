@@ -35,6 +35,7 @@ import com.example.data.local.SystemSettingsState
 import com.example.data.local.ToolConfigEntity
 import com.example.data.local.ToolHistoryEntity
 import com.example.data.model.*
+import com.example.data.remote.AppUpdateInfo
 import com.example.data.remote.NetworkStatus
 import com.example.tools.ToolDefinitions
 import com.example.ui.components.*
@@ -77,6 +78,8 @@ fun DashboardScreen(
   onTransferDevice: () -> Unit,
   onMarkNotifsRead: () -> Unit,
   onOpenDevStudio: () -> Unit = {},
+  availableUpdate: AppUpdateInfo? = null,
+  onOpenUpdateDialog: () -> Unit = {},
 ) {
   var quickPrompt by remember { mutableStateOf("") }
   val favIds = remember(toolConfigs, settings.pinnedToolIdsCsv) {
@@ -179,6 +182,35 @@ fun DashboardScreen(
               style = MaterialTheme.typography.labelMedium,
               color = TextSecondary,
             )
+          }
+        }
+      }
+    }
+
+    if (availableUpdate?.hasUpdate == true) {
+      item {
+        CyberCard(
+          modifier = Modifier.clickable { onOpenUpdateDialog() }.testTag("dashboard_update_banner"),
+          accentColor = NeonCyan,
+        ) {
+          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+              Icon(Icons.Filled.SystemUpdate, contentDescription = null, tint = NeonCyan)
+              Column {
+                Text(
+                  text = VuzStrings.t(language, "Cập nhật mới v${availableUpdate.latestVersion}", "Update v${availableUpdate.latestVersion} Ready"),
+                  style = MaterialTheme.typography.titleSmall,
+                  color = NeonCyan,
+                  fontWeight = FontWeight.Bold,
+                )
+                Text(
+                  text = VuzStrings.t(language, "Nhấn để xem chi tiết & cập nhật ngay", "Tap to view notes & update now"),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = TextSecondary,
+                )
+              }
+            }
+            NeonBadge("UPDATE", EmeraldSuccess)
           }
         }
       }

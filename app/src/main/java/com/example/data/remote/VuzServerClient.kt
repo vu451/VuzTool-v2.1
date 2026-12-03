@@ -33,6 +33,18 @@ data class OtaReleaseInfo(
   val isPaused: Boolean,
 )
 
+data class AppUpdateInfo(
+  val hasUpdate: Boolean,
+  val currentVersion: String,
+  val latestVersion: String,
+  val downloadUrl: String,
+  val releasePageUrl: String,
+  val sha256: String,
+  val releaseNotes: String,
+  val source: String,
+  val isPaused: Boolean = false,
+)
+
 class VuzServerClient(
   private val httpClient: OkHttpClient =
     OkHttpClient.Builder()
@@ -216,6 +228,100 @@ class VuzServerClient(
         }
       }
     }
+
+  suspend fun fetchLatestGithubRelease(
+    repoSlug: String = "vu451/VuzTool-v2.1",
+  ): Result<OtaReleaseInfo> = withContext(Dispatchers.IO) {
+    runCatching {
+      val req = Request.Builder()
+        .url("https://api.github.com/repos/$repoSlug/releases/latest")
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", "VuzTool-Android")
+        .get()
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val text = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) error("GitHub HTTP ${resp.code}")
+        val json = JSONObject(text)
+        val tag = json.optString("tag_name", "").removePrefix("v").ifBlank { "2.1.0" }
+        val htmlUrl = json.optString("html_url", "https://github.com/$repoSlug/releases/latest")
+        val body = json.optString("body", "").take(600)
+        val assets = json.optJSONArray("assets")
+        var apkUrl = htmlUrl
+        var sha = ""
+        if (assets != null) {
+          for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            val name = a.optString("name", "")
+            if (name.endsWith(".apk", ignoreCase = true)) {
+              apkUrl = a.optString("browser_download_url", htmlUrl)
+              sha = a.optString("digest", "").removePrefix("sha256:")
+              break
+            }
+          }
+        }
+        OtaReleaseInfo(
+          channel = "GitHub",
+          version = tag,
+          apkUrl = apkUrl,
+          apkSha256 = sha,
+          termuxVersion = tag,
+          releaseNotes = body.ifBlank { "Bản phát hành mới từ GitHub Releases ($tag)" },
+          isPaused = false,
+        )
+      }
+    }
+  }
+
+  suspend fun checkForAppUpdate(
+    backendUrl: String,
+    channel: String,
+    currentVersion: String,
+  ): Result<AppUpdateInfo> {
+    val backendRes = if (backendUrl.isNotBlank()) fetchLatestOta(backendUrl, channel) else Result.failure(IllegalStateException("No backend"))
+    val releaseAndSource: Pair<OtaReleaseInfo, String> = if (backendRes.isSuccess) {
+      backendRes.getOrThrow() to "Vuz OTA Server"
+    } else {
+      val gh = fetchLatestGithubRelease().getOrElse { return Result.failure(it) }
+      gh to "GitHub Releases"
+    }
+    val (rel, source) = releaseAndSource
+    val newer = !rel.isPaused && compareVersions(rel.version, currentVersion) > 0
+    val fallbackPage = "https://github.com/vu451/VuzTool-v2.1/releases/latest"
+    val targetUrl = rel.apkUrl.takeIf { it.startsWith("https://") } ?: fallbackPage
+    return Result.success(
+      AppUpdateInfo(
+        hasUpdate = newer,
+        currentVersion = currentVersion,
+        latestVersion = rel.version,
+        downloadUrl = targetUrl,
+        releasePageUrl = fallbackPage,
+        sha256 = rel.apkSha256,
+        releaseNotes = rel.releaseNotes,
+        source = source,
+        isPaused = rel.isPaused,
+      )
+    )
+  }
+
+  companion object {
+    fun compareVersions(candidate: String, current: String): Int {
+      fun parseParts(v: String): List<Int> =
+        v.trim().removePrefix("v").removePrefix("V")
+          .split(".", "-", "_")
+          .mapNotNull { seg -> seg.takeWhile { it.isDigit() }.toIntOrNull() }
+          .ifEmpty { listOf(0) }
+      val a = parseParts(candidate)
+      val b = parseParts(current)
+      val maxLen = maxOf(a.size, b.size)
+      for (i in 0 until maxLen) {
+        val ai = a.getOrElse(i) { 0 }
+        val bi = b.getOrElse(i) { 0 }
+        if (ai != bi) return ai.compareTo(bi)
+      }
+      return 0
+    }
+  }
 
   private suspend fun postJson(
     baseUrl: String,

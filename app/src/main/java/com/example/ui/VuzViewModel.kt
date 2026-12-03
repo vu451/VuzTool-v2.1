@@ -3,8 +3,10 @@ package com.example.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.local.*
 import com.example.data.model.*
+import com.example.data.remote.AppUpdateInfo
 import com.example.data.remote.BackendProbeResult
 import com.example.data.remote.GoogleAuthHelper
 import com.example.data.repo.VuzRepository
@@ -48,6 +50,17 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _backendProbe = MutableStateFlow<BackendProbeResult?>(null)
   val backendProbe: StateFlow<BackendProbeResult?> = _backendProbe.asStateFlow()
+
+  private val _availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
+  val availableUpdate: StateFlow<AppUpdateInfo?> = _availableUpdate.asStateFlow()
+
+  private val _updateDialogVisible = MutableStateFlow(false)
+  val updateDialogVisible: StateFlow<Boolean> = _updateDialogVisible.asStateFlow()
+
+  private val _checkingUpdate = MutableStateFlow(false)
+  val checkingUpdate: StateFlow<Boolean> = _checkingUpdate.asStateFlow()
+
+  private var autoUpdateChecked = false
 
   val settings: StateFlow<SystemSettingsState> = repo.observeSettings()
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SystemSettingsState())
@@ -364,23 +377,53 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun checkBackendOta(url: String, channel: String, onResult: (String) -> Unit) {
+  fun dismissUpdateDialog() {
+    _updateDialogVisible.value = false
+  }
+
+  fun showUpdateDialog() {
+    if (_availableUpdate.value?.hasUpdate == true) {
+      _updateDialogVisible.value = true
+    }
+  }
+
+  fun checkForAppUpdate(
+    silent: Boolean = false,
+    urlOverride: String? = null,
+    channelOverride: String? = null,
+    onResult: ((String) -> Unit)? = null,
+  ) {
+    if (_checkingUpdate.value) return
+    if (silent && autoUpdateChecked) return
     viewModelScope.launch {
-      repo.serverClient.fetchLatestOta(url, channel).fold(
-        onSuccess = { rel ->
-          repo.prefs.publishUpdateRelease(rel.version, rel.channel, rel.releaseNotes, rel.isPaused)
-          val msg = if (rel.isPaused) {
-            "Kênh ${rel.channel} đang tạm dừng."
-          } else {
-            "v${rel.version} (${rel.channel}) | Termux v${rel.termuxVersion}: ${rel.releaseNotes}"
+      _checkingUpdate.value = true
+      if (silent) autoUpdateChecked = true
+      val url = urlOverride ?: settings.value.backendUrl
+      val channel = channelOverride ?: settings.value.updateChannel
+      val currentVer = BuildConfig.VERSION_NAME
+      repo.serverClient.checkForAppUpdate(url, channel, currentVer).fold(
+        onSuccess = { info ->
+          _availableUpdate.value = info
+          if (info.hasUpdate) {
+            repo.prefs.publishUpdateRelease(info.latestVersion, info.source, info.releaseNotes, info.isPaused)
+            _updateDialogVisible.value = true
+            onResult?.invoke("Phiên bản mới v${info.latestVersion} (${info.source}) đã sẵn sàng!")
+          } else if (!silent) {
+            onResult?.invoke("Bạn đang dùng bản mới nhất v$currentVer (${info.source}: v${info.latestVersion}).")
           }
-          onResult(msg)
         },
-        onFailure = {
-          onResult("Offline/Local check: ${settings.value.latestPublishedVersion} (${settings.value.updateChannel})")
+        onFailure = { err ->
+          if (!silent) {
+            onResult?.invoke("Không kiểm tra được cập nhật: ${err.message ?: "Offline"}")
+          }
         },
       )
+      _checkingUpdate.value = false
     }
+  }
+
+  fun checkBackendOta(url: String, channel: String, onResult: (String) -> Unit) {
+    checkForAppUpdate(silent = false, urlOverride = url, channelOverride = channel, onResult = onResult)
   }
 
   fun installPlugin(id: String, name: String, desc: String, workflowJson: String) {
