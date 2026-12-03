@@ -76,6 +76,7 @@ fun DashboardScreen(
   onRefreshLicense: () -> Unit,
   onTransferDevice: () -> Unit,
   onMarkNotifsRead: () -> Unit,
+  onOpenDevStudio: () -> Unit = {},
 ) {
   var quickPrompt by remember { mutableStateOf("") }
   val favIds = remember(toolConfigs, settings.pinnedToolIdsCsv) {
@@ -117,6 +118,9 @@ fun DashboardScreen(
       },
       QuickShortcut("Online", "Online", Icons.Filled.Public) {
         onOpenOnlineCenter()
+      },
+      QuickShortcut("Dev Studio", "Studio", Icons.Filled.Terminal) {
+        onOpenDevStudio()
       },
     )
   }
@@ -171,7 +175,7 @@ fun DashboardScreen(
               fontWeight = FontWeight.Bold,
             )
             Text(
-              text = VuzStrings.t(language, "Tiện ích cá nhân • 67 Công cụ", "Daily Organizer • 67 Tools"),
+              text = VuzStrings.t(language, "Tiện ích cá nhân • 73 Công cụ", "Daily Organizer • 73 Tools"),
               style = MaterialTheme.typography.labelMedium,
               color = TextSecondary,
             )

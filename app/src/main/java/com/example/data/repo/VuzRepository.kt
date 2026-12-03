@@ -711,6 +711,23 @@ class VuzRepository(private val context: Context) {
         AiMessageEntity(userId = session.userId, role = "user", mode = mode.name, content = userText)
       )
     }
+    val risk = com.example.tools.AiRiskGuard.assess(userText)
+    if (risk.blocked) {
+      val msg = if (lang == AppLanguage.VI) risk.reasonVi else risk.reasonEn
+      if (saveToChat) {
+        db.aiDao().insertMessage(
+          AiMessageEntity(
+            userId = session.userId,
+            role = "assistant",
+            mode = mode.name,
+            content = msg,
+            providerUsed = "AiRiskGuard",
+          )
+        )
+      }
+      audit(session.username, "ai.risk_blocked", mode.name, "CRITICAL pattern blocked", "ALERT")
+      return AiCompletionResponse(false, msg, AiProvider.LOCAL)
+    }
     val configs = db.aiDao().observeConfigs().first()
     val primary = configs.firstOrNull { it.isDefault }
       ?: configs.firstOrNull { it.providerId == AiProvider.FIREBASE_AI.id }

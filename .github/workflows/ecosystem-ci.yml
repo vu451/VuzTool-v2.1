@@ -1,0 +1,38 @@
+name: Ecosystem Backend & Termux CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  python-ecosystem-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run Unified Backend Security & API Tests
+        run: |
+          python3 -m unittest discover -s vuz-backend/tests -v
+
+      - name: Run Vuz Tool Termux Edition Tests
+        run: |
+          python3 -m unittest discover -s vuz-tool-termux/tests -v
+
+      - name: Verify Static Asset & Brand Integrity
+        run: |
+          test -f branding/vuz_gear_v_logo.svg
+          test -f branding/vuz_gear_v_512.png
+          test -f branding/vuz_ascii_logo.txt
+          test -f vuz-backend/schema_postgres.sql
+          test -f vuz-tool-termux/setup.sh

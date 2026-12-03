@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Vuz Tool — User Portal</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span id="brandLogo"></span><span>VUZ USER PORTAL</span></div>
+    <nav class="nav">
+      <a href="/">Home</a>
+      <a href="/admin">Admin Center</a>
+      <button id="btnLogout" class="btn btn-danger hidden">Đăng xuất</button>
+    </nav>
+  </header>
+  <main class="container">
+    <section id="authCard" class="card" style="max-width:480px; margin:20px auto;">
+      <h2>Đăng nhập / Đăng ký User Portal</h2>
+      <label class="muted">Username</label>
+      <input id="inUser" placeholder="username (3-32 chars)" />
+      <label class="muted">Password</label>
+      <input id="inPass" type="password" placeholder=">= 8 chars, mixed letters + digits/symbols" />
+      <label class="muted">Device ID Binding</label>
+      <input id="inDev" value="WEB-PORTAL-01" />
+      <div style="display:flex; gap:8px;">
+        <button id="btnLogin" class="btn btn-primary" style="flex:1; justify-content:center;">Đăng nhập</button>
+        <button id="btnReg" class="btn btn-violet" style="flex:1; justify-content:center;">Đăng ký Free</button>
+      </div>
+    </section>
+
+    <section id="portalView" class="hidden">
+      <div class="grid">
+        <div class="card">
+          <h3>Tài khoản & License Ed25519</h3>
+          <div id="meSummary" class="muted">Loading...</div>
+          <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+            <button id="btnVerifyLic" class="btn btn-primary">Xác thực Offline Grace</button>
+            <button id="btnTransferDev" class="btn">Chuyển thiết bị sang Browser</button>
+          </div>
+          <pre id="edEnv" class="mono muted" style="margin-top:10px; background:#070a12; padding:10px; border-radius:10px;"></pre>
+        </div>
+
+        <div class="card">
+          <h3>Kích hoạt Code & Thanh toán VietQR</h3>
+          <input id="inRedeem" placeholder="VUZ-XXXX-XXXX-XXXX-XXXX" />
+          <button id="btnRedeem" class="btn btn-primary">Đổi mã kích hoạt</button>
+          <hr style="border:0; border-top:1px solid var(--border); margin:14px 0;" />
+          <select id="selPlan">
+            <option value="MONTHLY">MONTHLY — 79,000 VND</option>
+            <option value="YEARLY">YEARLY — 690,000 VND</option>
+            <option value="LIFETIME">LIFETIME — 1,990,000 VND</option>
+          </select>
+          <button id="btnCreatePay" class="btn btn-violet">Tạo lệnh VietQR (Sao kê)</button>
+          <div id="payBox" style="margin-top:10px;"></div>
+        </div>
+      </div>
+
+      <div class="grid" style="margin-top:16px;">
+        <div class="card">
+          <h3>Chiến dịch Vượt Link nhận Trial</h3>
+          <div id="campList" class="muted">Loading campaigns...</div>
+        </div>
+        <div class="card">
+          <h3>Kho Plugin (SHA-256 Verified)</h3>
+          <div id="pluginList" class="muted">Loading plugins...</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px;">
+        <h3>Lịch sử Thanh toán & Thiết bị liên kết</h3>
+        <div id="historyBox" class="mono muted"></div>
+      </div>
+    </section>
+  </main>
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/vuz-ui.js"></script>
+  <script>
+    document.getElementById("brandLogo").innerHTML = VuzWeb.logoSvg;
+    const toggleUi = (loggedIn) => {
+      document.getElementById("authCard").classList.toggle("hidden", loggedIn);
+      document.getElementById("portalView").classList.toggle("hidden", !loggedIn);
+      document.getElementById("btnLogout").classList.toggle("hidden", !loggedIn);
+    };
+    async function loadPortal() {
+      if (!VuzWeb.getToken()) return toggleUi(false);
+      try {
+        const me = await VuzWeb.api("/api/me");
+        toggleUi(true);
+        const p = me.license_envelope.payload;
+        document.getElementById("meSummary").innerHTML = `User: <b>${VuzWeb.esc(me.user.username)}</b> (${VuzWeb.esc(me.user.role)}) • Plan: <span class="badge badge-ok">${VuzWeb.esc(p.plan_code)}</span><br/>Bound Device: <code>${VuzWeb.esc(p.device_id)}</code> • Transfers: ${p.transfer_count}/${p.max_transfers}`;
+        document.getElementById("edEnv").textContent = JSON.stringify(me.license_envelope, null, 2).slice(0, 480) + "...";
+        document.getElementById("historyBox").innerHTML = me.payments.map(x => `${VuzWeb.esc(x.transfer_ref)} | ${VuzWeb.esc(x.plan_code)} | ${VuzWeb.esc(x.status)}`).join("<br/>") || "No payments yet";
+        const [camps, pls] = await Promise.all([VuzWeb.api("/api/campaigns"), VuzWeb.api("/api/plugins")]);
+        document.getElementById("campList").innerHTML = camps.campaigns.map(c => `<div style="margin-bottom:10px;"><b>${VuzWeb.esc(c.name)}</b> (${c.reward_days}d ${VuzWeb.esc(c.reward_plan_code)})<br/><button class="btn" onclick="claimCamp(${c.id})">Gửi xác minh</button></div>`).join("");
+        document.getElementById("pluginList").innerHTML = pls.plugins.map(pl => `<div style="margin-bottom:8px;"><b>${VuzWeb.esc(pl.name)}</b> v${VuzWeb.esc(pl.version)} <span class="badge ${pl.is_trusted ? 'badge-ok' : 'badge-warn'}">${pl.is_trusted ? 'TRUSTED' : 'PENDING'}</span><div class="mono muted">${VuzWeb.esc(pl.sha256.slice(0, 24))}...</div></div>`).join("");
+      } catch (e) { VuzWeb.clearSession(); toggleUi(false); }
+    }
+    window.claimCamp = async (id) => {
+      try { const r = await VuzWeb.api("/api/campaigns/claim", { method: "POST", body: JSON.stringify({ campaign_id: id, proof_code: "PORTAL" }) }); VuzWeb.toast("Claim queued: " + r.transfer_ref); loadPortal(); } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnLogin").onclick = async () => {
+      try { const r = await VuzWeb.api("/api/auth/login", { method: "POST", body: JSON.stringify({ username: inUser.value, password: inPass.value, device_id: inDev.value }) }); VuzWeb.setSession(r); VuzWeb.toast("Đăng nhập thành công!"); loadPortal(); } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnReg").onclick = async () => {
+      try { const r = await VuzWeb.api("/api/auth/register", { method: "POST", body: JSON.stringify({ username: inUser.value, password: inPass.value, device_id: inDev.value }) }); VuzWeb.setSession(r); VuzWeb.toast("Đăng ký thành công! Recovery: " + r.recovery_codes.join(", ")); loadPortal(); } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnLogout").onclick = async () => { try { await VuzWeb.api("/api/auth/logout", { method: "POST", body: "{}" }); } catch {} VuzWeb.clearSession(); toggleUi(false); };
+    document.getElementById("btnRedeem").onclick = async () => {
+      try { const r = await VuzWeb.api("/api/license/redeem", { method: "POST", body: JSON.stringify({ code: inRedeem.value, device_id: inDev.value }) }); VuzWeb.toast("Activated: " + r.plan_code); loadPortal(); } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnCreatePay").onclick = async () => {
+      try {
+        const r = await VuzWeb.api("/api/payments/bank-transfer", { method: "POST", body: JSON.stringify({ plan_code: selPlan.value }) });
+        document.getElementById("payBox").innerHTML = `<div class="badge badge-warn">${VuzWeb.esc(r.transfer_ref)}</div> <span class="mono">${r.amount_vnd} VND</span>`;
+        loadPortal();
+      } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnVerifyLic").onclick = async () => {
+      try { await VuzWeb.api("/api/license/verify", { method: "POST", body: JSON.stringify({ device_id: inDev.value, client_clock_ms: Date.now() }) }); VuzWeb.toast("Ed25519 Offline Grace refreshed!"); loadPortal(); } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnTransferDev").onclick = async () => {
+      try { await VuzWeb.api("/api/license/transfer", { method: "POST", body: JSON.stringify({ device_id: inDev.value }) }); VuzWeb.toast("Transferred device binding!"); loadPortal(); } catch (e) { VuzWeb.toast(e.message); }
+    };
+    loadPortal();
+  </script>
+</body>
+</html>

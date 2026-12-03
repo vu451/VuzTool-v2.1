@@ -8,13 +8,29 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.net.URI
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 data class BackendProbeResult(
   val reachable: Boolean,
   val statusCode: Int,
   val latencyMs: Long,
   val detail: String,
+  val ed25519PublicKeyHex: String = "",
+)
+
+data class OtaReleaseInfo(
+  val channel: String,
+  val version: String,
+  val apkUrl: String,
+  val apkSha256: String,
+  val termuxVersion: String,
+  val releaseNotes: String,
+  val isPaused: Boolean,
 )
 
 class VuzServerClient(
@@ -24,6 +40,8 @@ class VuzServerClient(
       .readTimeout(10, TimeUnit.SECONDS)
       .build(),
 ) {
+  private val rng = SecureRandom()
+
   fun isAllowedBackendUrl(rawUrl: String): Pair<Boolean, String?> {
     val trimmed = rawUrl.trim()
     val uri = runCatching { URI(trimmed) }.getOrNull()
@@ -37,6 +55,46 @@ class VuzServerClient(
     return false to "Bắt buộc HTTPS cho máy chủ từ xa (HTTP chỉ cho localhost/127.0.0.1)"
   }
 
+  fun computeHmacSignature(
+    deviceSecret: String,
+    method: String,
+    path: String,
+    timestampSec: String,
+    nonce: String,
+    bodyBytes: ByteArray,
+  ): String {
+    val bodySha = MessageDigest.getInstance("SHA-256").digest(bodyBytes).joinToString("") { "%02x".format(it) }
+    val canonical = "${method.uppercase()}\n$path\n$timestampSec\n$nonce\n$bodySha"
+    val mac = Mac.getInstance("HmacSHA256").apply {
+      init(SecretKeySpec(deviceSecret.toByteArray(StandardCharsets.UTF_8), "HmacSHA256"))
+    }
+    return mac.doFinal(canonical.toByteArray(StandardCharsets.UTF_8)).joinToString("") { "%02x".format(it) }
+  }
+
+  private fun Request.Builder.withAntiReplay(
+    accessToken: String?,
+    deviceSecret: String?,
+    deviceId: String?,
+    method: String,
+    path: String,
+    bodyBytes: ByteArray,
+  ): Request.Builder {
+    if (!accessToken.isNullOrBlank()) {
+      header("Authorization", "Bearer $accessToken")
+    }
+    if (!deviceSecret.isNullOrBlank()) {
+      val ts = (System.currentTimeMillis() / 1000L).toString()
+      val nonceBytes = ByteArray(12).also { rng.nextBytes(it) }
+      val nonce = nonceBytes.joinToString("") { "%02x".format(it) }
+      val sig = computeHmacSignature(deviceSecret, method, path, ts, nonce, bodyBytes)
+      header("X-Vuz-Timestamp", ts)
+      header("X-Vuz-Nonce", nonce)
+      header("X-Vuz-Device-Id", deviceId.orEmpty().ifBlank { "ANDROID" })
+      header("X-Vuz-Signature", sig)
+    }
+    return this
+  }
+
   suspend fun probeHealth(baseUrl: String): BackendProbeResult = withContext(Dispatchers.IO) {
     val (ok, err) = isAllowedBackendUrl(baseUrl)
     if (!ok) return@withContext BackendProbeResult(false, 0, 0L, err ?: "Blocked URL")
@@ -46,35 +104,142 @@ class VuzServerClient(
       val req = Request.Builder().url("$cleanBase/api/health").get().build()
       httpClient.newCall(req).execute().use { resp ->
         val dt = System.currentTimeMillis() - start
-        val body = resp.body?.string().orEmpty().take(240)
-        BackendProbeResult(resp.isSuccessful, resp.code, dt, body.ifBlank { "HTTP ${resp.code}" })
+        val body = resp.body?.string().orEmpty()
+        val pubHex = runCatching { JSONObject(body).optString("ed25519_public_key_hex", "") }.getOrDefault("")
+        BackendProbeResult(resp.isSuccessful, resp.code, dt, body.take(240).ifBlank { "HTTP ${resp.code}" }, pubHex)
       }
     }.getOrElse { e ->
       BackendProbeResult(false, 0, System.currentTimeMillis() - start, e.message ?: "Connection failed")
     }
   }
 
-  suspend fun remoteLogin(baseUrl: String, username: String, password: String): Result<JSONObject> =
+  suspend fun remoteRegister(baseUrl: String, username: String, password: String, deviceId: String): Result<JSONObject> =
+    postJson(baseUrl, "/api/auth/register", JSONObject().apply {
+      put("username", username)
+      put("password", password)
+      put("device_id", deviceId)
+    })
+
+  suspend fun remoteLogin(
+    baseUrl: String,
+    username: String,
+    password: String,
+    deviceId: String = "ANDROID",
+  ): Result<JSONObject> =
+    postJson(baseUrl, "/api/auth/login", JSONObject().apply {
+      put("username", username)
+      put("password", password)
+      put("device_id", deviceId)
+    })
+
+  suspend fun verifyLicenseOnline(
+    baseUrl: String,
+    accessToken: String,
+    deviceSecret: String?,
+    deviceId: String,
+  ): Result<JSONObject> =
+    postJson(
+      baseUrl = baseUrl,
+      path = "/api/license/verify",
+      bodyObj = JSONObject().apply {
+        put("device_id", deviceId)
+        put("client_clock_ms", System.currentTimeMillis())
+      },
+      accessToken = accessToken,
+      deviceSecret = deviceSecret,
+      deviceId = deviceId,
+    )
+
+  suspend fun redeemCodeOnline(
+    baseUrl: String,
+    accessToken: String,
+    deviceSecret: String?,
+    deviceId: String,
+    code: String,
+  ): Result<JSONObject> =
+    postJson(
+      baseUrl = baseUrl,
+      path = "/api/license/redeem",
+      bodyObj = JSONObject().apply {
+        put("code", code)
+        put("device_id", deviceId)
+      },
+      accessToken = accessToken,
+      deviceSecret = deviceSecret,
+      deviceId = deviceId,
+    )
+
+  suspend fun sendHeartbeat(
+    baseUrl: String,
+    accessToken: String,
+    deviceSecret: String?,
+    deviceId: String,
+    cpuPct: Double,
+    ramPct: Double,
+    batteryTempC: Double,
+  ): Result<JSONObject> =
+    postJson(
+      baseUrl = baseUrl,
+      path = "/api/telemetry/heartbeat",
+      bodyObj = JSONObject().apply {
+        put("platform", "android")
+        put("device_id", deviceId)
+        put("cpu_pct", cpuPct)
+        put("ram_pct", ramPct)
+        put("battery_temp", batteryTempC)
+      },
+      accessToken = accessToken,
+      deviceSecret = deviceSecret,
+      deviceId = deviceId,
+    )
+
+  suspend fun fetchLatestOta(baseUrl: String, channel: String = "Stable"): Result<OtaReleaseInfo> =
     withContext(Dispatchers.IO) {
       val (ok, err) = isAllowedBackendUrl(baseUrl)
       if (!ok) return@withContext Result.failure(IllegalArgumentException(err ?: "Invalid URL"))
       val cleanBase = baseUrl.trimEnd('/')
       runCatching {
-        val payload = JSONObject().apply {
-          put("username", username)
-          put("password", password)
-        }.toString()
-        val req = Request.Builder()
-          .url("$cleanBase/api/login")
-          .post(payload.toRequestBody("application/json".toMediaType()))
-          .build()
+        val req = Request.Builder().url("$cleanBase/api/ota/latest?channel=$channel").get().build()
         httpClient.newCall(req).execute().use { resp ->
           val text = resp.body?.string().orEmpty()
-          if (!resp.isSuccessful) {
-            error("HTTP ${resp.code}: ${text.take(180)}")
-          }
-          JSONObject(text)
+          if (!resp.isSuccessful) error("HTTP ${resp.code}: ${text.take(180)}")
+          val rel = JSONObject(text).optJSONObject("release") ?: error("No release found for $channel")
+          OtaReleaseInfo(
+            channel = rel.optString("channel", channel),
+            version = rel.optString("version", "2.1.0"),
+            apkUrl = rel.optString("apk_url", ""),
+            apkSha256 = rel.optString("apk_sha256", ""),
+            termuxVersion = rel.optString("termux_version", "2.1.0"),
+            releaseNotes = rel.optString("release_notes", ""),
+            isPaused = rel.optInt("is_paused", 0) == 1,
+          )
         }
       }
     }
+
+  private suspend fun postJson(
+    baseUrl: String,
+    path: String,
+    bodyObj: JSONObject,
+    accessToken: String? = null,
+    deviceSecret: String? = null,
+    deviceId: String? = null,
+  ): Result<JSONObject> = withContext(Dispatchers.IO) {
+    val (ok, err) = isAllowedBackendUrl(baseUrl)
+    if (!ok) return@withContext Result.failure(IllegalArgumentException(err ?: "Invalid URL"))
+    val cleanBase = baseUrl.trimEnd('/')
+    val bytes = bodyObj.toString().toByteArray(StandardCharsets.UTF_8)
+    runCatching {
+      val req = Request.Builder()
+        .url("$cleanBase$path")
+        .post(bytes.toRequestBody("application/json".toMediaType()))
+        .withAntiReplay(accessToken, deviceSecret, deviceId, "POST", path, bytes)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val text = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) error("HTTP ${resp.code}: ${text.take(180)}")
+        JSONObject(text)
+      }
+    }
+  }
 }

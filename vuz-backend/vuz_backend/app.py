@@ -1,0 +1,891 @@
+"""Core Unified Backend Router, Auth/RBAC, Licensing, Payments, Plugins, OTA & Web Serving."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import mimetypes
+import os
+import secrets
+import time
+import urllib.parse
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from .db import Database, now_ms
+from .security import (
+    ADMIN_PERMISSIONS,
+    RESERVED_USERNAMES,
+    USERNAME_RE,
+    KeyRing,
+    SlidingRateLimiter,
+    b64u_encode,
+    compute_request_hmac,
+    generate_activation_code,
+    generate_recovery_codes,
+    hash_password,
+    password_problem,
+    sha256_hex,
+    verify_password,
+)
+
+
+class HttpError(Exception):
+    def __init__(self, status: int, message: str, code: str = "ERROR"):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.code = code
+
+
+class VuzBackendApp:
+    def __init__(self, data_dir: Path, web_dir: Optional[Path] = None):
+        self.data_dir = data_dir
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.db = Database(self.data_dir / "vuz_backend.db")
+        self.keyring = KeyRing(self.data_dir / "server_keys.json")
+        self.limiter = SlidingRateLimiter()
+        self.started_at = time.time()
+        self.web_dir = web_dir or (Path(__file__).resolve().parent.parent / "web")
+
+        # Optional env auto-bootstrap for the single Super Admin
+        sa_user = os.environ.get("VUZ_SUPERADMIN_USER", "").strip()
+        sa_pass = os.environ.get("VUZ_SUPERADMIN_PASS", "").strip()
+        if sa_user and sa_pass:
+            with self.db.connect() as conn:
+                exists = conn.execute("SELECT 1 FROM users WHERE role='super_admin'").fetchone()
+            if exists is None and USERNAME_RE.match(sa_user) and password_problem(sa_pass, sa_user) is None:
+                self.db.bootstrap_super_admin(sa_user, sa_pass)
+
+    # ==================== HELPERS ====================
+    def _json_resp(self, status: int, payload: Any, extra_headers: Optional[Dict[str, str]] = None) -> Tuple[int, Dict[str, str], bytes]:
+        headers = {
+            "Content-Type": "application/json; charset=utf-8",
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",
+            "Cache-Control": "no-store",
+        }
+        if extra_headers:
+            headers.update(extra_headers)
+        return status, headers, json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+    def _parse_json(self, body: bytes) -> Dict[str, Any]:
+        if not body:
+            return {}
+        try:
+            obj = json.loads(body.decode("utf-8"))
+            if not isinstance(obj, dict):
+                raise HttpError(400, "JSON body must be an object", "INVALID_JSON")
+            return obj
+        except HttpError:
+            raise
+        except Exception:
+            raise HttpError(400, "Malformed JSON payload", "INVALID_JSON")
+
+    def _require_auth(self, headers: Dict[str, str]) -> Dict[str, Any]:
+        auth = headers.get("authorization", "") or headers.get("Authorization", "")
+        if not auth.lower().startswith("bearer "):
+            raise HttpError(401, "Missing Bearer access token", "UNAUTHORIZED")
+        token = auth[7:].strip()
+        claims = self.keyring.verify_jwt(token)
+        if not claims:
+            raise HttpError(401, "Invalid or expired access token", "TOKEN_EXPIRED")
+        uid = int(claims["sub"])
+        with self.db.connect() as conn:
+            user = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+        if user is None or user["is_locked"]:
+            raise HttpError(403, "Account disabled or not found", "ACCOUNT_LOCKED")
+        return {
+            "user_id": int(user["id"]),
+            "username": user["username"],
+            "role": user["role"],
+            "permissions": set(json.loads(user["permissions_json"] or "[]")),
+            "device_id": claims.get("device_id", ""),
+        }
+
+    def _require_perm(self, actor: Dict[str, Any], perm: str) -> None:
+        if actor["role"] == "super_admin":
+            return
+        if actor["role"] == "admin" and perm in actor["permissions"]:
+            return
+        self.db.audit(actor["username"], "rbac.denied", perm, f"role={actor['role']}", "ALERT")
+        raise HttpError(403, f"Missing required permission: {perm}", "FORBIDDEN")
+
+    def _verify_anti_replay_if_signed(
+        self,
+        actor: Dict[str, Any],
+        headers: Dict[str, str],
+        method: str,
+        path: str,
+        body: bytes,
+        require_signature: bool = False,
+    ) -> None:
+        ts_s = headers.get("x-vuz-timestamp") or headers.get("X-Vuz-Timestamp")
+        nonce = headers.get("x-vuz-nonce") or headers.get("X-Vuz-Nonce")
+        dev_id = headers.get("x-vuz-device-id") or headers.get("X-Vuz-Device-Id") or actor.get("device_id", "")
+        sig = headers.get("x-vuz-signature") or headers.get("X-Vuz-Signature")
+        if not (ts_s and nonce and sig):
+            if require_signature:
+                raise HttpError(401, "Missing X-Vuz-Timestamp / X-Vuz-Nonce / X-Vuz-Signature", "SIGNATURE_REQUIRED")
+            return
+        try:
+            ts_val = int(ts_s)
+        except ValueError:
+            raise HttpError(400, "Invalid X-Vuz-Timestamp", "INVALID_TIMESTAMP")
+        now_sec = int(time.time())
+        if abs(now_sec - ts_val) > 300:
+            raise HttpError(401, "Request timestamp outside allowed ±300s window", "TIMESTAMP_SKEW")
+        if not self.db.check_and_store_nonce(nonce, dev_id):
+            self.db.audit(actor["username"], "security.replay_blocked", path, f"nonce={nonce[:12]}", "ALERT")
+            raise HttpError(409, "Replay attack detected: duplicate nonce", "REPLAY_DETECTED")
+        with self.db.connect() as conn:
+            row = conn.execute(
+                """SELECT device_secret FROM refresh_tokens
+                   WHERE user_id=? AND device_id=? AND is_revoked=0
+                   ORDER BY id DESC LIMIT 1""",
+                (actor["user_id"], dev_id),
+            ).fetchone()
+        if row is None:
+            raise HttpError(401, "No active bound device secret found for HMAC verification", "DEVICE_UNBOUND")
+        expected = compute_request_hmac(row["device_secret"], method, path, ts_s, nonce, body)
+        if not hmac.compare_digest(expected, sig.lower()):
+            self.db.audit(actor["username"], "security.hmac_mismatch", path, f"device={dev_id}", "ALERT")
+            raise HttpError(401, "Invalid HMAC request signature", "INVALID_SIGNATURE")
+
+    def _build_signed_license_envelope(self, user_id: int, device_id: str) -> Dict[str, Any]:
+        with self.db.connect() as conn:
+            lic = conn.execute(
+                "SELECT * FROM user_licenses WHERE user_id=? AND is_revoked=0 ORDER BY id DESC LIMIT 1",
+                (user_id,),
+            ).fetchone()
+            if lic is None:
+                plan = conn.execute("SELECT * FROM license_plans WHERE code='FREE'").fetchone()
+                payload = {
+                    "user_id": user_id,
+                    "plan_code": "FREE",
+                    "device_id": device_id,
+                    "expires_at": None,
+                    "offline_grace_until": now_ms() + 72 * 3600_000,
+                    "issued_at": now_ms(),
+                    "transfer_count": 0,
+                    "max_transfers": 1,
+                    "allowed_categories": json.loads(plan["allowed_categories_json"]) if plan else ["network", "system", "developer", "file", "diagnostic"],
+                }
+            else:
+                plan = conn.execute("SELECT * FROM license_plans WHERE code=?", (lic["plan_code"],)).fetchone()
+                payload = {
+                    "user_id": user_id,
+                    "plan_code": lic["plan_code"],
+                    "device_id": lic["device_id"],
+                    "expires_at": lic["expires_at"],
+                    "offline_grace_until": lic["offline_grace_until"],
+                    "issued_at": now_ms(),
+                    "transfer_count": lic["transfer_count"],
+                    "max_transfers": int(plan["max_device_transfers"]) if plan else 3,
+                    "allowed_categories": json.loads(plan["allowed_categories_json"]) if plan else [],
+                }
+        return self.keyring.sign_license_envelope(payload)
+
+    def _grant_license(self, user_id: int, plan_code: str, device_id: str, actor: str, override_days: Optional[int] = None) -> None:
+        ts = now_ms()
+        with self.db.connect() as conn:
+            plan = conn.execute("SELECT * FROM license_plans WHERE code=?", (plan_code,)).fetchone()
+            if plan is None:
+                raise HttpError(404, f"Unknown plan: {plan_code}", "PLAN_NOT_FOUND")
+            current = conn.execute(
+                "SELECT * FROM user_licenses WHERE user_id=? AND is_revoked=0 ORDER BY id DESC LIMIT 1",
+                (user_id,),
+            ).fetchone()
+            days = int(override_days if override_days is not None else plan["duration_days"])
+            base_start = current["expires_at"] if (current and current["expires_at"] and current["expires_at"] > ts and current["plan_code"] == plan_code) else ts
+            expires_at = None if days <= 0 else base_start + days * 86400_000
+            grace_until = ts + int(plan["offline_grace_hours"]) * 3600_000
+            target_dev = device_id or (current["device_id"] if current else "UNBOUND")
+            t_count = int(current["transfer_count"]) if current else 0
+            conn.execute("UPDATE user_licenses SET is_revoked=1 WHERE user_id=? AND is_revoked=0", (user_id,))
+            conn.execute(
+                """INSERT INTO user_licenses(
+                    user_id, plan_code, device_id, transfer_count, activated_at,
+                    expires_at, last_verified_at, offline_grace_until, last_seen_client_clock
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (user_id, plan_code, target_dev, t_count, ts, expires_at, ts, grace_until, ts),
+            )
+        self.db.audit(actor, "license.grant", f"user:{user_id}", f"plan={plan_code},days={days}", "INFO")
+
+    def _issue_session_tokens(self, user_row: Any, device_id: str) -> Dict[str, Any]:
+        ts = now_ms()
+        refresh_raw = f"vuzrt_{secrets.token_urlsafe(32)}"
+        device_secret = secrets.token_hex(32)
+        family_id = secrets.token_hex(12)
+        with self.db.connect() as conn:
+            conn.execute(
+                """INSERT INTO refresh_tokens(
+                    user_id, family_id, token_hash, device_id, device_secret, expires_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (user_row["id"], family_id, sha256_hex(refresh_raw), device_id, device_secret, ts + 30 * 86400_000, ts),
+            )
+        access_token = self.keyring.issue_jwt(
+            {
+                "sub": str(user_row["id"]),
+                "username": user_row["username"],
+                "role": user_row["role"],
+                "perms": json.loads(user_row["permissions_json"] or "[]"),
+                "device_id": device_id,
+            },
+            ttl_seconds=900,
+        )
+        return {
+            "access_token": access_token,
+            "refresh_token": refresh_raw,
+            "token_type": "Bearer",
+            "expires_in": 900,
+            "device_hmac_secret": device_secret,
+            "user": {
+                "id": int(user_row["id"]),
+                "username": user_row["username"],
+                "role": user_row["role"],
+                "permissions": json.loads(user_row["permissions_json"] or "[]"),
+            },
+            "license_envelope": self._build_signed_license_envelope(int(user_row["id"]), device_id),
+        }
+
+    # ==================== MAIN DISPATCH ====================
+    def handle(
+        self,
+        method: str,
+        raw_path: str,
+        headers: Dict[str, str],
+        body: bytes,
+        client_ip: str = "127.0.0.1",
+    ) -> Tuple[int, Dict[str, str], bytes]:
+        parsed = urllib.parse.urlparse(raw_path)
+        path = parsed.path or "/"
+        query = urllib.parse.parse_qs(parsed.query)
+        norm_headers = {k.lower(): v for k, v in headers.items()}
+
+        try:
+            if method == "OPTIONS":
+                return 204, {
+                    "Access-Control-Allow-Origin": "*",
+                    "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
+                    "Access-Control-Allow-Headers": "Authorization,Content-Type,X-Vuz-Timestamp,X-Vuz-Nonce,X-Vuz-Device-Id,X-Vuz-Signature,X-Bank-Signature",
+                }, b""
+
+            if not path.startswith("/api/"):
+                return self._serve_web(path)
+
+            return self._route_api(method.upper(), path, query, norm_headers, body, client_ip)
+        except HttpError as he:
+            return self._json_resp(he.status, {"ok": False, "error": he.message, "code": he.code})
+        except Exception as exc:
+            return self._json_resp(500, {"ok": False, "error": f"Internal server error: {exc}", "code": "INTERNAL_ERROR"})
+
+    def _serve_web(self, path: str) -> Tuple[int, Dict[str, str], bytes]:
+        route_map = {
+            "/": "index.html",
+            "/portal": "portal.html",
+            "/portal/": "portal.html",
+            "/admin": "admin.html",
+            "/admin/": "admin.html",
+        }
+        if path in route_map:
+            target = self.web_dir / route_map[path]
+        elif path.startswith("/static/"):
+            rel = path[len("/static/"):].lstrip("/")
+            if ".." in rel:
+                raise HttpError(403, "Path traversal blocked", "FORBIDDEN")
+            target = (self.web_dir / rel).resolve()
+            if not str(target).startswith(str(self.web_dir.resolve())):
+                raise HttpError(403, "Path traversal blocked", "FORBIDDEN")
+        else:
+            raise HttpError(404, "Web route not found", "NOT_FOUND")
+
+        if not target.exists() or not target.is_file():
+            return self._json_resp(404, {"ok": False, "error": "Web portal asset not built yet"})
+        ctype, _ = mimetypes.guess_type(str(target))
+        content = target.read_bytes()
+        headers = {
+            "Content-Type": f"{ctype or 'text/html'}; charset=utf-8",
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Content-Security-Policy": "default-src 'self' 'unsafe-inline' data:; img-src 'self' data: https:; connect-src 'self';",
+        }
+        return 200, headers, content
+
+    def _route_api(
+        self,
+        method: str,
+        path: str,
+        query: Dict[str, List[str]],
+        headers: Dict[str, str],
+        body: bytes,
+        client_ip: str,
+    ) -> Tuple[int, Dict[str, str], bytes]:
+        # ---- Health & Public Config ----
+        if path == "/api/health" and method == "GET":
+            with self.db.connect() as conn:
+                sa_exists = conn.execute("SELECT 1 FROM users WHERE role='super_admin'").fetchone() is not None
+                users_cnt = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            return self._json_resp(
+                200,
+                {
+                    "ok": True,
+                    "service": "vuz-unified-backend",
+                    "version": "2.1.0",
+                    "uptime_sec": round(time.time() - self.started_at, 2),
+                    "super_admin_initialized": sa_exists,
+                    "users_count": users_cnt,
+                    "ed25519_public_key_hex": self.keyring.ed25519_public_hex,
+                },
+            )
+
+        if path == "/api/plans" and method == "GET":
+            with self.db.connect() as conn:
+                rows = [dict(r) for r in conn.execute("SELECT * FROM license_plans WHERE is_active=1").fetchall()]
+            return self._json_resp(200, {"ok": True, "plans": rows})
+
+        if path == "/api/ota/latest" and method == "GET":
+            ch = (query.get("channel", ["Stable"])[0] or "Stable").capitalize()
+            if ch not in ("Stable", "Beta", "Dev"):
+                ch = "Stable"
+            with self.db.connect() as conn:
+                row = conn.execute("SELECT * FROM ota_releases WHERE channel=?", (ch,)).fetchone()
+            return self._json_resp(200, {"ok": True, "release": dict(row) if row else None})
+
+        if path == "/api/ai/policy" and method == "GET":
+            with self.db.connect() as conn:
+                row = conn.execute("SELECT * FROM ai_policies WHERE id=1").fetchone()
+            return self._json_resp(200, {"ok": True, "policy": dict(row) if row else None})
+
+        if path == "/api/plugins" and method == "GET":
+            with self.db.connect() as conn:
+                rows = [dict(r) for r in conn.execute("SELECT * FROM plugins ORDER BY created_at DESC").fetchall()]
+            return self._json_resp(200, {"ok": True, "plugins": rows})
+
+        if path == "/api/campaigns" and method == "GET":
+            with self.db.connect() as conn:
+                rows = [dict(r) for r in conn.execute("SELECT * FROM campaigns WHERE is_active=1").fetchall()]
+            return self._json_resp(200, {"ok": True, "campaigns": rows})
+
+        # ---- Auth & Security Endpoints ----
+        if path == "/api/auth/register" and method == "POST":
+            if not self.limiter.allow(f"reg:{client_ip}", max_requests=10, window_seconds=60):
+                raise HttpError(429, "Too many registration attempts", "RATE_LIMITED")
+            data = self._parse_json(body)
+            # Reject any attempt to specify privileged role or plan during open signup
+            if data.get("role") not in (None, "", "user") or data.get("plan_code") not in (None, "", "FREE"):
+                self.db.audit(data.get("username", "anon"), "security.escalation_blocked", "/api/auth/register", json.dumps(data)[:180], "ALERT")
+                raise HttpError(403, "Privilege or plan escalation during registration is strictly prohibited", "PRIVILEGE_ESCALATION_BLOCKED")
+            username = str(data.get("username", "")).strip()
+            password = str(data.get("password", ""))
+            device_id = str(data.get("device_id", "WEB-PORTAL")).strip()[:64] or "WEB-PORTAL"
+            if not USERNAME_RE.match(username) or username.lower() in RESERVED_USERNAMES:
+                raise HttpError(400, "Username must be 3-32 chars (A-Z, 0-9, _, .)", "INVALID_USERNAME")
+            prob = password_problem(password, username)
+            if prob:
+                raise HttpError(400, prob, "WEAK_PASSWORD")
+            ts = now_ms()
+            with self.db.connect() as conn:
+                if conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone() is not None:
+                    raise HttpError(409, "Username already registered", "USERNAME_TAKEN")
+                codes = generate_recovery_codes(4)
+                cur = conn.execute(
+                    """INSERT INTO users(username, pw_hash, role, permissions_json, recovery_hashes_json, created_at)
+                       VALUES (?, ?, 'user', '[]', ?, ?)""",
+                    (username, hash_password(password), json.dumps([sha256_hex(c) for c in codes]), ts),
+                )
+                uid = cur.lastrowid
+                user_row = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+            self._grant_license(int(uid), "FREE", device_id, "self_register")
+            bundle = self._issue_session_tokens(user_row, device_id)
+            bundle["recovery_codes"] = codes
+            return self._json_resp(201, {"ok": True, **bundle})
+
+        if path in ("/api/auth/login", "/api/login") and method == "POST":
+            if not self.limiter.allow(f"login:{client_ip}", max_requests=20, window_seconds=60):
+                raise HttpError(429, "Too many login attempts", "RATE_LIMITED")
+            data = self._parse_json(body)
+            username = str(data.get("username", "")).strip()
+            password = str(data.get("password", ""))
+            device_id = str(data.get("device_id", "WEB-PORTAL")).strip()[:64] or "WEB-PORTAL"
+            ts = now_ms()
+            with self.db.connect() as conn:
+                user = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+                if user is None:
+                    raise HttpError(401, "Invalid username or password", "INVALID_CREDENTIALS")
+                if user["is_locked"]:
+                    raise HttpError(403, "Account is locked", "ACCOUNT_LOCKED")
+                if int(user["lockout_until"]) > ts:
+                    raise HttpError(429, "Temporary lockout active due to failed attempts", "TEMP_LOCKOUT")
+                if not verify_password(password, user["pw_hash"]):
+                    attempts = int(user["failed_attempts"]) + 1
+                    lock_until = ts + 60_000 if attempts >= 5 else 0
+                    conn.execute("UPDATE users SET failed_attempts=?, lockout_until=? WHERE id=?", (attempts, lock_until, user["id"]))
+                    self.db.audit(username, "auth.login_failed", username, f"attempt={attempts}", "ALERT" if attempts >= 5 else "WARN")
+                    raise HttpError(401, f"Invalid credentials ({attempts}/5)", "INVALID_CREDENTIALS")
+                conn.execute("UPDATE users SET failed_attempts=0, lockout_until=0 WHERE id=?", (user["id"],))
+            self.db.audit(username, "auth.login", username, f"device={device_id}", "INFO")
+            return self._json_resp(200, {"ok": True, **self._issue_session_tokens(user, device_id)})
+
+        if path == "/api/auth/refresh" and method == "POST":
+            data = self._parse_json(body)
+            rt = str(data.get("refresh_token", "")).strip()
+            device_id = str(data.get("device_id", "")).strip()
+            if not rt:
+                raise HttpError(400, "refresh_token required", "BAD_REQUEST")
+            r_hash = sha256_hex(rt)
+            ts = now_ms()
+            with self.db.connect() as conn:
+                row = conn.execute("SELECT * FROM refresh_tokens WHERE token_hash=?", (r_hash,)).fetchone()
+                if row is None:
+                    raise HttpError(401, "Unknown refresh token", "INVALID_REFRESH")
+                if row["is_revoked"] or row["replaced_by"] is not None:
+                    # Reuse detection: revoke entire token family
+                    conn.execute("UPDATE refresh_tokens SET is_revoked=1 WHERE family_id=?", (row["family_id"],))
+                    self.db.audit(f"user:{row['user_id']}", "security.refresh_reuse", row["family_id"], "Revoked entire refresh family", "ALERT")
+                    raise HttpError(401, "Refresh token reuse detected; session family revoked", "TOKEN_REUSE_REVOKED")
+                if int(row["expires_at"]) < ts:
+                    raise HttpError(401, "Refresh token expired", "REFRESH_EXPIRED")
+                if device_id and row["device_id"] != device_id:
+                    raise HttpError(403, "Device fingerprint mismatch for refresh token", "DEVICE_MISMATCH")
+                user = conn.execute("SELECT * FROM users WHERE id=?", (row["user_id"],)).fetchone()
+                if user is None or user["is_locked"]:
+                    raise HttpError(403, "Account locked or removed", "ACCOUNT_LOCKED")
+                new_rt = f"vuzrt_{secrets.token_urlsafe(32)}"
+                new_hash = sha256_hex(new_rt)
+                conn.execute("UPDATE refresh_tokens SET is_revoked=1, replaced_by=? WHERE id=?", (new_hash, row["id"]))
+                conn.execute(
+                    """INSERT INTO refresh_tokens(
+                        user_id, family_id, token_hash, device_id, device_secret, expires_at, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    (user["id"], row["family_id"], new_hash, row["device_id"], row["device_secret"], ts + 30 * 86400_000, ts),
+                )
+            access_token = self.keyring.issue_jwt(
+                {
+                    "sub": str(user["id"]),
+                    "username": user["username"],
+                    "role": user["role"],
+                    "perms": json.loads(user["permissions_json"] or "[]"),
+                    "device_id": row["device_id"],
+                },
+                ttl_seconds=900,
+            )
+            return self._json_resp(200, {"ok": True, "access_token": access_token, "refresh_token": new_rt, "expires_in": 900})
+
+        if path == "/api/auth/logout" and method == "POST":
+            actor = self._require_auth(headers)
+            data = self._parse_json(body)
+            rt = str(data.get("refresh_token", "")).strip()
+            with self.db.connect() as conn:
+                if rt:
+                    conn.execute("UPDATE refresh_tokens SET is_revoked=1 WHERE token_hash=? AND user_id=?", (sha256_hex(rt), actor["user_id"]))
+                else:
+                    conn.execute("UPDATE refresh_tokens SET is_revoked=1 WHERE user_id=? AND device_id=?", (actor["user_id"], actor["device_id"]))
+            return self._json_resp(200, {"ok": True})
+
+        # ---- Bank Webhook (HMAC signed) ----
+        if path == "/api/payments/webhook" and method == "POST":
+            data = self._parse_json(body)
+            sig = headers.get("x-bank-signature", "")
+            expected = hmac.new(self.keyring.webhook_secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+            if not sig or not hmac.compare_digest(sig.lower(), expected):
+                raise HttpError(401, "Invalid bank webhook signature", "INVALID_WEBHOOK_SIG")
+            ref = str(data.get("transfer_ref", "")).strip()
+            amount = int(data.get("amount_vnd", 0))
+            with self.db.connect() as conn:
+                req = conn.execute("SELECT * FROM payment_requests WHERE transfer_ref=?", (ref,)).fetchone()
+                if req is None:
+                    raise HttpError(404, "Payment reference not found", "NOT_FOUND")
+                if req["status"] != "PENDING":
+                    return self._json_resp(200, {"ok": True, "already_resolved": True})
+                if amount < int(req["amount_vnd"]):
+                    raise HttpError(400, "Underpaid transfer amount", "AMOUNT_MISMATCH")
+                conn.execute(
+                    "UPDATE payment_requests SET status='APPROVED', resolved_by='bank_webhook', resolved_at=? WHERE id=?",
+                    (now_ms(), req["id"]),
+                )
+                uid = int(req["user_id"])
+                plan_code = req["plan_code"]
+            self._grant_license(uid, plan_code, "", "bank_webhook")
+            return self._json_resp(200, {"ok": True, "approved_ref": ref})
+
+        # ---- Authenticated User Routes ----
+        actor = self._require_auth(headers)
+        self._verify_anti_replay_if_signed(actor, headers, method, path, body, require_signature=False)
+
+        if path == "/api/me" and method == "GET":
+            dev_id = actor["device_id"] or "WEB-PORTAL"
+            with self.db.connect() as conn:
+                pays = [dict(r) for r in conn.execute("SELECT * FROM payment_requests WHERE user_id=? ORDER BY id DESC LIMIT 15", (actor["user_id"],)).fetchall()]
+                sessions = [
+                    {"device_id": r["device_id"], "created_at": r["created_at"], "expires_at": r["expires_at"]}
+                    for r in conn.execute("SELECT device_id, created_at, expires_at FROM refresh_tokens WHERE user_id=? AND is_revoked=0", (actor["user_id"],)).fetchall()
+                ]
+            return self._json_resp(
+                200,
+                {
+                    "ok": True,
+                    "user": {
+                        "id": actor["user_id"],
+                        "username": actor["username"],
+                        "role": actor["role"],
+                        "permissions": sorted(actor["permissions"]),
+                    },
+                    "license_envelope": self._build_signed_license_envelope(actor["user_id"], dev_id),
+                    "payments": pays,
+                    "active_devices": sessions,
+                },
+            )
+
+        if path == "/api/license/verify" and method == "POST":
+            data = self._parse_json(body)
+            dev_id = str(data.get("device_id") or actor["device_id"] or "WEB-PORTAL").strip()
+            client_clock = int(data.get("client_clock_ms") or now_ms())
+            ts = now_ms()
+            with self.db.connect() as conn:
+                lic = conn.execute(
+                    "SELECT * FROM user_licenses WHERE user_id=? AND is_revoked=0 ORDER BY id DESC LIMIT 1",
+                    (actor["user_id"],),
+                ).fetchone()
+                if lic is not None:
+                    # Anti-rollback check: flag if client clock jumped backward by > 24h vs last verified
+                    if int(lic["last_seen_client_clock"]) > client_clock + 86400_000:
+                        conn.execute("UPDATE user_licenses SET anomaly_flag=1 WHERE id=?", (lic["id"],))
+                        self.db.audit(actor["username"], "license.clock_rollback", dev_id, f"prev={lic['last_seen_client_clock']},now={client_clock}", "ALERT")
+                        raise HttpError(409, "Device clock rollback detected; please sync system time", "CLOCK_ROLLBACK")
+                    plan = conn.execute("SELECT offline_grace_hours FROM license_plans WHERE code=?", (lic["plan_code"],)).fetchone()
+                    grace_h = int(plan["offline_grace_hours"]) if plan else 168
+                    conn.execute(
+                        "UPDATE user_licenses SET last_verified_at=?, offline_grace_until=?, last_seen_client_clock=? WHERE id=?",
+                        (ts, ts + grace_h * 3600_000, max(client_clock, int(lic["last_seen_client_clock"])), lic["id"]),
+                    )
+            return self._json_resp(200, {"ok": True, "license_envelope": self._build_signed_license_envelope(actor["user_id"], dev_id)})
+
+        if path == "/api/license/transfer" and method == "POST":
+            data = self._parse_json(body)
+            target_dev = str(data.get("device_id") or actor["device_id"]).strip()
+            if not target_dev:
+                raise HttpError(400, "device_id required", "BAD_REQUEST")
+            with self.db.connect() as conn:
+                lic = conn.execute("SELECT * FROM user_licenses WHERE user_id=? AND is_revoked=0 ORDER BY id DESC LIMIT 1", (actor["user_id"],)).fetchone()
+                if lic is None:
+                    raise HttpError(404, "No active license to transfer", "NOT_FOUND")
+                if lic["device_id"] == target_dev:
+                    return self._json_resp(200, {"ok": True, "license_envelope": self._build_signed_license_envelope(actor["user_id"], target_dev)})
+                plan = conn.execute("SELECT max_device_transfers, offline_grace_hours FROM license_plans WHERE code=?", (lic["plan_code"],)).fetchone()
+                max_tr = int(plan["max_device_transfers"]) if plan else 3
+                if int(lic["transfer_count"]) >= max_tr:
+                    raise HttpError(403, f"Transfer limit exceeded ({max_tr})", "TRANSFER_LIMIT")
+                ts = now_ms()
+                conn.execute(
+                    "UPDATE user_licenses SET device_id=?, transfer_count=transfer_count+1, last_verified_at=? WHERE id=?",
+                    (target_dev, ts, lic["id"]),
+                )
+            self.db.audit(actor["username"], "license.transfer", target_dev, "Device binding updated", "INFO")
+            return self._json_resp(200, {"ok": True, "license_envelope": self._build_signed_license_envelope(actor["user_id"], target_dev)})
+
+        if path == "/api/license/redeem" and method == "POST":
+            if not self.limiter.allow(f"redeem:{actor['user_id']}", max_requests=10, window_seconds=60):
+                raise HttpError(429, "Too many redeem attempts", "RATE_LIMITED")
+            data = self._parse_json(body)
+            raw_code = str(data.get("code", "")).strip().upper()
+            dev_id = str(data.get("device_id") or actor["device_id"] or "WEB-PORTAL").strip()
+            c_hash = sha256_hex(raw_code)
+            with self.db.connect() as conn:
+                code = conn.execute("SELECT * FROM activation_codes WHERE code_hash=?", (c_hash,)).fetchone()
+                if code is None:
+                    raise HttpError(404, "Activation code not found", "CODE_NOT_FOUND")
+                if code["is_revoked"] or code["used_by"] is not None:
+                    raise HttpError(409, "Activation code already redeemed or revoked", "CODE_USED")
+                conn.execute("UPDATE activation_codes SET used_by=?, used_at=? WHERE code_hash=?", (actor["username"], now_ms(), c_hash))
+                plan_code = code["plan_code"]
+                days = int(code["duration_days"])
+            self._grant_license(actor["user_id"], plan_code, dev_id, f"code:{raw_code[:8]}", override_days=days)
+            return self._json_resp(200, {"ok": True, "plan_code": plan_code, "license_envelope": self._build_signed_license_envelope(actor["user_id"], dev_id)})
+
+        if path == "/api/payments/bank-transfer" and method == "POST":
+            data = self._parse_json(body)
+            plan_code = str(data.get("plan_code", "")).strip().upper()
+            with self.db.connect() as conn:
+                plan = conn.execute("SELECT * FROM license_plans WHERE code=? AND is_active=1", (plan_code,)).fetchone()
+                if plan is None or int(plan["price_vnd"]) <= 0:
+                    raise HttpError(400, "Invalid paid plan code", "INVALID_PLAN")
+                ref = f"VUZ-{actor['username'][:6].upper()}-{secrets.token_hex(3).upper()}"
+                conn.execute(
+                    """INSERT INTO payment_requests(user_id, username, plan_code, amount_vnd, method, transfer_ref, status, note, created_at)
+                       VALUES (?, ?, ?, ?, 'BANK_TRANSFER', ?, 'PENDING', 'Awaiting statement reconciliation', ?)""",
+                    (actor["user_id"], actor["username"], plan_code, int(plan["price_vnd"]), ref, now_ms()),
+                )
+            vietqr_url = f"https://img.vietqr.io/image/VCB-1029384756-compact2.png?amount={plan['price_vnd']}&addInfo={urllib.parse.quote(ref)}"
+            return self._json_resp(201, {"ok": True, "transfer_ref": ref, "amount_vnd": int(plan["price_vnd"]), "vietqr_url": vietqr_url})
+
+        if path == "/api/campaigns/claim" and method == "POST":
+            data = self._parse_json(body)
+            cid = int(data.get("campaign_id", 1))
+            proof = str(data.get("proof_code", "")).strip()[:24]
+            with self.db.connect() as conn:
+                camp = conn.execute("SELECT * FROM campaigns WHERE id=? AND is_active=1", (cid,)).fetchone()
+                if camp is None:
+                    raise HttpError(404, "Active campaign not found", "NOT_FOUND")
+                since = now_ms() - int(camp["cooldown_hours"]) * 3600_000
+                recent = conn.execute(
+                    "SELECT 1 FROM payment_requests WHERE user_id=? AND campaign_id=? AND created_at>=?",
+                    (actor["user_id"], cid, since),
+                ).fetchone()
+                if recent is not None:
+                    raise HttpError(429, f"Cooldown active ({camp['cooldown_hours']}h)", "COOLDOWN_ACTIVE")
+                ref = f"LNK-{cid}-{proof or secrets.token_hex(3).upper()}"
+                conn.execute(
+                    """INSERT INTO payment_requests(user_id, username, plan_code, amount_vnd, method, transfer_ref, campaign_id, status, note, created_at)
+                       VALUES (?, ?, ?, 0, 'LINK_CAMPAIGN', ?, ?, 'PENDING', 'Link bypass verification queue', ?)""",
+                    (actor["user_id"], actor["username"], camp["reward_plan_code"], ref, cid, now_ms()),
+                )
+            return self._json_resp(201, {"ok": True, "transfer_ref": ref, "status": "PENDING"})
+
+        if path == "/api/plugins/register" and method == "POST":
+            data = self._parse_json(body)
+            pid = str(data.get("id", "")).strip().lower()
+            name = str(data.get("name", "")).strip()
+            manifest = data.get("manifest_json")
+            if not pid or not name or not isinstance(manifest, str):
+                raise HttpError(400, "id, name, and manifest_json string required", "BAD_REQUEST")
+            try:
+                parsed_manifest = json.loads(manifest)
+                if parsed_manifest.get("action") not in ("http_get_status", "text_hash_sha256", "termux_script"):
+                    raise ValueError("Unsupported declarative action")
+            except Exception as exc:
+                raise HttpError(400, f"Invalid plugin manifest: {exc}", "INVALID_MANIFEST")
+            digest = sha256_hex(manifest)
+            with self.db.connect() as conn:
+                conn.execute(
+                    """INSERT OR REPLACE INTO plugins(id, name, version, description, author, category, sha256, manifest_json, is_trusted, is_enabled, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)""",
+                    (pid, name, str(data.get("version", "1.0.0")), str(data.get("description", "")), actor["username"], str(data.get("category", "custom")), digest, manifest, now_ms()),
+                )
+            self.db.audit(actor["username"], "plugin.submit", pid, f"sha256={digest[:16]}", "INFO")
+            return self._json_resp(201, {"ok": True, "id": pid, "sha256": digest, "is_trusted": False})
+
+        if path == "/api/telemetry/heartbeat" and method == "POST":
+            data = self._parse_json(body)
+            with self.db.connect() as conn:
+                conn.execute(
+                    "INSERT INTO telemetry_events(platform, device_id, cpu_pct, ram_pct, battery_temp, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        str(data.get("platform", "android"))[:16],
+                        str(data.get("device_id") or actor["device_id"])[:64],
+                        float(data.get("cpu_pct", 0.0)),
+                        float(data.get("ram_pct", 0.0)),
+                        float(data.get("battery_temp", 0.0)),
+                        now_ms(),
+                    ),
+                )
+            return self._json_resp(200, {"ok": True})
+
+        # ---- Admin & Super Admin Routes ----
+        if path.startswith("/api/admin/"):
+            if actor["role"] not in ("admin", "super_admin"):
+                self.db.audit(actor["username"], "rbac.denied_admin", path, f"role={actor['role']}", "ALERT")
+                raise HttpError(403, "Admin role required", "FORBIDDEN")
+
+            if path == "/api/admin/overview" and method == "GET":
+                self._require_perm(actor, "monitoring.view")
+                with self.db.connect() as conn:
+                    stats = {
+                        "users": conn.execute("SELECT COUNT(*) FROM users").fetchone()[0],
+                        "active_licenses": conn.execute("SELECT COUNT(*) FROM user_licenses WHERE is_revoked=0 AND plan_code!='FREE'").fetchone()[0],
+                        "pending_payments": conn.execute("SELECT COUNT(*) FROM payment_requests WHERE status='PENDING'").fetchone()[0],
+                        "plugins": conn.execute("SELECT COUNT(*) FROM plugins").fetchone()[0],
+                        "alerts": conn.execute("SELECT COUNT(*) FROM audit_logs WHERE severity='ALERT'").fetchone()[0],
+                        "telemetry_recent": [dict(r) for r in conn.execute("SELECT * FROM telemetry_events ORDER BY id DESC LIMIT 20").fetchall()],
+                    }
+                return self._json_resp(200, {"ok": True, "stats": stats})
+
+            if path == "/api/admin/admins" and method == "POST":
+                if actor["role"] != "super_admin":
+                    self.db.audit(actor["username"], "security.superadmin_escalation_blocked", "/api/admin/admins", "Non-super-admin tried to create Admin", "ALERT")
+                    raise HttpError(403, "Only the single Super Admin can create or modify Admins", "SUPER_ADMIN_ONLY")
+                data = self._parse_json(body)
+                if data.get("role") == "super_admin":
+                    raise HttpError(403, "Cannot create a second Super Admin", "SINGLE_SUPER_ADMIN")
+                uname = str(data.get("username", "")).strip()
+                pw = str(data.get("password", ""))
+                perms = [p for p in data.get("permissions", []) if p in ADMIN_PERMISSIONS]
+                if not USERNAME_RE.match(uname):
+                    raise HttpError(400, "Invalid admin username", "INVALID_USERNAME")
+                prob = password_problem(pw, uname)
+                if prob:
+                    raise HttpError(400, prob, "WEAK_PASSWORD")
+                with self.db.connect() as conn:
+                    if conn.execute("SELECT 1 FROM users WHERE username=?", (uname,)).fetchone() is not None:
+                        raise HttpError(409, "Username already exists", "USERNAME_TAKEN")
+                    cur = conn.execute(
+                        "INSERT INTO users(username, pw_hash, role, permissions_json, recovery_hashes_json, created_at) VALUES (?, ?, 'admin', ?, '[]', ?)",
+                        (uname, hash_password(pw), json.dumps(perms), now_ms()),
+                    )
+                    aid = cur.lastrowid
+                self._grant_license(int(aid), "LIFETIME", "ADMIN-CONSOLE", actor["username"])
+                self.db.audit(actor["username"], "admin.create", uname, f"perms={perms}", "INFO")
+                return self._json_resp(201, {"ok": True, "admin_id": aid, "username": uname, "permissions": perms})
+
+            if path == "/api/admin/users" and method == "GET":
+                self._require_perm(actor, "users.manage")
+                with self.db.connect() as conn:
+                    rows = [
+                        {
+                            "id": r["id"],
+                            "username": r["username"],
+                            "role": r["role"],
+                            "permissions": json.loads(r["permissions_json"] or "[]"),
+                            "is_locked": bool(r["is_locked"]),
+                            "failed_attempts": r["failed_attempts"],
+                            "created_at": r["created_at"],
+                        }
+                        for r in conn.execute("SELECT * FROM users ORDER BY id ASC").fetchall()
+                    ]
+                return self._json_resp(200, {"ok": True, "users": rows})
+
+            if path.startswith("/api/admin/users/") and method == "POST":
+                parts = path.strip("/").split("/")
+                if len(parts) == 5:
+                    target_id = int(parts[3])
+                    action = parts[4]
+                    if action == "lock":
+                        self._require_perm(actor, "users.manage")
+                        data = self._parse_json(body)
+                        locked = 1 if data.get("locked", True) else 0
+                        with self.db.connect() as conn:
+                            target = conn.execute("SELECT * FROM users WHERE id=?", (target_id,)).fetchone()
+                            if target is None:
+                                raise HttpError(404, "User not found", "NOT_FOUND")
+                            if target["role"] == "super_admin":
+                                raise HttpError(403, "Super Admin is immutable", "FORBIDDEN")
+                            if target["role"] == "admin" and actor["role"] != "super_admin":
+                                raise HttpError(403, "Only Super Admin can lock/unlock another Admin", "FORBIDDEN")
+                            conn.execute("UPDATE users SET is_locked=? WHERE id=?", (locked, target_id))
+                            if locked:
+                                conn.execute("UPDATE refresh_tokens SET is_revoked=1 WHERE user_id=?", (target_id,))
+                        self.db.audit(actor["username"], "user.lock_toggle", target["username"], f"locked={locked}", "WARN")
+                        return self._json_resp(200, {"ok": True})
+                    if action == "grant-plan":
+                        self._require_perm(actor, "licenses.manage")
+                        data = self._parse_json(body)
+                        self._grant_license(target_id, str(data.get("plan_code", "MONTHLY")).upper(), str(data.get("device_id", "")), actor["username"])
+                        return self._json_resp(200, {"ok": True})
+                    if action == "reset-device":
+                        self._require_perm(actor, "licenses.manage")
+                        with self.db.connect() as conn:
+                            conn.execute("UPDATE user_licenses SET transfer_count=0, device_id='UNBOUND', anomaly_flag=0 WHERE user_id=? AND is_revoked=0", (target_id,))
+                        self.db.audit(actor["username"], "license.reset_device", f"user:{target_id}", "Reset device binding", "INFO")
+                        return self._json_resp(200, {"ok": True})
+
+            if path == "/api/admin/payments" and method == "GET":
+                self._require_perm(actor, "payments.confirm")
+                with self.db.connect() as conn:
+                    rows = [dict(r) for r in conn.execute("SELECT * FROM payment_requests ORDER BY id DESC LIMIT 100").fetchall()]
+                return self._json_resp(200, {"ok": True, "payments": rows})
+
+            if path.startswith("/api/admin/payments/") and path.endswith("/resolve") and method == "POST":
+                self._require_perm(actor, "payments.confirm")
+                pid = int(path.strip("/").split("/")[3])
+                approve = bool(self._parse_json(body).get("approve", True))
+                with self.db.connect() as conn:
+                    req = conn.execute("SELECT * FROM payment_requests WHERE id=?", (pid,)).fetchone()
+                    if req is None:
+                        raise HttpError(404, "Payment not found", "NOT_FOUND")
+                    if req["status"] != "PENDING":
+                        raise HttpError(409, "Already resolved", "ALREADY_RESOLVED")
+                    conn.execute(
+                        "UPDATE payment_requests SET status=?, resolved_by=?, resolved_at=? WHERE id=?",
+                        ("APPROVED" if approve else "REJECTED", actor["username"], now_ms(), pid),
+                    )
+                    uid = int(req["user_id"])
+                    pcode = req["plan_code"]
+                if approve:
+                    self._grant_license(uid, pcode, "", f"admin:{actor['username']}")
+                self.db.audit(actor["username"], "payment.resolve", req["transfer_ref"], f"approve={approve}", "INFO")
+                return self._json_resp(200, {"ok": True})
+
+            if path == "/api/admin/codes/generate" and method == "POST":
+                self._require_perm(actor, "codes.manage")
+                data = self._parse_json(body)
+                plan_code = str(data.get("plan_code", "MONTHLY")).upper()
+                days = int(data.get("duration_days", 30))
+                count = min(max(int(data.get("count", 1)), 1), 25)
+                generated = []
+                with self.db.connect() as conn:
+                    if conn.execute("SELECT 1 FROM license_plans WHERE code=?", (plan_code,)).fetchone() is None:
+                        raise HttpError(404, f"Unknown plan_code: {plan_code}", "PLAN_NOT_FOUND")
+                    for _ in range(count):
+                        raw = generate_activation_code()
+                        conn.execute(
+                            "INSERT INTO activation_codes(code_hash, code_preview, plan_code, duration_days, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                            (sha256_hex(raw), raw[:8] + "••••" + raw[-4:], plan_code, days, actor["username"], now_ms()),
+                        )
+                        generated.append(raw)
+                self.db.audit(actor["username"], "codes.generate", plan_code, f"count={count},days={days}", "INFO")
+                return self._json_resp(201, {"ok": True, "codes": generated})
+
+            if path.startswith("/api/admin/plugins/") and path.endswith("/trust") and method == "POST":
+                self._require_perm(actor, "plugins.manage")
+                pid = path.strip("/").split("/")[3]
+                trust = 1 if self._parse_json(body).get("trust", True) else 0
+                with self.db.connect() as conn:
+                    pl = conn.execute("SELECT * FROM plugins WHERE id=?", (pid,)).fetchone()
+                    if pl is None:
+                        raise HttpError(404, "Plugin not found", "NOT_FOUND")
+                    if sha256_hex(pl["manifest_json"]) != pl["sha256"]:
+                        self.db.audit(actor["username"], "plugin.sha_mismatch", pid, "Integrity check failed", "ALERT")
+                        raise HttpError(409, "Plugin SHA-256 integrity mismatch", "HASH_MISMATCH")
+                    conn.execute("UPDATE plugins SET is_trusted=?, is_enabled=? WHERE id=?", (trust, trust, pid))
+                self.db.audit(actor["username"], "plugin.trust", pid, f"trust={trust}", "INFO")
+                return self._json_resp(200, {"ok": True})
+
+            if path == "/api/admin/ota/publish" and method == "POST":
+                self._require_perm(actor, "ota.manage")
+                data = self._parse_json(body)
+                ch = str(data.get("channel", "Stable")).capitalize()
+                if ch not in ("Stable", "Beta", "Dev"):
+                    raise HttpError(400, "Invalid OTA channel", "BAD_CHANNEL")
+                with self.db.connect() as conn:
+                    conn.execute(
+                        """INSERT OR REPLACE INTO ota_releases(channel, version, apk_url, apk_sha256, termux_version, release_notes, is_paused, published_at, published_by)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            ch,
+                            str(data.get("version", "2.1.0")),
+                            str(data.get("apk_url", "https://github.com/vu451/VuzTool-v2.1/releases/latest/download/app-debug.apk")),
+                            str(data.get("apk_sha256", "")),
+                            str(data.get("termux_version", "2.1.0")),
+                            str(data.get("release_notes", "")),
+                            1 if data.get("is_paused", False) else 0,
+                            now_ms(),
+                            actor["username"],
+                        ),
+                    )
+                self.db.audit(actor["username"], "ota.publish", ch, f"ver={data.get('version')}", "INFO")
+                return self._json_resp(200, {"ok": True})
+
+            if path == "/api/admin/audit" and method == "GET":
+                self._require_perm(actor, "audit.view")
+                with self.db.connect() as conn:
+                    rows = [dict(r) for r in conn.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT 100").fetchall()]
+                return self._json_resp(200, {"ok": True, "logs": rows})
+
+            if path == "/api/admin/backup" and method == "GET":
+                if actor["role"] != "super_admin":
+                    raise HttpError(403, "Super Admin only", "SUPER_ADMIN_ONLY")
+                with self.db.connect() as conn:
+                    snapshot = {
+                        "exported_at": now_ms(),
+                        "exported_by": actor["username"],
+                        "plans": [dict(r) for r in conn.execute("SELECT * FROM license_plans").fetchall()],
+                        "campaigns": [dict(r) for r in conn.execute("SELECT * FROM campaigns").fetchall()],
+                        "ota_releases": [dict(r) for r in conn.execute("SELECT * FROM ota_releases").fetchall()],
+                        "plugins": [dict(r) for r in conn.execute("SELECT id,name,version,sha256,is_trusted FROM plugins").fetchall()],
+                    }
+                self.db.audit(actor["username"], "backup.export", "snapshot", "JSON backup exported", "INFO")
+                return self._json_resp(200, {"ok": True, "backup": snapshot})
+
+        raise HttpError(404, f"Endpoint not found: {method} {path}", "NOT_FOUND")

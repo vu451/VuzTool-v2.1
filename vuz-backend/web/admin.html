@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Vuz Tool — Super Admin Control Center</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span id="brandLogo"></span><span>VUZ ADMIN CENTER</span><span class="badge badge-alert" id="roleBadge">AUTH</span></div>
+    <nav class="nav">
+      <a href="/">Home</a>
+      <a href="/portal">User Portal</a>
+      <button id="btnLogout" class="btn btn-danger hidden">Đăng xuất</button>
+    </nav>
+  </header>
+  <main class="container">
+    <section id="adminLogin" class="card" style="max-width:460px; margin:20px auto;">
+      <h2>Admin / Super Admin Sign In</h2>
+      <p class="muted">Super Admin được khởi tạo an toàn bằng Server CLI / biến môi trường.</p>
+      <input id="adUser" placeholder="Super Admin / Admin username" />
+      <input id="adPass" type="password" placeholder="Password" />
+      <button id="btnAdLogin" class="btn btn-violet" style="width:100%; justify-content:center;">Truy cập Control Center</button>
+    </section>
+
+    <section id="adminApp" class="hidden">
+      <div class="tabs">
+        <button class="btn tab-btn active" data-tab="tOverview">Telemetry & Overview</button>
+        <button class="btn tab-btn" data-tab="tUsers">Users & RBAC</button>
+        <button class="btn tab-btn" data-tab="tPayments">Payments & Codes</button>
+        <button class="btn tab-btn" data-tab="tPlugins">Plugins & OTA</button>
+        <button class="btn tab-btn" data-tab="tAudit">Security Audit</button>
+      </div>
+
+      <div id="tOverview" class="tab-panel">
+        <div class="grid" id="kpiGrid"></div>
+        <div class="card" style="margin-top:16px;">
+          <h3>Realtime Telemetry Chart (SVG)</h3>
+          <svg id="telemetrySvg" viewBox="0 0 600 130" style="width:100%; max-height:150px;"></svg>
+        </div>
+      </div>
+
+      <div id="tUsers" class="tab-panel hidden">
+        <div class="card" id="createAdminCard" style="margin-bottom:16px;">
+          <h3>Tạo Admin phân quyền (Chỉ Super Admin)</h3>
+          <div class="grid">
+            <input id="newAdUser" placeholder="Admin username" />
+            <input id="newAdPass" type="password" placeholder="Password (>= 8 chars)" />
+          </div>
+          <div id="permChecks" style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:10px;"></div>
+          <button id="btnCreateAdmin" class="btn btn-violet">Tạo Delegated Admin</button>
+        </div>
+        <div class="card">
+          <h3>Danh sách Tài khoản & Phân quyền</h3>
+          <table><thead><tr><th>User</th><th>Role</th><th>Permissions</th><th>Status</th><th>Action</th></tr></thead><tbody id="tblUsers"></tbody></table>
+        </div>
+      </div>
+
+      <div id="tPayments" class="tab-panel hidden">
+        <div class="grid">
+          <div class="card">
+            <h3>Sinh mã Kích hoạt 1 lần</h3>
+            <select id="codePlan"><option value="TRIAL">TRIAL</option><option value="MONTHLY">MONTHLY</option><option value="YEARLY">YEARLY</option><option value="LIFETIME">LIFETIME</option></select>
+            <input id="codeDays" type="number" value="30" placeholder="Duration days" />
+            <button id="btnGenCode" class="btn btn-primary">Sinh Activation Code</button>
+            <div id="genOut" class="mono" style="margin-top:10px; color:var(--emerald);"></div>
+          </div>
+          <div class="card">
+            <h3>Hàng đợi Duyệt Thanh toán & Vượt Link</h3>
+            <table><thead><tr><th>Ref</th><th>User</th><th>Plan</th><th>Status</th><th>Action</th></tr></thead><tbody id="tblPay"></tbody></table>
+          </div>
+        </div>
+      </div>
+
+      <div id="tPlugins" class="tab-panel hidden">
+        <div class="grid">
+          <div class="card">
+            <h3>Quản lý Plugin & SHA-256</h3>
+            <div id="adminPlugins"></div>
+          </div>
+          <div class="card">
+            <h3>Phát hành OTA Update</h3>
+            <select id="otaCh"><option>Stable</option><option>Beta</option><option>Dev</option></select>
+            <input id="otaVer" value="2.1.0" placeholder="APK Version" />
+            <input id="otaNotes" value="Ecosystem v2.1 update" placeholder="Release Notes" />
+            <button id="btnPubOta" class="btn btn-primary">Phát hành OTA</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="tAudit" class="tab-panel hidden">
+        <div class="card" style="margin-bottom:16px;">
+          <h3>Backup hệ thống (Super Admin Only)</h3>
+          <button id="btnBackup" class="btn btn-primary">Tải JSON Backup</button>
+          <pre id="backupOut" class="mono muted"></pre>
+        </div>
+        <div class="card">
+          <h3>Nhật ký Kiểm tra Bảo mật (Audit Logs)</h3>
+          <table><thead><tr><th>Actor</th><th>Action</th><th>Target</th><th>Details</th><th>Severity</th></tr></thead><tbody id="tblAudit"></tbody></table>
+        </div>
+      </div>
+    </section>
+  </main>
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/vuz-ui.js"></script>
+  <script>
+    document.getElementById("brandLogo").innerHTML = VuzWeb.logoSvg;
+    const ALL_PERMS = ["payments.confirm", "plugins.manage", "campaigns.manage", "monitoring.view", "users.manage", "licenses.manage", "codes.manage", "ota.manage", "audit.view"];
+    document.getElementById("permChecks").innerHTML = ALL_PERMS.map(p => `<label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;"><input type="checkbox" value="${p}" style="width:auto;margin:0;" />${p}</label>`).join("");
+    document.querySelectorAll(".tab-btn").forEach(b => b.onclick = () => {
+      document.querySelectorAll(".tab-btn").forEach(x => x.classList.remove("active"));
+      document.querySelectorAll(".tab-panel").forEach(x => x.classList.add("hidden"));
+      b.classList.add("active");
+      document.getElementById(b.dataset.tab).classList.remove("hidden");
+    });
+
+    async function loadAdmin() {
+      if (!VuzWeb.getToken()) return;
+      try {
+        const me = await VuzWeb.api("/api/me");
+        if (me.user.role !== "admin" && me.user.role !== "super_admin") throw new Error("Requires Admin role");
+        document.getElementById("adminLogin").classList.add("hidden");
+        document.getElementById("adminApp").classList.remove("hidden");
+        document.getElementById("btnLogout").classList.remove("hidden");
+        document.getElementById("roleBadge").textContent = me.user.role.toUpperCase();
+        document.getElementById("createAdminCard").classList.toggle("hidden", me.user.role !== "super_admin");
+
+        const ov = await VuzWeb.api("/api/admin/overview").catch(() => null);
+        if (ov && ov.stats) {
+          const s = ov.stats;
+          document.getElementById("kpiGrid").innerHTML = [
+            ["Users", s.users], ["Pro Licenses", s.active_licenses], ["Pending Pay", s.pending_payments], ["Alerts", s.alerts]
+          ].map(([k, v]) => `<div class="card"><div class="muted">${k}</div><div class="stat-num">${v}</div></div>`).join("");
+          const bars = [["Users", s.users], ["Pro", s.active_licenses], ["PayQueue", s.pending_payments], ["Plugins", s.plugins], ["Alerts", s.alerts]];
+          const max = Math.max(1, ...bars.map(x => x[1]));
+          document.getElementById("telemetrySvg").innerHTML = bars.map(([lbl, val], i) => {
+            const h = Math.max(8, Math.round((val / max) * 85));
+            const x = 35 + i * 110;
+            return `<rect x="${x}" y="${100 - h}" width="54" height="${h}" rx="6" fill="url(#g)" /><text x="${x + 27}" y="118" fill="#8b96a8" font-size="11" text-anchor="middle">${lbl} (${val})</text>`;
+          }).join("") + `<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#00E5FF"/><stop offset="100%" stop-color="#7C3AED"/></linearGradient></defs>`;
+        }
+
+        const users = await VuzWeb.api("/api/admin/users").catch(() => null);
+        if (users) {
+          document.getElementById("tblUsers").innerHTML = users.users.map(u => `<tr><td><b>${VuzWeb.esc(u.username)}</b></td><td>${VuzWeb.esc(u.role)}</td><td class="mono">${VuzWeb.esc(u.permissions.join(", "))}</td><td>${u.is_locked ? "LOCKED" : "ACTIVE"}</td><td>${u.role !== "super_admin" ? `<button class="btn" onclick="lockUser(${u.id}, ${!u.is_locked})">${u.is_locked ? "Unlock" : "Lock"}</button>` : "-"}</td></tr>`).join("");
+        }
+
+        const pays = await VuzWeb.api("/api/admin/payments").catch(() => null);
+        if (pays) {
+          document.getElementById("tblPay").innerHTML = pays.payments.map(p => `<tr><td class="mono">${VuzWeb.esc(p.transfer_ref)}</td><td>${VuzWeb.esc(p.username)}</td><td>${VuzWeb.esc(p.plan_code)}</td><td>${VuzWeb.esc(p.status)}</td><td>${p.status === "PENDING" ? `<button class="btn btn-primary" onclick="resPay(${p.id}, true)">Duyệt</button> <button class="btn btn-danger" onclick="resPay(${p.id}, false)">Hủy</button>` : "-"}</td></tr>`).join("");
+        }
+
+        const pls = await VuzWeb.api("/api/plugins").catch(() => null);
+        if (pls) {
+          document.getElementById("adminPlugins").innerHTML = pls.plugins.map(pl => `<div style="margin-bottom:10px;"><b>${VuzWeb.esc(pl.name)}</b> <span class="mono">${VuzWeb.esc(pl.sha256.slice(0, 18))}</span> <button class="btn" onclick="trustPl('${VuzWeb.esc(pl.id)}', ${!pl.is_trusted})">${pl.is_trusted ? "Untrust" : "Trust & Enable"}</button></div>`).join("");
+        }
+
+        const aud = await VuzWeb.api("/api/admin/audit").catch(() => null);
+        if (aud) {
+          document.getElementById("tblAudit").innerHTML = aud.logs.slice(0, 40).map(l => `<tr><td>${VuzWeb.esc(l.actor)}</td><td class="mono">${VuzWeb.esc(l.action)}</td><td>${VuzWeb.esc(l.target)}</td><td>${VuzWeb.esc(l.details)}</td><td><span class="badge ${l.severity === 'ALERT' ? 'badge-alert' : 'badge-ok'}">${VuzWeb.esc(l.severity)}</span></td></tr>`).join("");
+        }
+      } catch (e) { VuzWeb.toast(e.message); }
+    }
+    window.lockUser = async (id, locked) => { try { await VuzWeb.api(`/api/admin/users/${id}/lock`, { method: "POST", body: JSON.stringify({ locked }) }); loadAdmin(); } catch (e) { VuzWeb.toast(e.message); } };
+    window.resPay = async (id, approve) => { try { await VuzWeb.api(`/api/admin/payments/${id}/resolve`, { method: "POST", body: JSON.stringify({ approve }) }); loadAdmin(); } catch (e) { VuzWeb.toast(e.message); } };
+    window.trustPl = async (id, trust) => { try { await VuzWeb.api(`/api/admin/plugins/${id}/trust`, { method: "POST", body: JSON.stringify({ trust }) }); loadAdmin(); } catch (e) { VuzWeb.toast(e.message); } };
+    document.getElementById("btnAdLogin").onclick = async () => {
+      try { const r = await VuzWeb.api("/api/auth/login", { method: "POST", body: JSON.stringify({ username: adUser.value, password: adPass.value, device_id: "ADMIN-WEB" }) }); VuzWeb.setSession(r); loadAdmin(); } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnLogout").onclick = () => { VuzWeb.clearSession(); location.reload(); };
+    document.getElementById("btnCreateAdmin").onclick = async () => {
+      const perms = Array.from(document.querySelectorAll("#permChecks input:checked")).map(x => x.value);
+      try { await VuzWeb.api("/api/admin/admins", { method: "POST", body: JSON.stringify({ username: newAdUser.value, password: newAdPass.value, permissions: perms }) }); VuzWeb.toast("Created Delegated Admin!"); loadAdmin(); } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnGenCode").onclick = async () => {
+      try { const r = await VuzWeb.api("/api/admin/codes/generate", { method: "POST", body: JSON.stringify({ plan_code: codePlan.value, duration_days: Number(codeDays.value) }) }); genOut.textContent = r.codes.join("\n"); } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnPubOta").onclick = async () => {
+      try { await VuzWeb.api("/api/admin/ota/publish", { method: "POST", body: JSON.stringify({ channel: otaCh.value, version: otaVer.value, release_notes: otaNotes.value }) }); VuzWeb.toast("OTA Released!"); } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnBackup").onclick = async () => {
+      try { const r = await VuzWeb.api("/api/admin/backup"); backupOut.textContent = JSON.stringify(r.backup, null, 2); } catch (e) { VuzWeb.toast(e.message); }
+    };
+    loadAdmin();
+  </script>
+</body>
+</html>

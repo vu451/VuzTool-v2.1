@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/vuz_tool_icon"
+        android:drawable="@drawable/vuz_gear_v_emblem_1796297154308"
         android:gravity="center" />
 </layer-list>

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Vuz Tool — Unified Ecosystem Hub</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span id="brandLogo"></span>
+      <span>VUZ TOOL</span>
+      <span class="badge">v2.1 ECOSYSTEM</span>
+    </div>
+    <nav class="nav">
+      <a href="/portal">User Portal</a>
+      <a href="/admin" class="btn-violet">Admin Center</a>
+    </nav>
+  </header>
+  <main class="container">
+    <div class="card" style="margin-bottom:18px; border-color: rgba(0,229,255,0.4);">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+        <div>
+          <h1 style="margin:0 0 6px;">Vuz Tool Unified Control Hub</h1>
+          <p class="muted" style="margin:0;">Native Android APK • Termux Python CLI/TUI • Ed25519 Offline Licensing • RBAC Security</p>
+        </div>
+        <div style="display:flex; gap:10px;">
+          <a href="/portal" class="btn btn-primary">Mở User Portal</a>
+          <a href="/admin" class="btn btn-violet">Mở Super Admin Center</a>
+        </div>
+      </div>
+    </div>
+    <div class="grid" id="healthCards">
+      <div class="card"><div class="muted">Server Status</div><div class="stat-num" id="stStatus">...</div><div class="mono" id="stUptime">Checking /api/health</div></div>
+      <div class="card"><div class="muted">Ed25519 License Key</div><div class="badge badge-ok">ACTIVE</div><div class="mono" id="stPubKey" style="margin-top:8px;">...</div></div>
+      <div class="card"><div class="muted">Registered Accounts</div><div class="stat-num" id="stUsers">0</div><div class="muted" id="stSa">Super Admin check...</div></div>
+    </div>
+    <div class="card" style="margin-top:18px;">
+      <h3>OTA Channels & Artifacts</h3>
+      <div id="otaBox" class="mono muted">Loading releases...</div>
+    </div>
+  </main>
+  <script src="/static/vuz-ui.js"></script>
+  <script>
+    document.getElementById("brandLogo").innerHTML = VuzWeb.logoSvg;
+    (async () => {
+      try {
+        const h = await VuzWeb.api("/api/health");
+        document.getElementById("stStatus").textContent = h.ok ? "ONLINE" : "ERR";
+        document.getElementById("stUptime").textContent = `v${h.version} • uptime ${h.uptime_sec}s`;
+        document.getElementById("stPubKey").textContent = h.ed25519_public_key_hex;
+        document.getElementById("stUsers").textContent = h.users_count;
+        document.getElementById("stSa").textContent = h.super_admin_initialized ? "Single Super Admin Active" : "Run CLI init-super-admin on server";
+        const ota = await VuzWeb.api("/api/ota/latest?channel=Stable");
+        if (ota.release) {
+          document.getElementById("otaBox").innerHTML = `Channel: <b>${VuzWeb.esc(ota.release.channel)}</b> | Android APK: <b>v${VuzWeb.esc(ota.release.version)}</b> | Termux CLI: <b>v${VuzWeb.esc(ota.release.termux_version)}</b><br/>Notes: ${VuzWeb.esc(ota.release.release_notes)}`;
+        }
+      } catch (e) { document.getElementById("stStatus").textContent = "OFFLINE"; }
+    })();
+  </script>
+</body>
+</html>

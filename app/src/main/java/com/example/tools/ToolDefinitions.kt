@@ -358,6 +358,24 @@ object ToolDefinitions {
       descriptionEn = "Inspect CPU cores, supported ABIs, and system uptime.",
       risk = RiskLevel.SAFE,
     ),
+    ToolDefinition(
+      id = "sys_hardware_telemetry",
+      category = ToolCategory.SYSTEM,
+      nameVi = "Nhịp CPU từng nhân & Dòng pin (mA/W)",
+      nameEn = "Per-Core CPU & Battery mA Telemetry",
+      descriptionVi = "Đọc tần số MHz từng nhân CPU, dòng sạc/xả mA, công suất W và StorageStats API 26+.",
+      descriptionEn = "Read per-core CPU MHz frequencies, battery mA/wattage, and StorageStats.",
+      risk = RiskLevel.SAFE,
+    ),
+    ToolDefinition(
+      id = "sys_privilege_probe",
+      category = ToolCategory.SYSTEM,
+      nameVi = "Kiểm tra tầng quyền (Standard / Shizuku / Root)",
+      nameEn = "3-Tier Privilege & Termux Bridge Probe",
+      descriptionVi = "Kiểm tra trạng thái Non-Root, Shizuku Binder ADB, Root su và Termux Bridge.",
+      descriptionEn = "Inspect Non-Root Standard, Shizuku Binder, Root su, and Termux Bridge availability.",
+      risk = RiskLevel.SAFE,
+    ),
 
     // ==================== 4. AI TOOLS (6) ====================
     ToolDefinition(
@@ -534,6 +552,34 @@ object ToolDefinitions {
       risk = RiskLevel.SAFE,
       params = listOf(ToolParamSpec("cron", "Biểu thức Cron", "Cron Expression", "*/15 * * * *", "0 2 * * 1-5")),
     ),
+    ToolDefinition(
+      id = "dev_api_tester",
+      category = ToolCategory.DEVELOPER,
+      nameVi = "Kiểm thử HTTP API (REST Client)",
+      nameEn = "HTTP API Endpoint Tester",
+      descriptionVi = "Gửi yêu cầu GET/POST/PUT/DELETE kèm Header/JSON và đo độ trễ phản hồi.",
+      descriptionEn = "Dispatch GET/POST/PUT/DELETE requests with custom headers/JSON and inspect latency.",
+      risk = RiskLevel.LOW,
+      requiresNetwork = true,
+      params = listOf(
+        ToolParamSpec("method", "Phương thức", "Method", "GET", "GET", options = listOf("GET", "POST", "PUT", "DELETE")),
+        ToolParamSpec("url", "URL API", "API URL", "https://httpbin.org/get", "https://..."),
+        ToolParamSpec("headers", "Headers (Key: Val)", "Headers", "Accept: application/json", "Key: Value", required = false),
+        ToolParamSpec("body", "JSON Body", "JSON Body", "", "{}", required = false),
+      ),
+    ),
+    ToolDefinition(
+      id = "dev_logcat_snapshot",
+      category = ToolCategory.DEVELOPER,
+      nameVi = "Đọc nhanh nhật ký Logcat trực tiếp",
+      nameEn = "Live Logcat Ring Snapshot",
+      descriptionVi = "Đọc các dòng log gần nhất từ Logcat Android và lọc theo mức V/D/I/W/E.",
+      descriptionEn = "Read recent Android Logcat entries filtered by V/D/I/W/E severity.",
+      risk = RiskLevel.LOW,
+      params = listOf(
+        ToolParamSpec("level", "Mức lọc (V/D/I/W/E)", "Log Level", "I", "I", options = listOf("V", "D", "I", "W", "E")),
+      ),
+    ),
 
     // ==================== 6. FILES (7) ====================
     ToolDefinition(
@@ -668,6 +714,15 @@ object ToolDefinitions {
       descriptionEn = "Benchmark on-device SHA-256 throughput in operations per second.",
       risk = RiskLevel.SAFE,
     ),
+    ToolDefinition(
+      id = "diag_apk_inventory",
+      category = ToolCategory.DIAGNOSTIC,
+      nameVi = "Kiểm tra APK đã cài & Chữ ký SHA-256",
+      nameEn = "Installed APK & Signing Cert Inspector",
+      descriptionVi = "Liệt kê các ứng dụng người dùng, Target/Min SDK, quyền và vân tay chứng chỉ SHA-256.",
+      descriptionEn = "Inspect installed user apps, Target/Min SDK, permission counts, and signing SHA-256.",
+      risk = RiskLevel.SAFE,
+    ),
 
     // ==================== 8. PRIVACY & SECURITY VAULT (7) ====================
     ToolDefinition(
@@ -748,6 +803,15 @@ object ToolDefinitions {
       descriptionEn = "Automatically mask emails, IPv4 addresses, JWTs, and API keys before sharing.",
       risk = RiskLevel.SAFE,
       params = listOf(ToolParamSpec("text", "Văn bản chứa dữ liệu", "Input Log", "User admin@vuz.dev from 192.168.1.50 failed", "Paste text...")),
+    ),
+    ToolDefinition(
+      id = "priv_dns_vpn_status",
+      category = ToolCategory.PRIVACY,
+      nameVi = "Trạng thái Local DNS VPN & Floating HUD",
+      nameEn = "Local DNS VPN & Overlay HUD Status",
+      descriptionVi = "Kiểm tra trạng thái dịch vụ Local DNS VPN (AdGuard/Cloudflare) và lớp phủ HUD.",
+      descriptionEn = "Check status of Non-Root Local DNS VPN changer and Floating Telemetry HUD.",
+      risk = RiskLevel.SAFE,
     ),
   )
 

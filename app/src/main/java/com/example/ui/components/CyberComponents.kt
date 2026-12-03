@@ -45,13 +45,13 @@ fun VuzLogoHeader(
     horizontalArrangement = Arrangement.spacedBy(10.dp),
   ) {
     Image(
-      painter = painterResource(id = R.drawable.vuz_tool_icon),
-      contentDescription = "Vuz Tool Logo",
+      painter = painterResource(id = R.drawable.vuz_gear_v_emblem_1796297154308),
+      contentDescription = "Vuz Tool Gear+V Logo",
       contentScale = ContentScale.Crop,
       modifier = Modifier
-        .size(38.dp)
+        .size(40.dp)
         .clip(RoundedCornerShape(10.dp))
-        .border(1.dp, SurfaceBorder, RoundedCornerShape(10.dp)),
+        .border(1.dp, NeonCyan.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
     )
     Column {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -61,7 +61,7 @@ fun VuzLogoHeader(
           color = TextPrimary,
           fontWeight = FontWeight.Bold,
         )
-        NeonBadge(text = "v2.0", color = NeonCyan)
+        NeonBadge(text = "v2.1", color = NeonCyan)
       }
       if (!subtitle.isNullOrBlank()) {
         Text(
@@ -310,3 +310,69 @@ fun TerminalOutputBox(
     }
   }
 }
+
+@Composable
+fun GearVAnimatedEmblem(modifier: Modifier = Modifier) {
+  val inf = rememberInfiniteTransition(label = "gear_v_pulse")
+  val glowAlpha by inf.animateFloat(
+    initialValue = 0.35f,
+    targetValue = 0.85f,
+    animationSpec = infiniteRepeatable(tween(1500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+    label = "glow_alpha",
+  )
+  Box(
+    modifier = modifier
+      .size(88.dp)
+      .clip(RoundedCornerShape(22.dp))
+      .border(2.dp, NeonCyan.copy(alpha = glowAlpha), RoundedCornerShape(22.dp)),
+    contentAlignment = Alignment.Center,
+  ) {
+    Image(
+      painter = painterResource(id = R.drawable.vuz_gear_v_emblem_1796297154308),
+      contentDescription = "Vuz Tool Gear+V Emblem",
+      contentScale = ContentScale.Crop,
+      modifier = Modifier.fillMaxSize(),
+    )
+  }
+}
+
+@Composable
+fun TelemetrySparkline(
+  title: String,
+  values: List<Float>,
+  unit: String,
+  modifier: Modifier = Modifier,
+  lineColor: Color = NeonCyan,
+) {
+  CyberCard(modifier = modifier, accentColor = SurfaceBorder) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(title, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+      val latest = values.lastOrNull() ?: 0f
+      NeonBadge(text = "${"%.1f".format(latest)}$unit", color = lineColor)
+    }
+    Spacer(Modifier.height(8.dp))
+    Canvas(modifier = Modifier.fillMaxWidth().height(54.dp)) {
+      if (values.size < 2) return@Canvas
+      val minV = values.minOrNull() ?: 0f
+      val maxV = (values.maxOrNull() ?: 1f).coerceAtLeast(minV + 1f)
+      val stepX = size.width / (values.size - 1).coerceAtLeast(1)
+      val pts = values.mapIndexed { idx, v ->
+        val norm = (v - minV) / (maxV - minV)
+        Offset(idx * stepX, size.height - norm * (size.height - 8f) - 4f)
+      }
+      for (i in 0 until pts.size - 1) {
+        drawLine(
+          color = lineColor,
+          start = pts[i],
+          end = pts[i + 1],
+          strokeWidth = 3f,
+        )
+      }
+    }
+  }
+}
+

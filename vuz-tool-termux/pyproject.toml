@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vuz-tool-termux"
+version = "2.1.0"
+description = "Vuz Tool Termux Edition — Pure Python CLI/TUI system, network, security, AI & Android Bridge suite"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+vuz = "vuz_termux.cli:main"
+vuz-tool = "vuz_termux.cli:main"

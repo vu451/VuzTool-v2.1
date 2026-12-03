@@ -28,6 +28,9 @@ import com.example.data.local.AiMessageEntity
 import com.example.data.model.AiMode
 import com.example.data.model.AiProvider
 import com.example.data.model.AppLanguage
+import com.example.data.model.RiskLevel
+import com.example.tools.AiRiskAssessment
+import com.example.tools.AiRiskGuard
 import com.example.tools.ToolDefinitions
 import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonBadge
@@ -54,6 +57,9 @@ fun AiAssistantScreen(
   var input by remember { mutableStateOf("") }
   var showByokSheet by remember { mutableStateOf(false) }
   var initialSheetProvider by remember { mutableStateOf(AiProvider.FIREBASE_AI) }
+  var pendingRiskConfirm by remember { mutableStateOf<Pair<String, AiRiskAssessment>?>(null) }
+  var twoStepChecked by remember { mutableStateOf(false) }
+  val liveRisk = remember(input) { AiRiskGuard.assess(input.ifBlank { "safe" }) }
 
   LaunchedEffect(prefillPrompt) {
     if (!prefillPrompt.isNullOrBlank()) {
@@ -281,6 +287,21 @@ fun AiAssistantScreen(
       }
     }
 
+    if (input.isNotBlank()) {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        RiskBadge(liveRisk.level, language)
+        Text(
+          text = "~${liveRisk.estimatedTokens} tok ($${"%.6f".format(liveRisk.estimatedUsd)})",
+          style = MaterialTheme.typography.labelSmall,
+          color = TextMuted,
+        )
+      }
+    }
+
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -298,8 +319,14 @@ fun AiAssistantScreen(
       FilledIconButton(
         onClick = {
           val msg = input
-          input = ""
-          onSendMessage(mode, msg)
+          val assessment = AiRiskGuard.assess(msg)
+          if (assessment.blocked || assessment.requiresConfirmation) {
+            twoStepChecked = false
+            pendingRiskConfirm = msg to assessment
+          } else {
+            input = ""
+            onSendMessage(mode, msg)
+          }
         },
         enabled = !isSending && input.isNotBlank(),
         modifier = Modifier.size(52.dp).testTag("ai_chat_send"),
@@ -308,6 +335,66 @@ fun AiAssistantScreen(
         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
       }
     }
+  }
+
+  pendingRiskConfirm?.let { (promptMsg, assessment) ->
+    AlertDialog(
+      onDismissRequest = { pendingRiskConfirm = null },
+      containerColor = SurfaceDark,
+      title = {
+        Text(
+          text = if (assessment.blocked) {
+            VuzStrings.t(language, "Bị chặn bởi AI Risk Guard", "Blocked by AI Risk Guard")
+          } else {
+            VuzStrings.t(language, "Xác nhận rủi ro (${assessment.level.labelVi})", "Confirm Risk (${assessment.level.labelEn})")
+          },
+          color = if (assessment.blocked || assessment.level == RiskLevel.HIGH) RoseDanger else AmberWarning,
+        )
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = if (language == AppLanguage.VI) assessment.reasonVi else assessment.reasonEn,
+            style = MaterialTheme.typography.bodySmall,
+            color = TextPrimary,
+          )
+          Text(
+            text = "~${assessment.estimatedTokens} tokens • Est. $${"%.6f".format(assessment.estimatedUsd)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = NeonCyan,
+          )
+          if (!assessment.blocked && assessment.requiresTwoStepConfirmation) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Checkbox(checked = twoStepChecked, onCheckedChange = { twoStepChecked = it })
+              Text(
+                text = VuzStrings.t(language, "Tôi hiểu tác động hệ thống và xác nhận bước 2", "I understand system impact (2-step confirm)"),
+                style = MaterialTheme.typography.labelSmall,
+                color = AmberWarning,
+              )
+            }
+          }
+        }
+      },
+      confirmButton = {
+        if (!assessment.blocked) {
+          Button(
+            onClick = {
+              input = ""
+              pendingRiskConfirm = null
+              onSendMessage(mode, promptMsg)
+            },
+            enabled = !assessment.requiresTwoStepConfirmation || twoStepChecked,
+          ) {
+            Text(VuzStrings.t(language, "Tiếp tục", "Proceed"))
+          }
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingRiskConfirm = null }) {
+          Text(VuzStrings.t(language, "Đóng", "Cancel"))
+        }
+      },
+    )
   }
 
   if (showByokSheet) {

@@ -353,10 +353,33 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  fun postBanner(msg: String) {
+    _statusBanner.value = msg
+  }
+
   fun probeBackend(url: String) {
     viewModelScope.launch {
       repo.prefs.setBackendUrl(url)
       _backendProbe.value = repo.serverClient.probeHealth(url)
+    }
+  }
+
+  fun checkBackendOta(url: String, channel: String, onResult: (String) -> Unit) {
+    viewModelScope.launch {
+      repo.serverClient.fetchLatestOta(url, channel).fold(
+        onSuccess = { rel ->
+          repo.prefs.publishUpdateRelease(rel.version, rel.channel, rel.releaseNotes, rel.isPaused)
+          val msg = if (rel.isPaused) {
+            "Kênh ${rel.channel} đang tạm dừng."
+          } else {
+            "v${rel.version} (${rel.channel}) | Termux v${rel.termuxVersion}: ${rel.releaseNotes}"
+          }
+          onResult(msg)
+        },
+        onFailure = {
+          onResult("Offline/Local check: ${settings.value.latestPublishedVersion} (${settings.value.updateChannel})")
+        },
+      )
     }
   }
 

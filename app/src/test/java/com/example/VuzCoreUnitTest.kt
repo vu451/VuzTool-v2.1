@@ -21,19 +21,19 @@ import org.junit.Test
 class VuzCoreUnitTest {
 
   @Test
-  fun registry_has_67_unique_tools_across_8_categories() {
+  fun registry_has_73_unique_tools_across_8_categories() {
     val tools = ToolDefinitions.allTools
-    assertEquals(67, tools.size)
-    assertEquals(67, tools.map { it.id }.distinct().size)
+    assertEquals(73, tools.size)
+    assertEquals(73, tools.map { it.id }.distinct().size)
     assertEquals(ToolCategory.entries.toSet(), tools.map { it.category }.toSet())
     assertEquals(14, tools.count { it.category == ToolCategory.NETWORK })
     assertEquals(10, tools.count { it.category == ToolCategory.CYBERSECURITY })
-    assertEquals(8, tools.count { it.category == ToolCategory.SYSTEM })
+    assertEquals(10, tools.count { it.category == ToolCategory.SYSTEM })
     assertEquals(6, tools.count { it.category == ToolCategory.AI })
-    assertEquals(9, tools.count { it.category == ToolCategory.DEVELOPER })
+    assertEquals(11, tools.count { it.category == ToolCategory.DEVELOPER })
     assertEquals(7, tools.count { it.category == ToolCategory.FILE })
-    assertEquals(6, tools.count { it.category == ToolCategory.DIAGNOSTIC })
-    assertEquals(7, tools.count { it.category == ToolCategory.PRIVACY })
+    assertEquals(7, tools.count { it.category == ToolCategory.DIAGNOSTIC })
+    assertEquals(8, tools.count { it.category == ToolCategory.PRIVACY })
   }
 
   @Test

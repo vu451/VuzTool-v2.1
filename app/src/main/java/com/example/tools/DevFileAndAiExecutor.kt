@@ -40,6 +40,8 @@ class DevFileAndAiExecutor(
         "dev_text_diff" -> textDiff(params["left"].orEmpty(), params["right"].orEmpty())
         "dev_hex_binary" -> hexBinary(params["text"].orEmpty())
         "dev_cron_explain" -> cronExplain(params["cron"].orEmpty())
+        "dev_api_tester" -> apiTester(params)
+        "dev_logcat_snapshot" -> logcatSnapshot(params["level"].orEmpty())
         // Files (7)
         "file_workspace_list" -> listWorkspace()
         "file_save_report" -> saveWorkspace(params["filename"].orEmpty(), params["content"].orEmpty())
@@ -330,5 +332,31 @@ class DevFileAndAiExecutor(
       "Claude 3.5 Sonnet (Input est.)" to "$${"%.6f".format(approxTokens * 0.000003)}",
     )
     return ToolExecutionResult("ai_token_estimator", true, "~$approxTokens estimated tokens", rows)
+  }
+
+  private fun apiTester(params: Map<String, String>): ToolExecutionResult {
+    val method = params["method"].orEmpty().ifBlank { "GET" }
+    val url = params["url"].orEmpty().ifBlank { "https://httpbin.org/get" }
+    val headers = params["headers"].orEmpty()
+    val body = params["body"].orEmpty()
+    val res = AdvancedAndroidTools.runHttpRequest(method, url, headers, body)
+    return ToolExecutionResult(
+      toolId = "dev_api_tester",
+      success = res.error == null && res.statusCode in 200..399,
+      summary = if (res.error != null) "Error: ${res.error}" else "$method $url -> HTTP ${res.statusCode} (${res.latencyMs}ms)",
+      rows = listOf("Status" to "${res.statusCode}", "Latency" to "${res.latencyMs} ms") + res.headers.take(6),
+      rawOutput = res.bodyPreview,
+    )
+  }
+
+  private fun logcatSnapshot(level: String): ToolExecutionResult {
+    val lines = AdvancedAndroidTools.readLogcatSnapshot(level.ifBlank { "I" }, 120)
+    return ToolExecutionResult(
+      toolId = "dev_logcat_snapshot",
+      success = true,
+      summary = "${lines.size} logcat line(s) [${level.ifBlank { "I" }}]",
+      rows = listOf("Filter Level" to level.ifBlank { "I" }, "Lines Captured" to "${lines.size}"),
+      rawOutput = lines.joinToString("\n"),
+    )
   }
 }

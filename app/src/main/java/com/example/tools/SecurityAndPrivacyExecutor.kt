@@ -48,6 +48,20 @@ class SecurityAndPrivacyExecutor(
         "priv_device_posture" -> devicePosture()
         "priv_device_fingerprint" -> deviceFingerprint()
         "priv_redact_pii" -> redactPii(params["text"].orEmpty())
+        "priv_dns_vpn_status" -> {
+          val vpn = VuzDnsVpnService.state.value
+          val hud = FloatingHudService.state.value
+          ToolExecutionResult(
+            "priv_dns_vpn_status",
+            true,
+            if (vpn.running) "DNS VPN ON (${vpn.upstreamDns})" else "DNS VPN OFF",
+            listOf(
+              "Local DNS VPN" to if (vpn.running) "ACTIVE (${vpn.upstreamDns})" else "STOPPED",
+              "DNS Queries Forwarded" to "${vpn.queriesForwarded}",
+              "Floating HUD" to if (hud.running) "ACTIVE (${(hud.opacity * 100).toInt()}%)" else "STOPPED",
+            ),
+          )
+        }
         else -> ToolExecutionResult(toolId, false, "Unknown security/privacy tool: $toolId")
       }
     }.getOrElse { e ->

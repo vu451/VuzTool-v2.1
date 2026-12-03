@@ -46,6 +46,7 @@ fun SettingsScreen(
   onExportPersonalUri: (Uri) -> Unit,
   onDeleteAllPersonalData: () -> Unit,
   onProbeBackend: (String) -> Unit,
+  onCheckBackendOta: (String, String, (String) -> Unit) -> Unit = { _, _, cb -> cb("v2.1.0 (Local)") },
   onSignOutGoogle: () -> Unit,
   onLogout: () -> Unit,
 ) {
@@ -161,15 +162,13 @@ fun SettingsScreen(
       CyberCard(accentColor = SurfaceBorder) {
         Text(VuzStrings.t(language, "Phiên bản & Firebase", "Version & Firebase"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         Spacer(Modifier.height(4.dp))
-        Text("v2.0.0 • ${settings.updateChannel}", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
+        Text("v2.1.0 • ${settings.updateChannel}", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           Button(
             onClick = {
-              updateCheckMessage = when {
-                settings.updatePaused -> VuzStrings.t(language, "Tạm dừng phát hành.", "Release paused.")
-                settings.latestPublishedVersion != "2.0.0" -> "${settings.latestPublishedVersion}: ${settings.updateReleaseNotes}"
-                else -> VuzStrings.t(language, "Đang dùng bản mới nhất.", "Up to date.")
+              onCheckBackendOta(backendUrl, settings.updateChannel) { msg ->
+                updateCheckMessage = msg
               }
             },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),

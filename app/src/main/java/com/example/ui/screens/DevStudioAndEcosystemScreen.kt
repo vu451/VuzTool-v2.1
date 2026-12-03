@@ -1,0 +1,769 @@
+package com.example.ui.screens
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.VpnService
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.AppLanguage
+import com.example.tools.*
+import com.example.ui.components.CyberCard
+import com.example.ui.components.NeonBadge
+import com.example.ui.components.TerminalOutputBox
+import com.example.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+private enum class StudioTab(val labelVi: String, val labelEn: String) {
+  ECOSYSTEM("Hệ sinh thái", "Ecosystem"),
+  EDITOR("Code Editor", "Code Editor"),
+  LOGCAT_API("Logcat & API", "Logcat & API"),
+  APK_PRIVACY("APK & EXIF", "APK & EXIF"),
+}
+
+@Composable
+fun DevStudioAndEcosystemScreen(
+  language: AppLanguage,
+  onShowBanner: (String) -> Unit,
+) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  var activeTab by remember { mutableStateOf(StudioTab.ECOSYSTEM) }
+
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(ObsidianBg)
+      .padding(horizontal = 16.dp),
+  ) {
+    Spacer(Modifier.height(8.dp))
+    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+      StudioTab.entries.forEachIndexed { idx, tab ->
+        SegmentedButton(
+          selected = activeTab == tab,
+          onClick = { activeTab = tab },
+          shape = SegmentedButtonDefaults.itemShape(index = idx, count = StudioTab.entries.size),
+          label = {
+            Text(
+              text = if (language == AppLanguage.VI) tab.labelVi else tab.labelEn,
+              style = MaterialTheme.typography.labelSmall,
+              maxLines = 1,
+            )
+          },
+          modifier = Modifier.testTag("studio_tab_${tab.name.lowercase()}"),
+        )
+      }
+    }
+    Spacer(Modifier.height(10.dp))
+
+    when (activeTab) {
+      StudioTab.ECOSYSTEM -> EcosystemPowerPanel(language = language, context = context, onShowBanner = onShowBanner)
+      StudioTab.EDITOR -> MiniCodeEditorPanel(language = language, context = context, onShowBanner = onShowBanner)
+      StudioTab.LOGCAT_API -> LogcatAndApiTesterPanel(language = language, context = context, onShowBanner = onShowBanner)
+      StudioTab.APK_PRIVACY -> ApkAndExifPrivacyPanel(language = language, context = context, scope = scope, onShowBanner = onShowBanner)
+    }
+  }
+}
+
+@Composable
+private fun EcosystemPowerPanel(
+  language: AppLanguage,
+  context: Context,
+  onShowBanner: (String) -> Unit,
+) {
+  var privSnap by remember { mutableStateOf(PrivilegeAndTermuxBridge.inspectPrivileges(context)) }
+  val vpnState by VuzDnsVpnService.state.collectAsStateWithLifecycle()
+  val hudState by FloatingHudService.state.collectAsStateWithLifecycle()
+  var selectedDns by remember { mutableStateOf("1.1.1.1") }
+  var customDns by remember { mutableStateOf("") }
+  var hudOpacity by remember { mutableStateOf(hudState.opacity) }
+  var termuxCmd by remember { mutableStateOf("vuz --diag") }
+
+  val vpnConsentLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.StartActivityForResult()
+  ) { res ->
+    if (res.resultCode == Activity.RESULT_OK) {
+      val upstream = if (selectedDns == "custom") customDns.trim().ifBlank { "1.1.1.1" } else selectedDns
+      val intent = android.content.Intent(context, VuzDnsVpnService::class.java).apply {
+        action = VuzDnsVpnService.ACTION_START
+        putExtra(VuzDnsVpnService.EXTRA_UPSTREAM_DNS, upstream)
+      }
+      if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        context.startForegroundService(intent)
+      } else {
+        context.startService(intent)
+      }
+      onShowBanner("Local DNS VPN -> $upstream")
+    } else {
+      onShowBanner(VuzStrings.t(language, "Người dùng đã từ chối quyền VPN.", "VPN consent declined."))
+    }
+  }
+
+  LazyColumn(
+    modifier = Modifier.fillMaxSize(),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+    contentPadding = PaddingValues(bottom = 16.dp),
+  ) {
+    // 1. 3-Tier Privilege Detection
+    item {
+      CyberCard(accentColor = NeonCyan) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(VuzStrings.t(language, "Tầng Quyền Vận Hành (3-Tier)", "3-Tier Privilege Matrix"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            Text(
+              text = if (language == AppLanguage.VI) privSnap.activeTier.labelVi else privSnap.activeTier.labelEn,
+              style = MaterialTheme.typography.labelMedium,
+              color = NeonCyan,
+            )
+          }
+          IconButton(onClick = { privSnap = PrivilegeAndTermuxBridge.inspectPrivileges(context) }, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Filled.Refresh, contentDescription = "Refresh privileges", tint = NeonCyan)
+          }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+          NeonBadge("Non-Root OK", EmeraldSuccess)
+          NeonBadge(
+            text = if (privSnap.shizukuPermissionGranted) "Shizuku: GRANTED" else if (privSnap.shizukuBinderAlive) "Shizuku: ALIVE" else "Shizuku: OFF",
+            color = if (privSnap.shizukuPermissionGranted) EmeraldSuccess else AmberWarning,
+          )
+          NeonBadge("Root: ${if (privSnap.rootAvailable) "YES" else "NO"}", if (privSnap.rootAvailable) ElectricPurple else TextMuted)
+          NeonBadge("Termux: ${if (privSnap.termuxInstalled) "OK" else "NO"}", if (privSnap.termuxInstalled) NeonCyan else TextMuted)
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Button(
+            onClick = {
+              val ok = PrivilegeAndTermuxBridge.requestShizukuPermission()
+              if (!ok) {
+                onShowBanner(VuzStrings.t(language, "Hãy mở ứng dụng Shizuku và khởi chạy dịch vụ trước.", "Start the Shizuku service app first."))
+              }
+              privSnap = PrivilegeAndTermuxBridge.inspectPrivileges(context)
+            },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("request_shizuku_button"),
+          ) {
+            Text("Shizuku", maxLines = 1)
+          }
+          OutlinedButton(
+            onClick = {
+              val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+              val cmds = PrivilegeAndTermuxBridge.adbGrantCommands(context.packageName).joinToString("\n")
+              cm.setPrimaryClip(ClipData.newPlainText("vuz_adb_cmds", cmds))
+              onShowBanner(VuzStrings.t(language, "Đã sao chép lệnh ADB grant.", "Copied ADB grant commands."))
+            },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+          ) {
+            Text(VuzStrings.t(language, "Chép lệnh ADB", "Copy ADB"), maxLines = 1)
+          }
+        }
+      }
+    }
+
+    // 2. Non-Root Local DNS VPN Changer
+    item {
+      CyberCard(accentColor = ElectricPurple) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Text(VuzStrings.t(language, "Đổi DNS Cục Bộ (Local VpnService)", "Local DNS Changer (Non-Root VPN)"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          NeonBadge(
+            text = if (vpnState.running) "ON • ${vpnState.queriesForwarded} req" else "OFF",
+            color = if (vpnState.running) EmeraldSuccess else TextMuted,
+          )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+          listOf("1.1.1.1" to "Cloudflare", "94.140.14.14" to "AdGuard", "8.8.8.8" to "Google", "9.9.9.9" to "Quad9", "custom" to "Custom").forEach { (ip, label) ->
+            FilterChip(
+              selected = selectedDns == ip,
+              onClick = { selectedDns = ip },
+              label = { Text("$label ($ip)", style = MaterialTheme.typography.labelSmall) },
+            )
+          }
+        }
+        if (selectedDns == "custom") {
+          Spacer(Modifier.height(6.dp))
+          OutlinedTextField(
+            value = customDns,
+            onValueChange = { customDns = it },
+            label = { Text("Custom DNS IPv4") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Button(
+            onClick = {
+              val prep = VpnService.prepare(context)
+              val upstream = if (selectedDns == "custom") customDns.trim().ifBlank { "1.1.1.1" } else selectedDns
+              if (prep != null) {
+                vpnConsentLauncher.launch(prep)
+              } else {
+                val intent = android.content.Intent(context, VuzDnsVpnService::class.java).apply {
+                  action = VuzDnsVpnService.ACTION_START
+                  putExtra(VuzDnsVpnService.EXTRA_UPSTREAM_DNS, upstream)
+                }
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                  context.startForegroundService(intent)
+                } else {
+                  context.startService(intent)
+                }
+                onShowBanner("Local DNS VPN -> $upstream")
+              }
+            },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dns_vpn_start_button"),
+          ) {
+            Text(VuzStrings.t(language, "Bật DNS VPN", "Start DNS"))
+          }
+          OutlinedButton(
+            onClick = { VuzDnsVpnService.stop(context) },
+            enabled = vpnState.running,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+          ) {
+            Text(VuzStrings.t(language, "Tắt VPN", "Stop"))
+          }
+        }
+      }
+    }
+
+    // 3. Floating Telemetry HUD
+    item {
+      CyberCard(accentColor = SurfaceBorder) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Text(VuzStrings.t(language, "Cửa sổ nổi Telemetry HUD", "Floating Performance HUD"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          NeonBadge(if (hudState.running) "ACTIVE" else "OFF", if (hudState.running) EmeraldSuccess else TextMuted)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text("Opacity: ${(hudOpacity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        Slider(
+          value = hudOpacity,
+          onValueChange = {
+            hudOpacity = it
+            if (hudState.running) FloatingHudService.startOrUpdate(context, it)
+          },
+          valueRange = 0.25f..1.0f,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Button(
+            onClick = {
+              val hasOverlay = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                android.provider.Settings.canDrawOverlays(context)
+              } else true
+              if (!hasOverlay) {
+                context.startActivity(PrivilegeAndTermuxBridge.openOverlaySettingsIntent(context))
+                onShowBanner(VuzStrings.t(language, "Hãy cấp quyền hiển thị trên ứng dụng khác.", "Grant Draw Over Other Apps permission."))
+              } else {
+                FloatingHudService.startOrUpdate(context, hudOpacity)
+              }
+            },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hud_start_button"),
+          ) {
+            Text(VuzStrings.t(language, "Bật HUD", "Show HUD"))
+          }
+          OutlinedButton(
+            onClick = { FloatingHudService.stop(context) },
+            enabled = hudState.running,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+          ) {
+            Text(VuzStrings.t(language, "Tắt HUD", "Hide"))
+          }
+        }
+      }
+    }
+
+    // 4. Termux 2-Way Bridge
+    item {
+      CyberCard(accentColor = SurfaceBorder) {
+        Text("Termux Bridge (RUN_COMMAND)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+          value = termuxCmd,
+          onValueChange = { termuxCmd = it },
+          label = { Text(VuzStrings.t(language, "Lệnh Termux / Python CLI", "Termux / Python Command")) },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Button(
+          onClick = {
+            val (_, msg) = PrivilegeAndTermuxBridge.launchTermuxCommand(
+              context = context,
+              arguments = arrayOf("-lc", termuxCmd),
+            )
+            onShowBanner(msg)
+          },
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("termux_bridge_run_button"),
+        ) {
+          Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text(VuzStrings.t(language, "Chạy qua Termux Bridge", "Execute in Termux"))
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun MiniCodeEditorPanel(
+  language: AppLanguage,
+  context: Context,
+  onShowBanner: (String) -> Unit,
+) {
+  var codeLang by remember { mutableStateOf("Python") }
+  var fileName by remember { mutableStateOf("vuz_script.py") }
+  var code by remember {
+    mutableStateOf(
+      "# Vuz Tool Dev Studio\nimport json, hashlib\n\ndef check(name: str) -> dict:\n    digest = hashlib.sha256(name.encode()).hexdigest()\n    return {\"tool\": name, \"sha256\": digest[:16]}\n\nprint(json.dumps(check(\"vuz\"), indent=2))"
+    )
+  }
+  var showHighlightPreview by remember { mutableStateOf(false) }
+
+  val exportLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.CreateDocument("text/plain")
+  ) { uri ->
+    if (uri != null) {
+      runCatching {
+        context.contentResolver.openOutputStream(uri)?.use { it.write(code.toByteArray()) }
+        onShowBanner(VuzStrings.t(language, "Đã xuất tệp mã nguồn.", "Exported source file."))
+      }
+    }
+  }
+
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .verticalScroll(rememberScrollState()),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+      listOf("Python" to "script.py", "Bash" to "task.sh", "JSON" to "config.json", "Kotlin" to "Tool.kt").forEach { (l, defaultName) ->
+        FilterChip(
+          selected = codeLang == l,
+          onClick = {
+            codeLang = l
+            fileName = defaultName
+          },
+          label = { Text(l) },
+        )
+      }
+    }
+
+    OutlinedTextField(
+      value = fileName,
+      onValueChange = { fileName = it },
+      label = { Text(VuzStrings.t(language, "Tên tệp", "Filename")) },
+      singleLine = true,
+      modifier = Modifier.fillMaxWidth(),
+    )
+
+    // Quick Symbol Bar
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+      listOf("{", "}", "[", "]", "(", ")", "\"\"", "=", ":", "/", "_").forEach { sym ->
+        OutlinedButton(
+          onClick = { code += sym },
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+          modifier = Modifier.height(36.dp),
+        ) {
+          Text(sym, fontFamily = FontFamily.Monospace)
+        }
+      }
+    }
+
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+      Text("${code.lines().size} lines • ${code.length} chars", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+      TextButton(onClick = { showHighlightPreview = !showHighlightPreview }) {
+        Text(if (showHighlightPreview) "Edit Raw" else "Syntax Preview", color = NeonCyan)
+      }
+    }
+
+    if (showHighlightPreview) {
+      Surface(
+        color = SurfaceDark,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, SurfaceBorder),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+          code.lines().forEachIndexed { idx, line ->
+            Row {
+              Text(
+                text = "${idx + 1}".padStart(3, ' ') + " │ ",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = TextMuted,
+              )
+              Text(
+                text = highlightSyntax(line),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+              )
+            }
+          }
+        }
+      }
+    } else {
+      OutlinedTextField(
+        value = code,
+        onValueChange = { code = it },
+        minLines = 10,
+        maxLines = 18,
+        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+        modifier = Modifier.fillMaxWidth().testTag("dev_studio_code_input"),
+      )
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Button(
+        onClick = {
+          val uri = AdvancedAndroidTools.exportTextToSandboxUri(context, fileName, code)
+          onShowBanner(if (uri != null) "Saved $fileName to sandbox" else "Save failed")
+        },
+        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+      ) {
+        Text(VuzStrings.t(language, "Lưu", "Save"))
+      }
+      OutlinedButton(
+        onClick = {
+          if (codeLang == "JSON") {
+            runCatching {
+              val t = code.trim()
+              code = if (t.startsWith("[")) JSONArray(t).toString(2) else JSONObject(t).toString(2)
+              onShowBanner("Formatted JSON")
+            }.onFailure { onShowBanner("JSON Error: ${it.message}") }
+          } else {
+            exportLauncher.launch(fileName)
+          }
+        },
+        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+      ) {
+        Text(if (codeLang == "JSON") "Format" else "Export")
+      }
+      FilledTonalButton(
+        onClick = {
+          val cmd = when (codeLang) {
+            "Python" -> "python3 -c ${org.json.JSONObject.quote(code)}"
+            else -> code
+          }
+          val (_, msg) = PrivilegeAndTermuxBridge.launchTermuxCommand(context, arguments = arrayOf("-lc", cmd))
+          onShowBanner(msg)
+        },
+        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+      ) {
+        Text("Termux")
+      }
+    }
+    Spacer(Modifier.height(16.dp))
+  }
+}
+
+private fun highlightSyntax(line: String): AnnotatedString {
+  val keywords = setOf("def", "class", "import", "from", "return", "if", "else", "for", "while", "fun", "val", "var", "true", "false")
+  return buildAnnotatedString {
+    val trimmed = line.trimStart()
+    if (trimmed.startsWith("#") || trimmed.startsWith("//")) {
+      withStyle(SpanStyle(color = Color(0xFF64748B))) { append(line) }
+      return@buildAnnotatedString
+    }
+    val tokens = line.split(Regex("(?<=\\s)|(?=\\s)|(?=[(){}\\[\\]:,])|(?<=[(){}\\[\\]:,])"))
+    tokens.forEach { tok ->
+      val color = when {
+        tok in keywords -> Color(0xFF7C3AED)
+        tok.startsWith("\"") || tok.startsWith("'") -> Color(0xFF10B981)
+        tok.toDoubleOrNull() != null -> Color(0xFFF59E0B)
+        tok in setOf("{", "}", "(", ")", "[", "]") -> Color(0xFF00E5FF)
+        else -> Color(0xFFF0F4F8)
+      }
+      withStyle(SpanStyle(color = color)) { append(tok) }
+    }
+  }
+}
+
+@Composable
+private fun LogcatAndApiTesterPanel(
+  language: AppLanguage,
+  context: Context,
+  onShowBanner: (String) -> Unit,
+) {
+  var showApiTester by remember { mutableStateOf(false) }
+  var logLevel by remember { mutableStateOf("I") }
+  var logFilter by remember { mutableStateOf("") }
+  var logLines by remember { mutableStateOf(AdvancedAndroidTools.readLogcatSnapshot("I", 120)) }
+
+  var method by remember { mutableStateOf("GET") }
+  var url by remember { mutableStateOf("http://127.0.0.1:8787/api/health") }
+  var headers by remember { mutableStateOf("Accept: application/json") }
+  var body by remember { mutableStateOf("") }
+  var apiResult by remember { mutableStateOf<HttpTestResult?>(null) }
+  val scope = rememberCoroutineScope()
+
+  Column(modifier = Modifier.fillMaxSize()) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      FilterChip(selected = !showApiTester, onClick = { showApiTester = false }, label = { Text("Live Logcat") })
+      FilterChip(selected = showApiTester, onClick = { showApiTester = true }, label = { Text("HTTP API Tester") })
+    }
+    Spacer(Modifier.height(8.dp))
+
+    if (!showApiTester) {
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("V", "D", "I", "W", "E").forEach { lvl ->
+          FilterChip(
+            selected = logLevel == lvl,
+            onClick = {
+              logLevel = lvl
+              logLines = AdvancedAndroidTools.readLogcatSnapshot(lvl, 120)
+            },
+            label = { Text(lvl) },
+          )
+        }
+        Spacer(Modifier.weight(1f))
+        IconButton(
+          onClick = { logLines = AdvancedAndroidTools.readLogcatSnapshot(logLevel, 150) },
+          modifier = Modifier.size(48.dp),
+        ) {
+          Icon(Icons.Filled.Refresh, contentDescription = "Refresh Logcat", tint = NeonCyan)
+        }
+        IconButton(
+          onClick = {
+            val uri = AdvancedAndroidTools.exportTextToSandboxUri(context, "vuz_logcat_${System.currentTimeMillis()}.log", logLines.joinToString("\n"))
+            if (uri != null) {
+              context.startActivity(AdvancedAndroidTools.shareUriIntent(uri, "text/plain", "Export Logcat"))
+            } else onShowBanner("Export failed")
+          },
+          modifier = Modifier.size(48.dp),
+        ) {
+          Icon(Icons.Filled.Share, contentDescription = "Export Logcat", tint = ElectricPurple)
+        }
+      }
+      OutlinedTextField(
+        value = logFilter,
+        onValueChange = { logFilter = it },
+        placeholder = { Text(VuzStrings.t(language, "Lọc theo từ khóa...", "Filter logs...")) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+      )
+      Spacer(Modifier.height(6.dp))
+      val filtered = remember(logLines, logFilter) {
+        if (logFilter.isBlank()) logLines else logLines.filter { it.contains(logFilter, ignoreCase = true) }
+      }
+      LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        items(filtered) { line ->
+          val col = when {
+            line.contains(" E/") -> RoseDanger
+            line.contains(" W/") -> AmberWarning
+            line.contains(" I/") -> NeonCyan
+            else -> TextSecondary
+          }
+          Text(line, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), color = col)
+        }
+      }
+    } else {
+      Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          listOf("GET", "POST", "PUT", "DELETE").forEach { m ->
+            FilterChip(selected = method == m, onClick = { method = m }, label = { Text(m) })
+          }
+        }
+        OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = headers, onValueChange = { headers = it }, label = { Text("Headers (Key: Value)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+        if (method != "GET" && method != "DELETE") {
+          OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("JSON Body") }, minLines = 3, modifier = Modifier.fillMaxWidth())
+        }
+        Button(
+          onClick = {
+            scope.launch {
+              apiResult = withContext(Dispatchers.IO) { AdvancedAndroidTools.runHttpRequest(method, url, headers, body) }
+            }
+          },
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("api_tester_send_button"),
+        ) {
+          Text(VuzStrings.t(language, "Gửi Request", "Send Request"))
+        }
+        apiResult?.let { res ->
+          TerminalOutputBox(
+            title = if (res.error != null) "ERR: ${res.error}" else "HTTP ${res.statusCode} (${res.latencyMs}ms)",
+            lines = res.headers.take(8),
+            rawOutput = res.bodyPreview,
+          )
+        }
+        Spacer(Modifier.height(16.dp))
+      }
+    }
+  }
+}
+
+@Composable
+private fun ApkAndExifPrivacyPanel(
+  language: AppLanguage,
+  context: Context,
+  scope: kotlinx.coroutines.CoroutineScope,
+  onShowBanner: (String) -> Unit,
+) {
+  var apps by remember { mutableStateOf<List<InspectedApkInfo>>(emptyList()) }
+  var appQuery by remember { mutableStateOf("") }
+  var exifSummary by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+  var safSummary by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(Unit) {
+    apps = withContext(Dispatchers.IO) { AdvancedAndroidTools.listInstalledPackages(context, includeSystem = false) }
+  }
+
+  val photoPickerLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.PickVisualMedia()
+  ) { uri ->
+    if (uri != null) {
+      scope.launch {
+        withContext(Dispatchers.IO) {
+          val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+          if (raw != null) {
+            val summary = AdvancedAndroidTools.inspectJpegExifSummary(raw)
+            runCatching {
+              val (clean, removed) = AdvancedAndroidTools.stripJpegMetadata(raw)
+              val outDir = java.io.File(context.filesDir, "vuz_exports").apply { mkdirs() }
+              val outFile = java.io.File(outDir, "clean_${System.currentTimeMillis()}.jpg").apply { writeBytes(clean) }
+              val cleanUri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+              withContext(Dispatchers.Main) {
+                exifSummary = summary + ("Stripped Segments" to "$removed EXIF/GPS/XMP") + ("Saved" to outFile.name)
+                context.startActivity(AdvancedAndroidTools.shareUriIntent(cleanUri, "image/jpeg", "Share Clean JPEG"))
+              }
+            }.onFailure { err ->
+              withContext(Dispatchers.Main) {
+                exifSummary = summary + ("Note" to (err.message ?: "Non-JPEG inspected"))
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  val safTreeLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocumentTree()
+  ) { treeUri ->
+    if (treeUri != null) {
+      scope.launch {
+        val (removed, scanned) = withContext(Dispatchers.IO) { AdvancedAndroidTools.cleanEmptySafSubfolders(context, treeUri) }
+        safSummary = "Scanned $scanned entries • Removed $removed empty folder(s)"
+        onShowBanner(safSummary!!)
+      }
+    }
+  }
+
+  val filteredApps = remember(apps, appQuery) {
+    if (appQuery.isBlank()) apps else apps.filter {
+      it.appName.contains(appQuery, true) || it.packageName.contains(appQuery, true)
+    }
+  }
+
+  LazyColumn(
+    modifier = Modifier.fillMaxSize(),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+    contentPadding = PaddingValues(bottom = 16.dp),
+  ) {
+    item {
+      CyberCard(accentColor = ElectricPurple) {
+        Text(VuzStrings.t(language, "Xóa EXIF Ảnh & Dọn Thư Mục Rỗng (SAF)", "Zero-Permission Photo EXIF Stripper & SAF Cleaner"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Button(
+            onClick = {
+              photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("exif_photo_picker_button"),
+          ) {
+            Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(VuzStrings.t(language, "Xóa EXIF ảnh", "Strip EXIF"), maxLines = 1)
+          }
+          OutlinedButton(
+            onClick = { safTreeLauncher.launch(null) },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("saf_clean_empty_button"),
+          ) {
+            Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(VuzStrings.t(language, "Dọn thư mục", "Clean Empty"), maxLines = 1)
+          }
+        }
+        safSummary?.let {
+          Spacer(Modifier.height(6.dp))
+          Text(it, style = MaterialTheme.typography.labelSmall, color = EmeraldSuccess)
+        }
+        if (exifSummary.isNotEmpty()) {
+          Spacer(Modifier.height(8.dp))
+          TerminalOutputBox("EXIF Privacy Report", exifSummary, "")
+        }
+      }
+    }
+
+    item {
+      OutlinedTextField(
+        value = appQuery,
+        onValueChange = { appQuery = it },
+        placeholder = { Text(VuzStrings.t(language, "Tìm APK (${apps.size} ứng dụng)...", "Search ${apps.size} user APKs...")) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+      )
+    }
+
+    items(filteredApps.take(40), key = { it.packageName }) { app ->
+      CyberCard(accentColor = SurfaceBorder) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(app.appName, style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+            Text("${app.packageName} • v${app.versionName}", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
+            Text("API ${app.targetSdk} (min ${app.minSdk}) • ${app.permissionsCount} perms • ${"%.1f".format(app.sizeMb)} MB", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            Text("Cert SHA256: ${app.signingSha256.take(20)}...", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+          }
+          FilledTonalButton(
+            onClick = {
+              scope.launch {
+                val res = withContext(Dispatchers.IO) { AdvancedAndroidTools.extractApkToShareUri(context, app) }
+                res.fold(
+                  onSuccess = { (file, uri) ->
+                    context.startActivity(AdvancedAndroidTools.shareUriIntent(uri, "application/vnd.android.package-archive", "Export ${app.appName}"))
+                    onShowBanner("Extracted ${file.name}")
+                  },
+                  onFailure = { onShowBanner("Extract failed: ${it.message}") },
+                )
+              }
+            },
+            modifier = Modifier.heightIn(min = 48.dp),
+          ) {
+            Text("APK")
+          }
+        }
+      }
+    }
+  }
+}

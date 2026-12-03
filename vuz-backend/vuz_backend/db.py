@@ -1,0 +1,294 @@
+"""SQLite WAL Database layer for Vuz Unified Backend."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from .security import ADMIN_PERMISSIONS, generate_recovery_codes, hash_password, sha256_hex
+
+
+SCHEMA_SQL = """
+PRAGMA journal_mode=WAL;
+PRAGMA synchronous=NORMAL;
+PRAGMA foreign_keys=ON;
+
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL UNIQUE,
+  pw_hash TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('user', 'admin', 'super_admin')),
+  permissions_json TEXT NOT NULL DEFAULT '[]',
+  is_locked INTEGER NOT NULL DEFAULT 0,
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  lockout_until INTEGER NOT NULL DEFAULT 0,
+  recovery_hashes_json TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL
+);
+
+-- Enforce strictly at most ONE Super Admin across the entire database
+CREATE UNIQUE INDEX IF NOT EXISTS idx_single_super_admin
+  ON users(role) WHERE role = 'super_admin';
+
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  family_id TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  device_id TEXT NOT NULL,
+  device_secret TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  is_revoked INTEGER NOT NULL DEFAULT 0,
+  replaced_by TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS replay_nonces (
+  nonce TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL,
+  seen_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS license_plans (
+  code TEXT PRIMARY KEY,
+  name_vi TEXT NOT NULL,
+  name_en TEXT NOT NULL,
+  price_vnd INTEGER NOT NULL,
+  duration_days INTEGER NOT NULL,
+  allowed_categories_json TEXT NOT NULL,
+  max_device_transfers INTEGER NOT NULL DEFAULT 3,
+  offline_grace_hours INTEGER NOT NULL DEFAULT 168,
+  promo_text TEXT NOT NULL DEFAULT '',
+  is_active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS user_licenses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  plan_code TEXT NOT NULL REFERENCES license_plans(code),
+  device_id TEXT NOT NULL,
+  transfer_count INTEGER NOT NULL DEFAULT 0,
+  activated_at INTEGER NOT NULL,
+  expires_at INTEGER,
+  last_verified_at INTEGER NOT NULL,
+  offline_grace_until INTEGER NOT NULL,
+  last_seen_client_clock INTEGER NOT NULL DEFAULT 0,
+  is_revoked INTEGER NOT NULL DEFAULT 0,
+  anomaly_flag INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS activation_codes (
+  code_hash TEXT PRIMARY KEY,
+  code_preview TEXT NOT NULL,
+  plan_code TEXT NOT NULL,
+  duration_days INTEGER NOT NULL,
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  used_by TEXT,
+  used_at INTEGER,
+  is_revoked INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS payment_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  username TEXT NOT NULL,
+  plan_code TEXT NOT NULL,
+  amount_vnd INTEGER NOT NULL,
+  method TEXT NOT NULL,
+  transfer_ref TEXT NOT NULL UNIQUE,
+  campaign_id INTEGER,
+  status TEXT NOT NULL CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
+  note TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  resolved_by TEXT,
+  resolved_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS campaigns (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  target_url TEXT NOT NULL,
+  steps_count INTEGER NOT NULL DEFAULT 2,
+  reward_plan_code TEXT NOT NULL DEFAULT 'TRIAL',
+  reward_days INTEGER NOT NULL DEFAULT 3,
+  cooldown_hours INTEGER NOT NULL DEFAULT 24,
+  is_active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS plugins (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  version TEXT NOT NULL,
+  description TEXT NOT NULL,
+  author TEXT NOT NULL,
+  category TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  manifest_json TEXT NOT NULL,
+  is_trusted INTEGER NOT NULL DEFAULT 0,
+  is_enabled INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ota_releases (
+  channel TEXT PRIMARY KEY CHECK (channel IN ('Stable', 'Beta', 'Dev')),
+  version TEXT NOT NULL,
+  apk_url TEXT NOT NULL,
+  apk_sha256 TEXT NOT NULL,
+  termux_version TEXT NOT NULL,
+  release_notes TEXT NOT NULL,
+  is_paused INTEGER NOT NULL DEFAULT 0,
+  published_at INTEGER NOT NULL,
+  published_by TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_policies (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  daily_free_quota INTEGER NOT NULL DEFAULT 30,
+  daily_pro_quota INTEGER NOT NULL DEFAULT 500,
+  allowed_providers_json TEXT NOT NULL,
+  require_agent_risk_confirmation INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS telemetry_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  platform TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  cpu_pct REAL NOT NULL DEFAULT 0,
+  ram_pct REAL NOT NULL DEFAULT 0,
+  battery_temp REAL NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  timestamp INTEGER NOT NULL,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT NOT NULL,
+  details TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'INFO'
+);
+"""
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+class Database:
+    def __init__(self, db_path: Path):
+        self.db_path = db_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+        self.seed_defaults()
+
+    def connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=15.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        return conn
+
+    def _init_schema(self) -> None:
+        with self.connect() as conn:
+            conn.executescript(SCHEMA_SQL)
+
+    def seed_defaults(self) -> None:
+        all_cats = json.dumps(["network", "security", "system", "ai", "developer", "file", "diagnostic", "privacy"])
+        free_cats = json.dumps(["network", "system", "developer", "file", "diagnostic"])
+        with self.connect() as conn:
+            if conn.execute("SELECT 1 FROM license_plans WHERE code='FREE'").fetchone() is None:
+                plans = [
+                    ("FREE", "Miễn phí", "Free", 0, 0, free_cats, 1, 72, "Cơ bản • 5 nhóm công cụ"),
+                    ("TRIAL", "Dùng thử 7 ngày", "7-Day Trial", 0, 7, all_cats, 1, 168, "Mở toàn bộ công cụ + Dev Studio"),
+                    ("MONTHLY", "Pro Hàng tháng", "Pro Monthly", 79000, 30, all_cats, 3, 168, "7 ngày Offline Grace • AI & VPN DNS"),
+                    ("YEARLY", "Pro Hàng năm", "Pro Yearly", 690000, 365, all_cats, 5, 336, "14 ngày Offline Grace • Tiết kiệm 27%"),
+                    ("LIFETIME", "Trọn đời", "Lifetime", 1990000, 0, all_cats, 10, 720, "Toàn quyền hệ sinh thái vĩnh viễn"),
+                ]
+                conn.executemany(
+                    """INSERT INTO license_plans(
+                        code, name_vi, name_en, price_vnd, duration_days,
+                        allowed_categories_json, max_device_transfers, offline_grace_hours, promo_text
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    plans,
+                )
+
+            if conn.execute("SELECT 1 FROM campaigns").fetchone() is None:
+                conn.execute(
+                    """INSERT INTO campaigns(name, target_url, steps_count, reward_plan_code, reward_days, cooldown_hours)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    ("Vuz Hub Link Campaign (Trial 3d)", "https://github.com/vu451/VuzTool-v2.1", 2, "TRIAL", 3, 24),
+                )
+
+            if conn.execute("SELECT 1 FROM ota_releases").fetchone() is None:
+                ts = now_ms()
+                rel_url = "https://github.com/vu451/VuzTool-v2.1/releases/latest/download/app-debug.apk"
+                for ch, ver, notes in [
+                    ("Stable", "2.1.0", "Ecosystem 2.1: Shizuku, Termux Bridge, VpnService DNS, Floating HUD, Dev Studio, Ed25519 License"),
+                    ("Beta", "2.1.1-beta", "Extended telemetry & Termux CLI plugin sync"),
+                    ("Dev", "2.2.0-dev", "Nightly experimental build"),
+                ]:
+                    conn.execute(
+                        """INSERT INTO ota_releases(channel, version, apk_url, apk_sha256, termux_version, release_notes, is_paused, published_at, published_by)
+                           VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'system')""",
+                        (ch, ver, rel_url, "pending-ci-sha256", "2.1.0", notes, ts),
+                    )
+
+            if conn.execute("SELECT 1 FROM ai_policies WHERE id=1").fetchone() is None:
+                conn.execute(
+                    """INSERT INTO ai_policies(id, daily_free_quota, daily_pro_quota, allowed_providers_json, require_agent_risk_confirmation, updated_at)
+                       VALUES (1, 30, 500, ?, 1, ?)""",
+                    (json.dumps(["firebase_ai", "gemini", "openai", "claude", "deepseek", "custom", "local"]), now_ms()),
+                )
+
+            if conn.execute("SELECT 1 FROM plugins").fetchone() is None:
+                manifest = json.dumps({"action": "http_get_status", "url": "https://{{input}}"})
+                conn.execute(
+                    """INSERT INTO plugins(id, name, version, description, author, category, sha256, manifest_json, is_trusted, is_enabled, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?)""",
+                    ("https_status_probe", "HTTPS Status Probe", "1.0.0", "Verify TLS/HTTP health for HTTPS domains", "Vuz Core", "network", sha256_hex(manifest), manifest, now_ms()),
+                )
+
+    def audit(self, actor: str, action: str, target: str, details: str, severity: str = "INFO") -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO audit_logs(timestamp, actor, action, target, details, severity) VALUES (?, ?, ?, ?, ?, ?)",
+                (now_ms(), actor, action, target, details, severity),
+            )
+
+    def bootstrap_super_admin(self, username: str, password: str) -> Dict[str, Any]:
+        with self.connect() as conn:
+            existing = conn.execute("SELECT id, username FROM users WHERE role='super_admin'").fetchone()
+            if existing is not None:
+                raise RuntimeError(f"Super Admin already initialized ({existing['username']}). Only one Super Admin is permitted.")
+            codes = generate_recovery_codes(4)
+            rec_hashes = json.dumps([sha256_hex(c) for c in codes])
+            perms = json.dumps(list(ADMIN_PERMISSIONS))
+            ts = now_ms()
+            cur = conn.execute(
+                """INSERT INTO users(username, pw_hash, role, permissions_json, recovery_hashes_json, created_at)
+                   VALUES (?, ?, 'super_admin', ?, ?, ?)""",
+                (username, hash_password(password), perms, rec_hashes, ts),
+            )
+            uid = cur.lastrowid
+            conn.execute(
+                """INSERT INTO user_licenses(user_id, plan_code, device_id, transfer_count, activated_at, expires_at, last_verified_at, offline_grace_until)
+                   VALUES (?, 'LIFETIME', 'SERVER-MASTER', 0, ?, NULL, ?, ?)""",
+                (uid, ts, ts, ts + 720 * 3600_000),
+            )
+        self.audit(username, "superadmin.bootstrap", username, "Single Super Admin initialized via server CLI/env", "INFO")
+        return {"user_id": uid, "username": username, "recovery_codes": codes}
+
+    def check_and_store_nonce(self, nonce: str, device_id: str, max_age_ms: int = 600_000) -> bool:
+        ts = now_ms()
+        with self.connect() as conn:
+            conn.execute("DELETE FROM replay_nonces WHERE seen_at < ?", (ts - max_age_ms,))
+            if conn.execute("SELECT 1 FROM replay_nonces WHERE nonce=?", (nonce,)).fetchone() is not None:
+                return False
+            conn.execute("INSERT INTO replay_nonces(nonce, device_id, seen_at) VALUES (?, ?, ?)", (nonce, device_id, ts))
+            return True

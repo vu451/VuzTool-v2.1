@@ -34,9 +34,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.*
 import com.example.security.configureAppCheck
+import com.example.tools.PrivilegeAndTermuxBridge
 import com.example.tools.ReminderNotifier
 import com.example.ui.PersonalSyncViewModel
 import com.example.ui.VuzViewModel
+import com.example.ui.components.GearVAnimatedEmblem
 import com.example.ui.components.LanguageToggleButton
 import com.example.ui.components.NeonBadge
 import com.example.ui.components.PulsingStatusDot
@@ -51,6 +53,7 @@ private enum class MainDestination(val route: String, val icon: ImageVector, val
   TOOLS("tools", Icons.Filled.Build, true),
   AI("ai_hub", Icons.Filled.AutoAwesome, true),
   PROFILE("profile", Icons.Filled.AccountCircle, true),
+  DEV_STUDIO("dev_studio", Icons.Filled.Terminal, false),
   CATEGORIES("categories", Icons.Filled.Category, false),
   ONLINE("online_center", Icons.Filled.Public, false),
   SETTINGS("settings", Icons.Filled.Settings, false),
@@ -63,10 +66,11 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     configureAppCheck(this, intent)
     ReminderNotifier.ensureChannel(this)
+    val bridgePayload = PrivilegeAndTermuxBridge.parseBridgeDeepLink(intent?.data)
     enableEdgeToEdge()
     setContent {
       VuzToolTheme {
-        VuzToolApp()
+        VuzToolApp(initialBridgePayload = bridgePayload)
       }
     }
   }
@@ -77,6 +81,7 @@ class MainActivity : ComponentActivity() {
 fun VuzToolApp(
   vm: VuzViewModel = viewModel(),
   syncVm: PersonalSyncViewModel = viewModel(),
+  initialBridgePayload: String? = null,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -128,6 +133,11 @@ fun VuzToolApp(
 
   LaunchedEffect(session?.username) {
     syncVm.bindLocalUsername(session?.username)
+  }
+  LaunchedEffect(initialBridgePayload) {
+    if (!initialBridgePayload.isNullOrBlank()) {
+      vm.postBanner("Termux Bridge: $initialBridgePayload")
+    }
   }
 
   val snackbarHostState = remember { SnackbarHostState() }
@@ -187,7 +197,8 @@ fun VuzToolApp(
           modifier = Modifier.fillMaxSize().padding(innerPadding).background(ObsidianBg),
           contentAlignment = Alignment.Center,
         ) {
-          Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            GearVAnimatedEmblem()
             VuzLogoHeader()
             CircularProgressIndicator(color = NeonCyan)
           }
@@ -234,6 +245,7 @@ fun VuzToolApp(
       buildList {
         add(MainDestination.HOME)
         add(MainDestination.PERSONAL)
+        add(MainDestination.DEV_STUDIO)
         add(MainDestination.ONLINE)
         add(MainDestination.CATEGORIES)
         add(MainDestination.TOOLS)
@@ -255,6 +267,7 @@ fun VuzToolApp(
       MainDestination.TOOLS -> VuzStrings.navTools(language)
       MainDestination.AI -> VuzStrings.navAi(language)
       MainDestination.PROFILE -> VuzStrings.t(language, "Tài khoản", "Profile")
+      MainDestination.DEV_STUDIO -> VuzStrings.t(language, "Dev Studio & Quyền", "Dev Studio & Power")
       MainDestination.CATEGORIES -> VuzStrings.t(language, "Danh mục", "Categories")
       MainDestination.ONLINE -> VuzStrings.t(language, "Trực tuyến", "Online")
       MainDestination.LICENSES -> VuzStrings.navLicenses(language)
@@ -406,6 +419,12 @@ fun VuzToolApp(
                   onRefreshLicense = vm::refreshLicense,
                   onTransferDevice = vm::transferDevice,
                   onMarkNotifsRead = vm::markNotificationsRead,
+                  onOpenDevStudio = { currentDest = MainDestination.DEV_STUDIO },
+                )
+
+                MainDestination.DEV_STUDIO -> DevStudioAndEcosystemScreen(
+                  language = language,
+                  onShowBanner = vm::postBanner,
                 )
 
                 MainDestination.PERSONAL -> PersonalScreen(
@@ -576,6 +595,7 @@ fun VuzToolApp(
                   onExportPersonalUri = syncVm::exportPersonalDataToUri,
                   onDeleteAllPersonalData = syncVm::deleteAllPersonalData,
                   onProbeBackend = vm::probeBackend,
+                  onCheckBackendOta = vm::checkBackendOta,
                   onSignOutGoogle = { syncVm.signOutGoogle(context) },
                   onLogout = vm::logout,
                 )

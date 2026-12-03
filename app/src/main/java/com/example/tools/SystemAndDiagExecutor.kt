@@ -44,12 +44,40 @@ class SystemAndDiagExecutor(
         "diag_db_integrity" -> dbIntegrity()
         "diag_backend_probe" -> backendProbe(params["url"].orEmpty())
         "diag_benchmark_cpu" -> benchmarkSha256()
+        "sys_hardware_telemetry" -> AdvancedAndroidTools.hardwareTelemetry(context)
+        "sys_privilege_probe" -> privilegeProbe()
+        "diag_apk_inventory" -> apkInventory()
         else -> ToolExecutionResult(toolId, false, "Unknown system/diag tool: $toolId")
       }
     }.getOrElse { e ->
       ToolExecutionResult(toolId, false, "Error: ${e.message}")
     }
     return res.copy(durationMs = System.currentTimeMillis() - start)
+  }
+
+  private fun privilegeProbe(): ToolExecutionResult {
+    val snap = PrivilegeAndTermuxBridge.inspectPrivileges(context)
+    val rows = listOf(
+      "Active Tier" to snap.activeTier.labelEn,
+      "Shizuku Installed" to snap.shizukuInstalled.toString(),
+      "Shizuku Binder" to snap.shizukuBinderAlive.toString(),
+      "Shizuku Granted" to snap.shizukuPermissionGranted.toString(),
+      "Shizuku UID" to "${snap.shizukuUid}",
+      "Root (su)" to snap.rootAvailable.toString(),
+      "WRITE_SECURE_SETTINGS" to snap.writeSecureSettingsGranted.toString(),
+      "Termux Installed" to snap.termuxInstalled.toString(),
+      "Draw Overlays (HUD)" to snap.canDrawOverlays.toString(),
+    )
+    return ToolExecutionResult("sys_privilege_probe", true, "Tier: ${snap.activeTier.labelEn}", rows)
+  }
+
+  private fun apkInventory(): ToolExecutionResult {
+    val apps = AdvancedAndroidTools.listInstalledPackages(context, includeSystem = false)
+    val rows = apps.take(25).map { a ->
+      "${a.appName} (${a.versionName})" to "API ${a.targetSdk} • ${a.permissionsCount} perms • ${"%.1f".format(a.sizeMb)}MB"
+    }
+    val raw = apps.take(15).joinToString("\n") { "${it.packageName} | SHA256=${it.signingSha256.take(16)}..." }
+    return ToolExecutionResult("diag_apk_inventory", true, "Found ${apps.size} user APK packages", rows, raw)
   }
 
   private fun deviceInfo(): ToolExecutionResult {
