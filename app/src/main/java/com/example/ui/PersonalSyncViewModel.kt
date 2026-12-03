@@ -94,6 +94,12 @@ class PersonalSyncViewModel @JvmOverloads constructor(
   private val _messageBanner = MutableStateFlow<String?>(null)
   val messageBanner: StateFlow<String?> = _messageBanner.asStateFlow()
 
+  private val _googleAuthInProgress = MutableStateFlow(false)
+  val googleAuthInProgress: StateFlow<Boolean> = _googleAuthInProgress.asStateFlow()
+
+  private val _googleAuthStatus = MutableStateFlow<String?>(null)
+  val googleAuthStatus: StateFlow<String?> = _googleAuthStatus.asStateFlow()
+
   init {
     firebaseAuth?.addAuthStateListener(authListener)
     viewModelScope.launch {
@@ -330,10 +336,19 @@ class PersonalSyncViewModel @JvmOverloads constructor(
     }
   }
 
-  fun signInWithGoogle(activityContext: Context, onSuccess: () -> Unit = {}) {
+  fun signInWithGoogle(
+    activityContext: Context,
+    useOneTapFallback: Boolean = false,
+    onSuccess: () -> Unit = {},
+  ) {
+    if (_googleAuthInProgress.value) return
     viewModelScope.launch {
-      GoogleAuthHelper.signInInteractive(activityContext).fold(
+      _googleAuthInProgress.value = true
+      _googleAuthStatus.value = null
+      GoogleAuthHelper.signInInteractive(activityContext, useOneTapFallback = useOneTapFallback).fold(
         onSuccess = { user ->
+          _googleAuthInProgress.value = false
+          _googleAuthStatus.value = null
           repo.prefs.setGuestOfflineActive(false)
           _firebaseUser.value = user
           _ownerKey.value = computeOwnerKey(user, _localSessionUsername.value)
@@ -341,9 +356,16 @@ class PersonalSyncViewModel @JvmOverloads constructor(
           onSuccess()
         },
         onFailure = { err ->
-          if (err !is CancelledAuthException) {
-            _messageBanner.value = err.localizedMessage ?: "Đăng nhập Google thất bại."
+          _googleAuthInProgress.value = false
+          val msg = if (err is CancelledAuthException) {
+            val detail = err.detail?.takeIf { it.isNotBlank() } ?: "Cửa sổ Google tự đóng"
+            val shaLine = err.apkSha1?.let { "\nSHA-1 APK: $it" } ?: ""
+            "Google Sign-In bị hủy/chặn ($detail). Thử nút One Tap bên dưới hoặc kiểm tra SHA-1.$shaLine"
+          } else {
+            err.localizedMessage ?: "Đăng nhập Google thất bại."
           }
+          _googleAuthStatus.value = msg
+          _messageBanner.value = msg
         },
       )
     }

@@ -44,7 +44,10 @@ fun ProfileScreen(
   pendingSyncCount: Int,
   isSyncing: Boolean,
   lastSyncSummary: SyncRunSummary?,
+  googleAuthInProgress: Boolean = false,
+  googleAuthStatus: String? = null,
   onSignInGoogle: () -> Unit,
+  onSignInGoogleOneTap: () -> Unit = {},
   onSignOutGoogle: () -> Unit,
   onSyncNow: () -> Unit,
   onSwitchToLocalAuth: () -> Unit,
@@ -134,11 +137,36 @@ fun ProfileScreen(
         } else {
           Button(
             onClick = onSignInGoogle,
+            enabled = !googleAuthInProgress,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("profile_google_signin_button"),
           ) {
-            Icon(Icons.Filled.Login, contentDescription = null)
+            if (googleAuthInProgress) {
+              CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = ObsidianBg)
+            } else {
+              Icon(Icons.Filled.Login, contentDescription = null)
+            }
             Spacer(Modifier.width(8.dp))
             Text(VuzStrings.t(language, "Đăng nhập Google để đồng bộ Firebase", "Sign in with Google to Sync"))
+          }
+          if (!googleAuthStatus.isNullOrBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Surface(
+              color = ObsidianBg,
+              shape = RoundedCornerShape(12.dp),
+              border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.4f)),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(googleAuthStatus, style = MaterialTheme.typography.bodySmall, color = AmberWarning)
+                OutlinedButton(
+                  onClick = onSignInGoogleOneTap,
+                  enabled = !googleAuthInProgress,
+                  modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
+                  Text(VuzStrings.t(language, "Thử Google One Tap", "Try Google One Tap"))
+                }
+              }
+            }
           }
         }
       }

@@ -5,6 +5,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -37,8 +38,11 @@ private enum class AuthTab { LOGIN, REGISTER, RECOVER }
 fun AuthScreen(
   language: AppLanguage,
   superAdminExists: Boolean,
+  googleAuthInProgress: Boolean = false,
+  googleAuthStatus: String? = null,
   onToggleLanguage: () -> Unit,
   onGoogleSignIn: () -> Unit,
+  onGoogleOneTapSignIn: () -> Unit = {},
   onContinueOffline: () -> Unit,
   onCreateSuperAdmin: (String, String) -> Unit,
   onLogin: (String, String) -> Unit,
@@ -125,12 +129,37 @@ fun AuthScreen(
       Spacer(Modifier.height(12.dp))
       Button(
         onClick = onGoogleSignIn,
+        enabled = !googleAuthInProgress,
         modifier = Modifier.fillMaxWidth().height(50.dp).testTag("auth_google_signin_button"),
         colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBg),
       ) {
-        Icon(Icons.Filled.CloudDone, contentDescription = null)
+        if (googleAuthInProgress) {
+          CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = ObsidianBg)
+        } else {
+          Icon(Icons.Filled.CloudDone, contentDescription = null)
+        }
         Spacer(Modifier.width(8.dp))
         Text(VuzStrings.t(language, "Đăng nhập Google (Đồng bộ)", "Sign in with Google"))
+      }
+      if (!googleAuthStatus.isNullOrBlank()) {
+        Spacer(Modifier.height(10.dp))
+        Surface(
+          color = ObsidianBg,
+          shape = RoundedCornerShape(12.dp),
+          border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.4f)),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(googleAuthStatus, style = MaterialTheme.typography.bodySmall, color = AmberWarning)
+            OutlinedButton(
+              onClick = onGoogleOneTapSignIn,
+              enabled = !googleAuthInProgress,
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) {
+              Text(VuzStrings.t(language, "Thử Google One Tap", "Try Google One Tap"))
+            }
+          }
+        }
       }
       Spacer(Modifier.height(10.dp))
       OutlinedButton(

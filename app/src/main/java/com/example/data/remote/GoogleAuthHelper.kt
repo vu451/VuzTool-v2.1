@@ -2,12 +2,17 @@ package com.example.data.remote
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -24,6 +29,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 
 object GoogleAuthHelper {
   private const val TAG = "VuzGoogleAuth"
@@ -39,6 +45,26 @@ object GoogleAuthHelper {
     if (resId == 0) return null
     return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
   }
+
+  private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+  }
+
+  @Suppress("DEPRECATION")
+  fun signingSha1(context: Context): String? = runCatching {
+    val pm = context.packageManager
+    val sigBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+      info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+    } else {
+      val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+      info.signatures?.firstOrNull()?.toByteArray()
+    } ?: return null
+    val digest = MessageDigest.getInstance("SHA-1").digest(sigBytes)
+    digest.joinToString(":") { "%02X".format(it) }
+  }.getOrNull()
 
   fun currentUser(): FirebaseUser? = safeAuth()?.currentUser
 
@@ -72,18 +98,29 @@ object GoogleAuthHelper {
     }
   }
 
-  suspend fun signInInteractive(activityContext: Context): Result<FirebaseUser> {
+  suspend fun signInInteractive(
+    activityContext: Context,
+    useOneTapFallback: Boolean = false,
+  ): Result<FirebaseUser> {
     val auth = safeAuth()
       ?: return Result.failure(IllegalStateException("Firebase chưa được cấu hình trong bản APK này (thiếu google-services.json)."))
     val clientId = resolveWebClientId(activityContext)
       ?: return Result.failure(IllegalStateException("Google Sign-In chưa được cấu hình (thiếu default_web_client_id)."))
-    val activity = activityContext as? Activity
+    val activity = activityContext.findActivity()
       ?: return Result.failure(IllegalStateException("Cần Activity context để mở Google Sign-In."))
 
     val credentialManager = CredentialManager.create(activity)
-    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+    val option = if (useOneTapFallback) {
+      GetGoogleIdOption.Builder()
+        .setFilterByAuthorizedAccounts(false)
+        .setServerClientId(clientId)
+        .setAutoSelectEnabled(false)
+        .build()
+    } else {
+      GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+    }
     val request = GetCredentialRequest.Builder()
-      .addCredentialOption(signInOption)
+      .addCredentialOption(option)
       .build()
 
     return try {
@@ -99,7 +136,23 @@ object GoogleAuthHelper {
       }
     } catch (e: GetCredentialCancellationException) {
       Log.w(TAG, "Google Sign-In cancelled or dismissed: ${e.message}", e)
-      Result.failure(CancelledAuthException())
+      Result.failure(CancelledAuthException(e.message, signingSha1(activity)))
+    } catch (e: NoCredentialException) {
+      Log.w(TAG, "No Google credential available: ${e.message}", e)
+      Result.failure(
+        IllegalStateException(
+          "Không tìm thấy tài khoản Google khả dụng trên máy (${e.message ?: "NoCredential"})."
+        )
+      )
+    } catch (e: GetCredentialException) {
+      Log.e(TAG, "CredentialManager error (${e.type}): ${e.message}", e)
+      val sha1 = signingSha1(activity)
+      Result.failure(
+        IllegalStateException(
+          "Lỗi Google Sign-In [${e.type.substringAfterLast('.')}]: ${e.message ?: "Không xác định"}" +
+            (if (!sha1.isNullOrBlank()) "\nSHA-1 APK: $sha1" else "")
+        )
+      )
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -125,4 +178,7 @@ object GoogleAuthHelper {
   }
 }
 
-class CancelledAuthException : Exception("Sign-In cancelled")
+class CancelledAuthException(
+  val detail: String? = null,
+  val apkSha1: String? = null,
+) : Exception(detail ?: "Sign-In cancelled")

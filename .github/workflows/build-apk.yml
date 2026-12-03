@@ -27,8 +27,10 @@ jobs:
       - name: Prepare Android debug keystore
         run: |
           if [ -f debug.keystore.base64 ]; then
+            echo "Using repository debug.keystore.base64"
             base64 -d debug.keystore.base64 > debug.keystore
           elif [ ! -f debug.keystore ]; then
+            echo "WARNING: debug.keystore.base64 not found, generating temporary debug.keystore"
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -39,6 +41,7 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:" || true
 
       - name: Accept Android SDK licenses
         shell: bash
@@ -63,6 +66,11 @@ jobs:
         run: |
           if [ -n "$GOOGLE_SERVICES_JSON" ] && [ ! -f app/google-services.json ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "google-services.json written from GOOGLE_SERVICES_JSON secret"
+          elif [ -f app/google-services.json ]; then
+            echo "Using committed app/google-services.json"
+          else
+            echo "WARNING: app/google-services.json is absent; Google Sign-In disabled in this build"
           fi
 
       - name: Build Debug APK

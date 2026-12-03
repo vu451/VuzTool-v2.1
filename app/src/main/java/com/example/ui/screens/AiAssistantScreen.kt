@@ -53,6 +53,7 @@ fun AiAssistantScreen(
   var mode by remember { mutableStateOf(AiMode.CHAT) }
   var input by remember { mutableStateOf("") }
   var showByokSheet by remember { mutableStateOf(false) }
+  var initialSheetProvider by remember { mutableStateOf(AiProvider.FIREBASE_AI) }
 
   LaunchedEffect(prefillPrompt) {
     if (!prefillPrompt.isNullOrBlank()) {
@@ -109,7 +110,10 @@ fun AiAssistantScreen(
       }
       Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         OutlinedButton(
-          onClick = { showByokSheet = true },
+          onClick = {
+            initialSheetProvider = primaryProvider
+            showByokSheet = true
+          },
           modifier = Modifier.heightIn(min = 48.dp).testTag("ai_byok_settings_button"),
           contentPadding = PaddingValues(horizontal = 10.dp),
         ) {
@@ -195,6 +199,25 @@ fun AiAssistantScreen(
               style = if (msg.mode == AiMode.TERMINAL.name && !isUser) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodyMedium,
               color = if (msg.mode == AiMode.TERMINAL.name && !isUser) EmeraldSuccess else TextPrimary,
             )
+
+            if (!isUser && (msg.content.contains("App Check", ignoreCase = true) || msg.content.contains("API Key", ignoreCase = true))) {
+              Spacer(Modifier.height(8.dp))
+              FilledTonalButton(
+                onClick = {
+                  initialSheetProvider = AiProvider.GEMINI
+                  showByokSheet = true
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                  containerColor = NeonCyan.copy(alpha = 0.16f),
+                  contentColor = NeonCyan,
+                ),
+              ) {
+                Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(VuzStrings.t(language, "Cài Gemini API Key", "Set Gemini API Key"))
+              }
+            }
 
             val proposedId = msg.proposedToolId
             if (proposedId != null && !msg.toolExecuted) {
@@ -291,6 +314,7 @@ fun AiAssistantScreen(
     ByokSettingsDialog(
       language = language,
       configs = aiConfigs,
+      initialProvider = initialSheetProvider,
       onDismiss = { showByokSheet = false },
       onSave = onSaveProvider,
       onTest = onTestProvider,
@@ -302,11 +326,12 @@ fun AiAssistantScreen(
 private fun ByokSettingsDialog(
   language: AppLanguage,
   configs: List<AiKeyConfigEntity>,
+  initialProvider: AiProvider = AiProvider.FIREBASE_AI,
   onDismiss: () -> Unit,
   onSave: (AiProvider, String?, String, String, Boolean, Boolean) -> Unit,
   onTest: (String) -> Unit,
 ) {
-  var selectedProvider by remember { mutableStateOf(AiProvider.FIREBASE_AI) }
+  var selectedProvider by remember(initialProvider) { mutableStateOf(initialProvider) }
   val cfg = configs.firstOrNull { it.providerId == selectedProvider.id }
 
   var newApiKey by remember(selectedProvider) { mutableStateOf("") }
@@ -350,8 +375,17 @@ private fun ByokSettingsDialog(
         if (selectedProvider != AiProvider.LOCAL && selectedProvider != AiProvider.FIREBASE_AI) {
           OutlinedTextField(
             value = newApiKey,
-            onValueChange = { newApiKey = it },
+            onValueChange = {
+              newApiKey = it
+              if (it.isNotBlank() && !setDefault) {
+                setDefault = true
+                setFallback = false
+              }
+            },
             label = { Text(VuzStrings.t(language, "API Key (mã hóa Keystore)", "API Key")) },
+            supportingText = if (selectedProvider == AiProvider.GEMINI) {
+              { Text("aistudio.google.com/apikey", style = MaterialTheme.typography.labelSmall, color = NeonCyan) }
+            } else null,
             visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
               IconButton(onClick = { showKey = !showKey }) {
@@ -450,6 +484,7 @@ private fun ByokSettingsDialog(
           setFallback,
         )
         newApiKey = ""
+        onDismiss()
       }) {
         Text(VuzStrings.t(language, "Lưu", "Save"))
       }

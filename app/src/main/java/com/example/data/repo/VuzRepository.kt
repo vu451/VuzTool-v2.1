@@ -751,11 +751,15 @@ class VuzRepository(private val context: Context) {
             )
           }
           is FirebaseAiStreamEvent.Error -> {
+            val isAppCheckOrAuth = ev.message.contains("App Check", ignoreCase = true) ||
+              ev.message.contains("403") ||
+              ev.message.contains("PERMISSION_DENIED", ignoreCase = true)
             finalResp = AiCompletionResponse(
               success = false,
               text = ev.message,
               providerUsed = AiProvider.FIREBASE_AI,
-              isRetryableError = true,
+              isAuthError = isAppCheckOrAuth,
+              isRetryableError = !isAppCheckOrAuth,
             )
           }
         }
@@ -770,6 +774,30 @@ class VuzRepository(private val context: Context) {
     if (!response.success && response.isRetryableError && !response.isAuthError && primary.providerId != AiProvider.FIREBASE_AI.id) {
       kotlinx.coroutines.delay(600)
       response = runConfig(primary)
+    }
+
+    // If Firebase AI App Check is rejected on sideloaded debug APK, try configured BYOK key first
+    if (!response.success && primary.providerId == AiProvider.FIREBASE_AI.id && response.isAuthError) {
+      val configuredByok = configs.firstOrNull {
+        it.providerId != AiProvider.FIREBASE_AI.id &&
+          it.providerId != AiProvider.LOCAL.id &&
+          it.encryptedApiKey.isNotBlank()
+      }
+      if (configuredByok != null) {
+        val byokResp = runConfig(configuredByok)
+        if (byokResp.success) {
+          response = byokResp
+          usedCfg = configuredByok
+        }
+      } else {
+        response = response.copy(
+          text = if (lang == AppLanguage.VI) {
+            "Firebase AI chưa xác thực được App Check trên bản APK cài ngoài. Hãy nhấn nút 'Cài Gemini API Key' bên dưới để dùng Gemini trực tiếp (miễn phí tại aistudio.google.com/apikey) hoặc chọn Local / Ollama."
+          } else {
+            "Firebase AI App Check is unverified on sideloaded APKs. Tap 'Set Gemini API Key' below to use Gemini directly (free at aistudio.google.com/apikey) or switch to Local / Ollama."
+          }
+        )
+      }
     }
 
     // Automatic fallback ONLY on retryable provider errors (429/5xx/network), NEVER on invalid auth key

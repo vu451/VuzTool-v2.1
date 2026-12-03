@@ -98,6 +98,8 @@ fun VuzToolApp(
   val pendingSyncCount by syncVm.pendingSyncCount.collectAsStateWithLifecycle()
   val isSyncing by syncVm.isSyncing.collectAsStateWithLifecycle()
   val lastSyncSummary by syncVm.lastSyncSummary.collectAsStateWithLifecycle()
+  val googleAuthInProgress by syncVm.googleAuthInProgress.collectAsStateWithLifecycle()
+  val googleAuthStatus by syncVm.googleAuthStatus.collectAsStateWithLifecycle()
   val speedTestRunning by syncVm.speedTestRunning.collectAsStateWithLifecycle()
   val speedTestResult by syncVm.speedTestResult.collectAsStateWithLifecycle()
   val cacheInfo by syncVm.cacheInfo.collectAsStateWithLifecycle()
@@ -201,8 +203,11 @@ fun VuzToolApp(
         "auth" -> AuthScreen(
           language = language,
           superAdminExists = superAdminCount > 0,
+          googleAuthInProgress = googleAuthInProgress,
+          googleAuthStatus = googleAuthStatus,
           onToggleLanguage = vm::toggleLanguage,
           onGoogleSignIn = { syncVm.signInWithGoogle(context) },
+          onGoogleOneTapSignIn = { syncVm.signInWithGoogle(context, useOneTapFallback = true) },
           onContinueOffline = vm::enterGuestOfflineMode,
           onCreateSuperAdmin = vm::createSuperAdmin,
           onLogin = vm::login,
@@ -472,7 +477,10 @@ fun VuzToolApp(
                     pendingSyncCount = pendingSyncCount,
                     isSyncing = isSyncing,
                     lastSyncSummary = lastSyncSummary,
+                    googleAuthInProgress = googleAuthInProgress,
+                    googleAuthStatus = googleAuthStatus,
                     onSignInGoogle = { syncVm.signInWithGoogle(context) },
+                    onSignInGoogleOneTap = { syncVm.signInWithGoogle(context, useOneTapFallback = true) },
                     onSignOutGoogle = { syncVm.signOutGoogle(context) },
                     onSyncNow = { syncVm.triggerSync(silent = false) },
                     onSwitchToLocalAuth = { vm.leaveGuestToAuth() },
