@@ -25,12 +25,17 @@ jobs:
           java-version: "21"
 
       - name: Prepare Android debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -f debug.keystore.base64 ]; then
             echo "Using repository debug.keystore.base64"
             base64 -d debug.keystore.base64 > debug.keystore
+          elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "Using DEBUG_KEYSTORE_BASE64 GitHub secret"
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > debug.keystore
           elif [ ! -f debug.keystore ]; then
-            echo "WARNING: debug.keystore.base64 not found, generating temporary debug.keystore"
+            echo "WARNING: Neither debug.keystore.base64 nor DEBUG_KEYSTORE_BASE64 secret found; generating temporary debug.keystore (SHA-1 will change every build!)"
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
