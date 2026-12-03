@@ -54,6 +54,7 @@ fun ProfileScreen(
   onNavigateSettings: () -> Unit,
   onNavigateLicenses: () -> Unit,
 ) {
+  val context = LocalContext.current
   val fmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
 
   LazyColumn(
@@ -148,22 +149,43 @@ fun ProfileScreen(
             Spacer(Modifier.width(8.dp))
             Text(VuzStrings.t(language, "Đăng nhập Google để đồng bộ Firebase", "Sign in with Google to Sync"))
           }
+          val diag = remember(context) { com.example.data.remote.GoogleAuthHelper.diagnose(context) }
           if (!googleAuthStatus.isNullOrBlank()) {
             Spacer(Modifier.height(10.dp))
             Surface(
               color = ObsidianBg,
               shape = RoundedCornerShape(12.dp),
-              border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.4f)),
+              border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.45f)),
               modifier = Modifier.fillMaxWidth(),
             ) {
               Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(googleAuthStatus, style = MaterialTheme.typography.bodySmall, color = AmberWarning)
-                OutlinedButton(
-                  onClick = onSignInGoogleOneTap,
-                  enabled = !googleAuthInProgress,
-                  modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                ) {
-                  Text(VuzStrings.t(language, "Thử Google One Tap", "Try Google One Tap"))
+                if (diag.apkSha1.isNotBlank()) {
+                  Text(
+                    "Project: ${diag.firebaseProjectId} • SHA-1: ${diag.apkSha1}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                  )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                  OutlinedButton(
+                    onClick = onSignInGoogleOneTap,
+                    enabled = !googleAuthInProgress,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                  ) {
+                    Text(VuzStrings.t(language, "Thử One Tap", "One Tap"), maxLines = 1)
+                  }
+                  if (diag.apkSha1.isNotBlank()) {
+                    OutlinedButton(
+                      onClick = {
+                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("vuz_sha1", diag.apkSha1))
+                      },
+                      modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) {
+                      Text(VuzStrings.t(language, "Chép SHA-1", "Copy SHA-1"), maxLines = 1)
+                    }
+                  }
                 }
               }
             }

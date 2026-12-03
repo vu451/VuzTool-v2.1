@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.core.ai.GeminiModelInfo
+import com.example.core.common.UiState
 import com.example.data.local.*
 import com.example.data.model.*
 import com.example.data.remote.AppUpdateInfo
@@ -47,6 +49,9 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _streamingAiText = MutableStateFlow<String?>(null)
   val streamingAiText: StateFlow<String?> = _streamingAiText.asStateFlow()
+
+  private val _geminiModelsState = MutableStateFlow<UiState<List<GeminiModelInfo>>>(UiState.Empty)
+  val geminiModelsState: StateFlow<UiState<List<GeminiModelInfo>>> = _geminiModelsState.asStateFlow()
 
   private val _backendProbe = MutableStateFlow<BackendProbeResult?>(null)
   val backendProbe: StateFlow<BackendProbeResult?> = _backendProbe.asStateFlow()
@@ -295,6 +300,44 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  fun retryAiMessage(failedMsg: AiMessageEntity) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      _aiSending.value = true
+      _streamingAiText.value = null
+      repo.retryFailedAiMessage(cur, failedMsg) { chunk ->
+        _streamingAiText.value = chunk
+      }
+      _streamingAiText.value = null
+      _aiSending.value = false
+    }
+  }
+
+  fun loadGeminiModels(
+    rawApiKeyOverride: String? = null,
+    baseUrlOverride: String? = null,
+    forceRefresh: Boolean = false,
+  ) {
+    viewModelScope.launch {
+      _geminiModelsState.value = UiState.Loading
+      _geminiModelsState.value = repo.fetchGeminiModels(
+        rawApiKeyOverride = rawApiKeyOverride,
+        baseUrlOverride = baseUrlOverride,
+        forceRefresh = forceRefresh,
+      )
+    }
+  }
+
+  fun selectSuggestedDefaultGeminiModel(models: List<GeminiModelInfo>): String? =
+    repo.geminiModelRepo.selectDefaultFlashModel(models)
+
+  fun auditBridgeCommand(target: String, details: String, severity: String = "INFO") {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.audit(cur.username, "bridge.termux_exec", target, details, severity)
+    }
+  }
+
   fun approveAgentTool(message: AiMessageEntity) {
     val cur = effectiveWorkspaceSession()
     viewModelScope.launch {
@@ -320,7 +363,12 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     val cur = effectiveWorkspaceSession()
     viewModelScope.launch {
       repo.saveAiProviderConfig(cur, provider, rawKey, model, baseUrl, setDefault, setFallback).fold(
-        onSuccess = { _statusBanner.value = "Đã lưu cấu hình ${provider.displayName} (mã hóa Keystore)." },
+        onSuccess = {
+          _statusBanner.value = "Đã lưu cấu hình ${provider.displayName} (mã hóa Keystore)."
+          if (provider == AiProvider.GEMINI && !rawKey.isNullOrBlank()) {
+            loadGeminiModels(rawApiKeyOverride = rawKey, baseUrlOverride = baseUrl, forceRefresh = true)
+          }
+        },
         onFailure = { _statusBanner.value = it.message },
       )
     }

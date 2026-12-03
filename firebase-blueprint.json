@@ -301,6 +301,80 @@
         }
       },
       "required": ["userId", "language", "dataSaverMode", "autoSyncEnabled", "monthlyBudgetVnd", "pinnedToolIds", "aiDefaultModel", "createdAt", "updatedAt"]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Global application configuration managed exclusively by Firebase Admin custom-claim accounts.",
+      "type": "object",
+      "properties": {
+        "latestVersion": {
+          "type": "string",
+          "description": "Latest published version name."
+        },
+        "minVersion": {
+          "type": "string",
+          "description": "Minimum supported version name."
+        },
+        "maintenanceMode": {
+          "type": "boolean",
+          "description": "Global maintenance banner toggle."
+        },
+        "announcement": {
+          "type": "string",
+          "description": "Optional notice displayed to users."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["latestVersion", "minVersion", "maintenanceMode", "createdAt", "updatedAt"]
+    },
+    "LicenseCache": {
+      "title": "LicenseCache",
+      "description": "Server-authoritative license entitlement snapshot writable only by Admin custom-claim callers.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "planCode": {
+          "type": "string",
+          "enum": ["FREE", "TRIAL", "MONTHLY", "YEARLY", "LIFETIME"],
+          "description": "Active license tier."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "EXPIRED", "REVOKED"],
+          "description": "License status."
+        },
+        "expiresAt": {
+          "type": "integer",
+          "description": "Expiration epoch millis (0 for lifetime/free)."
+        },
+        "signedEnvelope": {
+          "type": "string",
+          "description": "Optional Ed25519 signed license token."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["userId", "planCode", "status", "expiresAt", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -327,6 +401,14 @@
     "/users/{userId}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/CloudSettings" },
       "description": "Synced user preferences document (preferences)."
+    },
+    "/users/{userId}/license_cache/{docId}": {
+      "schema": { "$ref": "#/entities/LicenseCache" },
+      "description": "Read-only for owner; writable strictly by admin custom claim."
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Global release/config doc readable by signed-in users, writable strictly by admin custom claim."
     }
   }
 }

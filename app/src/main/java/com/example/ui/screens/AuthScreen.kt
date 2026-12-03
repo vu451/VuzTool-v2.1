@@ -196,12 +196,15 @@ fun AuthScreen(
 
         if (!googleAuthStatus.isNullOrBlank()) {
           Spacer(Modifier.height(10.dp))
-          val shaRegex = remember { Regex("([0-9A-Fa-f]{2}:){19}[0-9A-Fa-f]{2}") }
-          val detectedSha = remember(googleAuthStatus) { shaRegex.find(googleAuthStatus)?.value }
+          val diag = remember(context, googleAuthStatus) { com.example.data.remote.GoogleAuthHelper.diagnose(context) }
+          var sha256Copied by remember { mutableStateOf(false) }
           Surface(
             color = SurfaceElevated,
             shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.45f)),
+            border = BorderStroke(
+              1.dp,
+              if (!diag.sha1MatchesBundledConfig) RoseDanger.copy(alpha = 0.65f) else AmberWarning.copy(alpha = 0.45f),
+            ),
             modifier = Modifier.fillMaxWidth(),
           ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -211,43 +214,74 @@ fun AuthScreen(
                 verticalAlignment = Alignment.Top,
               ) {
                 Text(
-                  text = if (detectedSha != null) {
-                    VuzStrings.t(
-                      language,
-                      "Google Sign-In cần One Tap hoặc xác nhận SHA-1 trên Firebase.",
-                      "Google Sign-In needs One Tap fallback or SHA-1 registered in Firebase.",
-                    )
-                  } else {
-                    googleAuthStatus
-                  },
+                  text = googleAuthStatus,
                   style = MaterialTheme.typography.bodySmall,
-                  color = AmberWarning,
+                  color = if (!diag.sha1MatchesBundledConfig) RoseDanger else AmberWarning,
                   modifier = Modifier.weight(1f),
                 )
                 IconButton(onClick = onDismissAuthStatus, modifier = Modifier.size(28.dp)) {
                   Icon(Icons.Filled.Close, contentDescription = "Dismiss", tint = TextMuted, modifier = Modifier.size(16.dp))
                 }
               }
-              Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+              Text(
+                text = buildString {
+                  appendLine("Package: ${diag.packageName}")
+                  if (diag.firebaseProjectId.isNotBlank()) appendLine("Firebase Project: ${diag.firebaseProjectId}")
+                  if (diag.apkSha1.isNotBlank()) {
+                    appendLine("APK SHA-1: ${diag.apkSha1}")
+                    append(
+                      if (diag.sha1MatchesBundledConfig) {
+                        VuzStrings.t(language, "Trạng thái: SHA-1 khớp google-services.json", "Status: SHA-1 matches google-services.json")
+                      } else {
+                        VuzStrings.t(
+                          language,
+                          "Cảnh báo: SHA-1 không khớp bản gốc (${diag.expectedBundledSha1}). Hãy thêm SHA-1 này vào Firebase Console > Project Settings.",
+                          "Warning: SHA-1 differs from bundled (${diag.expectedBundledSha1}). Add this SHA-1 in Firebase Console.",
+                        )
+                      }
+                    )
+                  }
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+              )
+              Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
                   onClick = onGoogleOneTapSignIn,
                   enabled = !googleAuthInProgress,
                   modifier = Modifier.weight(1f).heightIn(min = 42.dp),
+                  contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
-                  Text(VuzStrings.t(language, "Thử One Tap", "One Tap"), maxLines = 1)
+                  Text(VuzStrings.t(language, "One Tap", "One Tap"), maxLines = 1)
                 }
-                if (detectedSha != null) {
+                if (diag.apkSha1.isNotBlank()) {
                   OutlinedButton(
                     onClick = {
                       val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                      cm.setPrimaryClip(ClipData.newPlainText("vuz_sha1", detectedSha))
+                      cm.setPrimaryClip(ClipData.newPlainText("vuz_sha1", diag.apkSha1))
                       shaCopied = true
                     },
                     modifier = Modifier.weight(1f).heightIn(min = 42.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
                   ) {
                     Text(
-                      if (shaCopied) VuzStrings.t(language, "Đã chép SHA-1", "Copied SHA-1")
-                      else VuzStrings.t(language, "Chép SHA-1", "Copy SHA-1"),
+                      if (shaCopied) VuzStrings.t(language, "Đã chép", "Copied") else "SHA-1",
+                      maxLines = 1,
+                    )
+                  }
+                }
+                if (diag.apkSha256.isNotBlank()) {
+                  OutlinedButton(
+                    onClick = {
+                      val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                      cm.setPrimaryClip(ClipData.newPlainText("vuz_sha256", diag.apkSha256))
+                      sha256Copied = true
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 42.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                  ) {
+                    Text(
+                      if (sha256Copied) VuzStrings.t(language, "Đã chép", "Copied") else "SHA-256",
                       maxLines = 1,
                     )
                   }

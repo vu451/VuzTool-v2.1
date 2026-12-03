@@ -31,8 +31,20 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 
+data class GoogleAuthDiagnosticInfo(
+  val packageName: String,
+  val apkSha1: String,
+  val apkSha256: String,
+  val expectedBundledSha1: String,
+  val sha1MatchesBundledConfig: Boolean,
+  val firebaseProjectId: String,
+  val webClientIdConfigured: Boolean,
+  val webClientIdPreview: String,
+)
+
 object GoogleAuthHelper {
   private const val TAG = "VuzGoogleAuth"
+  const val EXPECTED_BUNDLED_SHA1 = "57:D8:3C:A1:93:56:48:E2:99:26:63:9E:1F:1A:1E:94:BB:71:4E:9B"
 
   private fun safeAuth(): FirebaseAuth? =
     runCatching {
@@ -53,18 +65,41 @@ object GoogleAuthHelper {
   }
 
   @Suppress("DEPRECATION")
-  fun signingSha1(context: Context): String? = runCatching {
+  private fun signingCertBytes(context: Context): ByteArray? = runCatching {
     val pm = context.packageManager
-    val sigBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
       val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
       info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
     } else {
       val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
       info.signatures?.firstOrNull()?.toByteArray()
-    } ?: return null
-    val digest = MessageDigest.getInstance("SHA-1").digest(sigBytes)
-    digest.joinToString(":") { "%02X".format(it) }
+    }
   }.getOrNull()
+
+  fun signingSha1(context: Context): String? = signingCertBytes(context)?.let { sigBytes ->
+    MessageDigest.getInstance("SHA-1").digest(sigBytes).joinToString(":") { "%02X".format(it) }
+  }
+
+  fun signingSha256(context: Context): String? = signingCertBytes(context)?.let { sigBytes ->
+    MessageDigest.getInstance("SHA-256").digest(sigBytes).joinToString(":") { "%02X".format(it) }
+  }
+
+  fun diagnose(context: Context): GoogleAuthDiagnosticInfo {
+    val sha1 = signingSha1(context).orEmpty()
+    val sha256 = signingSha256(context).orEmpty()
+    val projectId = runCatching { FirebaseApp.getInstance().options.projectId }.getOrNull().orEmpty()
+    val webId = resolveWebClientId(context)
+    return GoogleAuthDiagnosticInfo(
+      packageName = context.packageName,
+      apkSha1 = sha1,
+      apkSha256 = sha256,
+      expectedBundledSha1 = EXPECTED_BUNDLED_SHA1,
+      sha1MatchesBundledConfig = sha1.equals(EXPECTED_BUNDLED_SHA1, ignoreCase = true),
+      firebaseProjectId = projectId,
+      webClientIdConfigured = !webId.isNullOrBlank(),
+      webClientIdPreview = webId?.take(28).orEmpty(),
+    )
+  }
 
   fun currentUser(): FirebaseUser? = safeAuth()?.currentUser
 
@@ -110,7 +145,66 @@ object GoogleAuthHelper {
       ?: return Result.failure(IllegalStateException("Cần Activity context để mở Google Sign-In."))
 
     val credentialManager = CredentialManager.create(activity)
-    val option = if (useOneTapFallback) {
+    val primaryResult = executeCredentialRequest(
+      credentialManager = credentialManager,
+      activity = activity,
+      auth = auth,
+      clientId = clientId,
+      useOneTap = useOneTapFallback,
+    )
+
+    if (primaryResult.isSuccess) return primaryResult
+
+    val err = primaryResult.exceptionOrNull()
+    val errMsg = err?.message.orEmpty()
+    val shouldClearAndTryOneTap = !useOneTapFallback &&
+      (err is CancelledAuthException || errMsg.contains("reauth", ignoreCase = true) || errMsg.contains("[16]"))
+
+    if (shouldClearAndTryOneTap) {
+      Log.w(TAG, "Clearing stale CredentialManager state and retrying One Tap after: $errMsg")
+      runCatching { credentialManager.clearCredentialState(ClearCredentialStateRequest()) }
+      val retryResult = executeCredentialRequest(
+        credentialManager = credentialManager,
+        activity = activity,
+        auth = auth,
+        clientId = clientId,
+        useOneTap = true,
+      )
+      if (retryResult.isSuccess) return retryResult
+    }
+
+    val diag = diagnose(activity)
+    val failure = primaryResult.exceptionOrNull()
+    val detailMsg = buildString {
+      if (failure is CancelledAuthException) {
+        append("Google Sign-In bị hủy/chặn (${failure.detail ?: "reauth"}). ")
+      } else {
+        append(failure?.localizedMessage ?: "Đăng nhập Google thất bại. ")
+      }
+      if (!diag.sha1MatchesBundledConfig && diag.apkSha1.isNotBlank()) {
+        append("APK SHA-1 (${diag.apkSha1}) không khớp Firebase SHA-1 gốc (${diag.expectedBundledSha1}). ")
+      } else if (diag.apkSha1.isNotBlank()) {
+        append("SHA-1 APK: ${diag.apkSha1}")
+      }
+    }.trim()
+
+    return Result.failure(
+      if (failure is CancelledAuthException) {
+        CancelledAuthException(detailMsg, diag.apkSha1.ifBlank { null })
+      } else {
+        IllegalStateException(detailMsg)
+      }
+    )
+  }
+
+  private suspend fun executeCredentialRequest(
+    credentialManager: CredentialManager,
+    activity: Activity,
+    auth: FirebaseAuth,
+    clientId: String,
+    useOneTap: Boolean,
+  ): Result<FirebaseUser> {
+    val option = if (useOneTap) {
       GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(false)
         .setServerClientId(clientId)

@@ -123,8 +123,8 @@ jobs:
       - name: Publish GitHub Release with app-debug.apk
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.1.${{ github.run_number }}
-          name: Vuz Tool Debug APK (v2.1.${{ github.run_number }})
+          tag_name: v3.0.${{ github.run_number }}
+          name: Vuz Tool Debug APK (v3.0.${{ github.run_number }})
           draft: false
           prerelease: false
           make_latest: true

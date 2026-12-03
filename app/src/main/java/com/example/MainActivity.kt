@@ -123,6 +123,7 @@ fun VuzToolApp(
   val aiMessages by vm.aiMessages.collectAsStateWithLifecycle()
   val aiSending by vm.aiSending.collectAsStateWithLifecycle()
   val streamingAiText by vm.streamingAiText.collectAsStateWithLifecycle()
+  val geminiModelsState by vm.geminiModelsState.collectAsStateWithLifecycle()
   val toolRunState by vm.toolRunState.collectAsStateWithLifecycle()
   val backendProbe by vm.backendProbe.collectAsStateWithLifecycle()
   val availableUpdate by vm.availableUpdate.collectAsStateWithLifecycle()
@@ -461,6 +462,7 @@ fun VuzToolApp(
                     pendingAiPrompt = prompt
                     currentDest = MainDestination.AI
                   },
+                  onAuditBridgeCommand = vm::auditBridgeCommand,
                 )
 
                 MainDestination.PERSONAL -> PersonalScreen(
@@ -516,10 +518,14 @@ fun VuzToolApp(
                   prefillPrompt = pendingAiPrompt,
                   onConsumePrefill = { pendingAiPrompt = null },
                   onSendMessage = vm::sendAiMessage,
+                  onRetryErrorMessage = vm::retryAiMessage,
                   onApproveAgentTool = vm::approveAgentTool,
                   onClearChat = vm::clearAiChat,
                   onSaveProvider = vm::saveAiProvider,
                   onTestProvider = vm::testAiProvider,
+                  geminiModelsState = geminiModelsState,
+                  onFetchGeminiModels = vm::loadGeminiModels,
+                  onSuggestDefaultGeminiModel = vm::selectSuggestedDefaultGeminiModel,
                   onOpenCodeInStudio = { code, codeLang, fileName ->
                     pendingStudioTab = StudioTab.EDITOR
                     pendingStudioCode = code

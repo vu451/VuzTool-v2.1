@@ -64,6 +64,7 @@ fun QrToolsCard(
     )
   }
   var permDeniedMessage by remember { mutableStateOf<String?>(null) }
+  var showCameraRationale by remember { mutableStateOf(false) }
 
   val cameraPermLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission()
@@ -226,7 +227,7 @@ fun QrToolsCard(
             if (hasCameraPerm) {
               cameraActive = !cameraActive
             } else {
-              cameraPermLauncher.launch(Manifest.permission.CAMERA)
+              showCameraRationale = true
             }
           },
           modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("qr_camera_scan_button"),
@@ -310,6 +311,43 @@ fun QrToolsCard(
         }
       }
     }
+  }
+
+  if (showCameraRationale) {
+    AlertDialog(
+      onDismissRequest = { showCameraRationale = false },
+      containerColor = SurfaceDark,
+      title = {
+        Text(VuzStrings.t(language, "Quyền Camera để quét QR", "Camera Permission for QR"), color = NeonCyan)
+      },
+      text = {
+        Text(
+          VuzStrings.t(
+            language,
+            "Vuz Tool chỉ dùng Camera trực tiếp trên thiết bị để giải mã QR theo thời gian thực và không ghi hay tải hình ảnh lên máy chủ. Bạn cũng có thể chọn 'Từ ảnh' không cần quyền.",
+            "Vuz Tool only uses Camera on-device to decode QR codes in real time without recording or uploading video. You can also scan from Photo without Camera permission.",
+          ),
+          style = MaterialTheme.typography.bodySmall,
+          color = TextPrimary,
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showCameraRationale = false
+            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+          },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text(VuzStrings.t(language, "Cấp quyền Camera", "Allow Camera"))
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showCameraRationale = false }, modifier = Modifier.heightIn(min = 48.dp)) {
+          Text(VuzStrings.t(language, "Đóng", "Cancel"))
+        }
+      },
+    )
   }
 }
 

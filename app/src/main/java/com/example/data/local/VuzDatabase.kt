@@ -30,8 +30,8 @@ import com.example.data.model.ToolCategory
     PersonalTodoEntity::class,
     PersonalExpenseEntity::class,
   ],
-  version = 2,
-  exportSchema = false,
+  version = 3,
+  exportSchema = true,
 )
 abstract class VuzDatabase : RoomDatabase() {
   abstract fun userDao(): UserDao
@@ -109,13 +109,22 @@ abstract class VuzDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_2_3 = object : Migration(2, 3) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `ai_messages` ADD COLUMN `isError` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `ai_messages` ADD COLUMN `errorCode` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `ai_messages` ADD COLUMN `failedPrompt` TEXT")
+        db.execSQL("ALTER TABLE `ai_messages` ADD COLUMN `switchedNotice` TEXT")
+      }
+    }
+
     fun getInstance(context: Context): VuzDatabase {
       return instance ?: synchronized(this) {
         instance ?: Room.databaseBuilder(
           context.applicationContext,
           VuzDatabase::class.java,
           "vuz_tool_core.db",
-        ).addMigrations(MIGRATION_1_2)
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
           .build()
           .also { instance = it }
       }
@@ -235,12 +244,12 @@ abstract class VuzDatabase : RoomDatabase() {
         )
         sysDao.insertNotification(
           NotificationEntity(
-            titleVi = "Chào mừng đến với Vuz Tool v2.0",
-            titleEn = "Welcome to Vuz Tool v2.0",
-            bodyVi = "Bộ tiện ích hằng ngày + 67 công cụ hệ thống, đồng bộ Firebase & Trợ lý AI đã sẵn sàng.",
-            bodyEn = "Daily utilities + 67 system tools, Firebase cloud sync & AI Assistant are ready.",
+            titleVi = "Chào mừng đến với Vuz Tool v3.0",
+            titleEn = "Welcome to Vuz Tool v3.0",
+            bodyVi = "Bộ tiện ích hằng ngày + 73 công cụ hệ thống, Gemini model động, đồng bộ Firebase & Code Studio đã sẵn sàng.",
+            bodyEn = "Daily utilities + 73 system tools, dynamic Gemini models, Firebase sync & Code Studio are ready.",
             kind = "UPDATE",
-            versionTag = "2.0.0",
+            versionTag = "3.0.0",
           )
         )
       }

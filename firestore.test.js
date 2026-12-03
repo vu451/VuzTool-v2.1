@@ -306,3 +306,61 @@ test("Todos & Expenses & ToolHistory & Settings: Kotlin-aligned payloads succeed
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("expenses").get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("settings").doc("preferences").get());
 });
+
+test("Admin custom claim enforcement on app_config and license_cache", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const adminDb = testEnv.authenticatedContext("admin_uid_001", { admin: true }).firestore();
+  const created = pastDate(5000);
+
+  // Unauthenticated and non-admin writes to app_config must fail
+  await assertFails(unauthDb.collection("app_config").doc("release").get());
+  await assertFails(
+    aliceDb.collection("app_config").doc("release").set({
+      latestVersion: "3.0.0",
+      minVersion: "2.0.0",
+      maintenanceMode: false,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Admin custom claim write succeeds, signed-in user read succeeds
+  await assertSucceeds(
+    adminDb.collection("app_config").doc("release").set({
+      latestVersion: "3.0.0",
+      minVersion: "2.0.0",
+      maintenanceMode: false,
+      announcement: "Vuz Tool v3.0 ready",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("app_config").doc("release").get());
+
+  // User cannot forge own license_cache; admin can grant it; owner can read, others denied
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("license_cache").doc("active").set({
+      userId: ALICE_UID,
+      planCode: "LIFETIME",
+      status: "ACTIVE",
+      expiresAt: 0,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("users").doc(ALICE_UID).collection("license_cache").doc("active").set({
+      userId: ALICE_UID,
+      planCode: "PRO".replace("PRO", "MONTHLY"),
+      status: "ACTIVE",
+      expiresAt: Date.now() + 30 * 86400000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("license_cache").doc("active").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("license_cache").doc("active").get());
+});
+

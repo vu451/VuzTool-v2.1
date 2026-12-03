@@ -21,10 +21,10 @@ data class SystemSettingsState(
   val bankAccountNo: String = "1029384756",
   val bankAccountHolder: String = "VUZ HUB ECOSYSTEM",
   val offlineGraceHoursDefault: Int = 72,
-  val latestPublishedVersion: String = "2.0.0",
+  val latestPublishedVersion: String = "3.0.0",
   val updateChannel: String = "Stable",
   val updatePaused: Boolean = false,
-  val updateReleaseNotes: String = "v2.0.0 — Daily Utilities, 67 Pro Tools, Firebase Sync & AI",
+  val updateReleaseNotes: String = "v3.0.0 — Dynamic Gemini Models, Tink Ed25519 & Security Hardening",
   val notificationsEnabled: Boolean = true,
   val onboardingCompleted: Boolean = false,
   val guestOfflineActive: Boolean = false,
@@ -34,6 +34,7 @@ data class SystemSettingsState(
   val lastCloudSyncAt: Long = 0L,
   val pinnedToolIdsCsv: String = "daily_qr_gen,daily_calc,net_public_ip,sys_device_info",
   val clipboardHistoryRaw: String = "",
+  val maxSeenClockMs: Long = 0L,
 )
 
 class AppPreferences(private val context: Context) {
@@ -58,6 +59,7 @@ class AppPreferences(private val context: Context) {
     val LAST_SYNC_AT = longPreferencesKey("last_cloud_sync_at")
     val PINNED_TOOLS = stringPreferencesKey("pinned_tool_ids")
     val CLIPBOARD_HIST = stringPreferencesKey("clipboard_history_raw")
+    val MAX_SEEN_CLOCK_MS = longPreferencesKey("max_seen_clock_ms")
   }
 
   val settingsFlow: Flow<SystemSettingsState> = context.vuzPrefs.data.map { p ->
@@ -70,10 +72,10 @@ class AppPreferences(private val context: Context) {
       bankAccountNo = p[Keys.BANK_ACC] ?: "1029384756",
       bankAccountHolder = p[Keys.BANK_HOLDER] ?: "VUZ HUB ECOSYSTEM",
       offlineGraceHoursDefault = p[Keys.OFFLINE_GRACE] ?: 72,
-      latestPublishedVersion = p[Keys.LATEST_VER] ?: "2.0.0",
+      latestPublishedVersion = p[Keys.LATEST_VER] ?: "3.0.0",
       updateChannel = p[Keys.UPDATE_CHANNEL] ?: "Stable",
       updatePaused = p[Keys.UPDATE_PAUSED] ?: false,
-      updateReleaseNotes = p[Keys.UPDATE_NOTES] ?: "v2.0.0 — Daily Utilities, 67 Pro Tools, Firebase Sync & AI",
+      updateReleaseNotes = p[Keys.UPDATE_NOTES] ?: "v3.0.0 — Dynamic Gemini Models, Tink Ed25519 & Security Hardening",
       notificationsEnabled = p[Keys.NOTIF_ENABLED] ?: true,
       onboardingCompleted = p[Keys.ONBOARDING_DONE] ?: false,
       guestOfflineActive = p[Keys.GUEST_OFFLINE] ?: false,
@@ -83,6 +85,7 @@ class AppPreferences(private val context: Context) {
       lastCloudSyncAt = p[Keys.LAST_SYNC_AT] ?: 0L,
       pinnedToolIdsCsv = p[Keys.PINNED_TOOLS] ?: "daily_qr_gen,daily_calc,net_public_ip,sys_device_info",
       clipboardHistoryRaw = p[Keys.CLIPBOARD_HIST] ?: "",
+      maxSeenClockMs = p[Keys.MAX_SEEN_CLOCK_MS] ?: 0L,
     )
   }
 
@@ -165,5 +168,12 @@ class AppPreferences(private val context: Context) {
 
   suspend fun setNotificationsEnabled(enabled: Boolean) {
     context.vuzPrefs.edit { it[Keys.NOTIF_ENABLED] = enabled }
+  }
+
+  suspend fun recordMonotonicClock(nowMs: Long = System.currentTimeMillis()) {
+    context.vuzPrefs.edit { prefs ->
+      val prev = prefs[Keys.MAX_SEEN_CLOCK_MS] ?: 0L
+      if (nowMs > prev) prefs[Keys.MAX_SEEN_CLOCK_MS] = nowMs
+    }
   }
 }

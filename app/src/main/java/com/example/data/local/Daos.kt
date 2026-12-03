@@ -171,6 +171,9 @@ interface AiDao {
   @Update
   suspend fun updateMessage(msg: AiMessageEntity)
 
+  @Query("DELETE FROM ai_messages WHERE id = :id")
+  suspend fun deleteMessageById(id: Long)
+
   @Query("DELETE FROM ai_messages WHERE userId = :userId")
   suspend fun clearMessages(userId: Long)
 }

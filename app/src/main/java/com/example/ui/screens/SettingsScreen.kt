@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.local.SystemSettingsState
 import com.example.data.model.AppLanguage
 import com.example.data.model.AuthSessionState
@@ -46,7 +47,7 @@ fun SettingsScreen(
   onExportPersonalUri: (Uri) -> Unit,
   onDeleteAllPersonalData: () -> Unit,
   onProbeBackend: (String) -> Unit,
-  onCheckBackendOta: (String, String, (String) -> Unit) -> Unit = { _, _, cb -> cb("v2.1.0 (Local)") },
+  onCheckBackendOta: (String, String, (String) -> Unit) -> Unit = { _, _, cb -> cb("v${BuildConfig.VERSION_NAME} (Local)") },
   onSignOutGoogle: () -> Unit,
   onLogout: () -> Unit,
 ) {
@@ -162,7 +163,7 @@ fun SettingsScreen(
       CyberCard(accentColor = SurfaceBorder) {
         Text(VuzStrings.t(language, "Phiên bản & Firebase", "Version & Firebase"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         Spacer(Modifier.height(4.dp))
-        Text("v2.1.0 • ${settings.updateChannel}", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
+        Text("v${BuildConfig.VERSION_NAME} • ${settings.updateChannel}", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           Button(

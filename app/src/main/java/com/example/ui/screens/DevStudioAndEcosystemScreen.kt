@@ -35,6 +35,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AppLanguage
+import com.example.data.model.RiskLevel
 import com.example.tools.*
 import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonBadge
@@ -64,6 +65,7 @@ fun DevStudioAndEcosystemScreen(
   prefillFileName: String? = null,
   onConsumeStudioPrefill: () -> Unit = {},
   onAskAiWithContext: (prompt: String) -> Unit = {},
+  onAuditBridgeCommand: (target: String, details: String, severity: String) -> Unit = { _, _, _ -> },
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -104,7 +106,12 @@ fun DevStudioAndEcosystemScreen(
     Spacer(Modifier.height(10.dp))
 
     when (activeTab) {
-      StudioTab.ECOSYSTEM -> EcosystemPowerPanel(language = language, context = context, onShowBanner = onShowBanner)
+      StudioTab.ECOSYSTEM -> EcosystemPowerPanel(
+        language = language,
+        context = context,
+        onShowBanner = onShowBanner,
+        onAuditBridgeCommand = onAuditBridgeCommand,
+      )
       StudioTab.EDITOR -> MiniCodeEditorPanel(
         language = language,
         context = context,
@@ -114,6 +121,7 @@ fun DevStudioAndEcosystemScreen(
         prefillFileName = prefillFileName,
         onConsumePrefill = onConsumeStudioPrefill,
         onAskAiWithContext = onAskAiWithContext,
+        onAuditBridgeCommand = onAuditBridgeCommand,
       )
       StudioTab.LOGCAT_API -> LogcatAndApiTesterPanel(
         language = language,
@@ -132,6 +140,7 @@ private fun EcosystemPowerPanel(
   language: AppLanguage,
   context: Context,
   onShowBanner: (String) -> Unit,
+  onAuditBridgeCommand: (String, String, String) -> Unit,
 ) {
   var privSnap by remember { mutableStateOf(PrivilegeAndTermuxBridge.inspectPrivileges(context)) }
   val vpnState by VuzDnsVpnService.state.collectAsStateWithLifecycle()
@@ -140,6 +149,9 @@ private fun EcosystemPowerPanel(
   var customDns by remember { mutableStateOf("") }
   var hudOpacity by remember { mutableStateOf(hudState.opacity) }
   var termuxCmd by remember { mutableStateOf("vuz --diag") }
+  var pendingVpnConsentIntent by remember { mutableStateOf<android.content.Intent?>(null) }
+  var showOverlayRationale by remember { mutableStateOf(false) }
+  var pendingTermuxConfirm by remember { mutableStateOf<Pair<String, AiRiskAssessment>?>(null) }
 
   val vpnConsentLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.StartActivityForResult()
@@ -258,7 +270,7 @@ private fun EcosystemPowerPanel(
               val prep = VpnService.prepare(context)
               val upstream = if (selectedDns == "custom") customDns.trim().ifBlank { "1.1.1.1" } else selectedDns
               if (prep != null) {
-                vpnConsentLauncher.launch(prep)
+                pendingVpnConsentIntent = prep
               } else {
                 val intent = android.content.Intent(context, VuzDnsVpnService::class.java).apply {
                   action = VuzDnsVpnService.ACTION_START
@@ -311,8 +323,7 @@ private fun EcosystemPowerPanel(
                 android.provider.Settings.canDrawOverlays(context)
               } else true
               if (!hasOverlay) {
-                context.startActivity(PrivilegeAndTermuxBridge.openOverlaySettingsIntent(context))
-                onShowBanner(VuzStrings.t(language, "Hãy cấp quyền hiển thị trên ứng dụng khác.", "Grant Draw Over Other Apps permission."))
+                showOverlayRationale = true
               } else {
                 FloatingHudService.startOrUpdate(context, hudOpacity)
               }
@@ -347,11 +358,14 @@ private fun EcosystemPowerPanel(
         Spacer(Modifier.height(8.dp))
         Button(
           onClick = {
-            val (_, msg) = PrivilegeAndTermuxBridge.launchTermuxCommand(
-              context = context,
-              arguments = arrayOf("-lc", termuxCmd),
-            )
-            onShowBanner(msg)
+            val cleanCmd = termuxCmd.trim()
+            if (cleanCmd.isNotEmpty()) {
+              val assessment = AiRiskGuard.assess(cleanCmd)
+              if (assessment.blocked) {
+                onAuditBridgeCommand("termux", "BLOCKED: ${cleanCmd.take(160)}", "ALERT")
+              }
+              pendingTermuxConfirm = cleanCmd to assessment
+            }
           },
           modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("termux_bridge_run_button"),
         ) {
@@ -361,6 +375,99 @@ private fun EcosystemPowerPanel(
         }
       }
     }
+  }
+
+  pendingVpnConsentIntent?.let { prepIntent ->
+    AlertDialog(
+      onDismissRequest = { pendingVpnConsentIntent = null },
+      containerColor = SurfaceDark,
+      title = { Text(VuzStrings.t(language, "Giải thích quyền Local VPN", "Local DNS VPN Permission"), color = NeonCyan) },
+      text = {
+        Text(
+          VuzStrings.t(
+            language,
+            "Vuz Tool dùng Android VpnService hoàn toàn cục bộ trên máy để chuyển truy vấn DNS sang $selectedDns. Không gửi lưu lượng qua máy chủ VPN từ xa hay thu thập dữ liệu.",
+            "Vuz Tool creates an on-device VpnService solely to forward DNS queries to $selectedDns locally. No traffic is sent to any remote VPN server.",
+          ),
+          style = MaterialTheme.typography.bodySmall,
+          color = TextPrimary,
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            pendingVpnConsentIntent = null
+            vpnConsentLauncher.launch(prepIntent)
+          },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text(VuzStrings.t(language, "Tiếp tục", "Continue"))
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingVpnConsentIntent = null }, modifier = Modifier.heightIn(min = 48.dp)) {
+          Text(VuzStrings.t(language, "Hủy", "Cancel"))
+        }
+      },
+    )
+  }
+
+  if (showOverlayRationale) {
+    AlertDialog(
+      onDismissRequest = { showOverlayRationale = false },
+      containerColor = SurfaceDark,
+      title = { Text(VuzStrings.t(language, "Quyền hiển thị trên ứng dụng khác", "Overlay Permission Required"), color = NeonCyan) },
+      text = {
+        Text(
+          VuzStrings.t(
+            language,
+            "Floating Telemetry HUD cần quyền 'Hiển thị trên ứng dụng khác' (SYSTEM_ALERT_WINDOW) để ghim thông số CPU/RAM/Pin nhỏ gọn khi bạn chuyển sang ứng dụng khác.",
+            "Floating Telemetry HUD needs the 'Display over other apps' permission to show live CPU/RAM/battery stats while you use other apps.",
+          ),
+          style = MaterialTheme.typography.bodySmall,
+          color = TextPrimary,
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showOverlayRationale = false
+            context.startActivity(PrivilegeAndTermuxBridge.openOverlaySettingsIntent(context))
+            onShowBanner(VuzStrings.t(language, "Hãy cấp quyền hiển thị trên ứng dụng khác.", "Grant Draw Over Other Apps permission."))
+          },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text(VuzStrings.t(language, "Mở Cài đặt quyền", "Open Settings"))
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showOverlayRationale = false }, modifier = Modifier.heightIn(min = 48.dp)) {
+          Text(VuzStrings.t(language, "Hủy", "Cancel"))
+        }
+      },
+    )
+  }
+
+  pendingTermuxConfirm?.let { (cmd, assessment) ->
+    TermuxRiskConfirmDialog(
+      language = language,
+      command = cmd,
+      assessment = assessment,
+      onDismiss = { pendingTermuxConfirm = null },
+      onProceed = {
+        pendingTermuxConfirm = null
+        val (_, msg) = PrivilegeAndTermuxBridge.launchTermuxCommand(
+          context = context,
+          arguments = arrayOf("-lc", cmd),
+        )
+        onAuditBridgeCommand(
+          "termux",
+          cmd.take(180),
+          if (assessment.level == RiskLevel.HIGH) "WARN" else "INFO",
+        )
+        onShowBanner(msg)
+      },
+    )
   }
 }
 
@@ -374,6 +481,7 @@ private fun MiniCodeEditorPanel(
   prefillFileName: String? = null,
   onConsumePrefill: () -> Unit = {},
   onAskAiWithContext: (String) -> Unit = {},
+  onAuditBridgeCommand: (String, String, String) -> Unit = { _, _, _ -> },
 ) {
   var codeLang by remember { mutableStateOf("Python") }
   var fileName by remember { mutableStateOf("vuz_script.py") }
@@ -384,6 +492,7 @@ private fun MiniCodeEditorPanel(
   }
   var showHighlightPreview by remember { mutableStateOf(false) }
   var evalOutput by remember { mutableStateOf<String?>(null) }
+  var pendingTermuxConfirm by remember { mutableStateOf<Pair<String, AiRiskAssessment>?>(null) }
 
   LaunchedEffect(prefillCode, prefillCodeLang, prefillFileName) {
     if (!prefillCode.isNullOrBlank()) {
@@ -575,8 +684,11 @@ private fun MiniCodeEditorPanel(
             "Python" -> "python3 -c ${org.json.JSONObject.quote(code)}"
             else -> code
           }
-          val (_, msg) = PrivilegeAndTermuxBridge.launchTermuxCommand(context, arguments = arrayOf("-lc", cmd))
-          onShowBanner(msg)
+          val assessment = AiRiskGuard.assess(cmd)
+          if (assessment.blocked) {
+            onAuditBridgeCommand("termux_studio", "BLOCKED: ${cmd.take(160)}", "ALERT")
+          }
+          pendingTermuxConfirm = cmd to assessment
         },
         modifier = Modifier.heightIn(min = 48.dp),
       ) {
@@ -593,6 +705,98 @@ private fun MiniCodeEditorPanel(
     }
     Spacer(Modifier.height(16.dp))
   }
+
+  pendingTermuxConfirm?.let { (cmd, assessment) ->
+    TermuxRiskConfirmDialog(
+      language = language,
+      command = cmd,
+      assessment = assessment,
+      onDismiss = { pendingTermuxConfirm = null },
+      onProceed = {
+        pendingTermuxConfirm = null
+        val (_, msg) = PrivilegeAndTermuxBridge.launchTermuxCommand(context, arguments = arrayOf("-lc", cmd))
+        onAuditBridgeCommand(
+          "termux_studio",
+          cmd.take(180),
+          if (assessment.level == RiskLevel.HIGH) "WARN" else "INFO",
+        )
+        onShowBanner(msg)
+      },
+    )
+  }
+}
+
+@Composable
+private fun TermuxRiskConfirmDialog(
+  language: AppLanguage,
+  command: String,
+  assessment: AiRiskAssessment,
+  onDismiss: () -> Unit,
+  onProceed: () -> Unit,
+) {
+  var twoStepChecked by remember(command) { mutableStateOf(false) }
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    containerColor = SurfaceDark,
+    title = {
+      Text(
+        text = if (assessment.blocked) {
+          VuzStrings.t(language, "Termux: Lệnh bị AI Risk Guard chặn", "Termux: Blocked by AI Risk Guard")
+        } else {
+          VuzStrings.t(language, "Xác nhận chạy lệnh Termux (${assessment.level.labelVi})", "Confirm Termux Command (${assessment.level.labelEn})")
+        },
+        color = if (assessment.blocked || assessment.level == RiskLevel.HIGH) RoseDanger else AmberWarning,
+      )
+    },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+          text = if (language == AppLanguage.VI) assessment.reasonVi else assessment.reasonEn,
+          style = MaterialTheme.typography.bodySmall,
+          color = TextPrimary,
+        )
+        Surface(
+          color = ObsidianBg,
+          shape = RoundedCornerShape(8.dp),
+          border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+          modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
+        ) {
+          Text(
+            text = command,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = NeonCyan,
+            modifier = Modifier.padding(10.dp),
+          )
+        }
+        if (!assessment.blocked && assessment.requiresTwoStepConfirmation) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = twoStepChecked, onCheckedChange = { twoStepChecked = it })
+            Text(
+              text = VuzStrings.t(language, "Tôi đã kiểm tra nguyên văn lệnh và xác nhận chạy", "I reviewed the exact command and confirm"),
+              style = MaterialTheme.typography.labelSmall,
+              color = AmberWarning,
+            )
+          }
+        }
+      }
+    },
+    confirmButton = {
+      if (!assessment.blocked) {
+        Button(
+          onClick = onProceed,
+          enabled = !assessment.requiresTwoStepConfirmation || twoStepChecked,
+          modifier = Modifier.heightIn(min = 48.dp).testTag("termux_risk_confirm_proceed_button"),
+        ) {
+          Text(VuzStrings.t(language, "Thực thi", "Execute"))
+        }
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+        Text(VuzStrings.t(language, "Hủy", "Cancel"))
+      }
+    },
+  )
 }
 
 private fun highlightSyntax(line: String): AnnotatedString {

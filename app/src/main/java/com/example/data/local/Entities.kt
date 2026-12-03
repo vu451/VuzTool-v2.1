@@ -164,6 +164,10 @@ data class AiMessageEntity(
   val proposedParamsJson: String? = null,
   val toolExecuted: Boolean = false,
   val timestamp: Long = System.currentTimeMillis(),
+  val isError: Boolean = false,
+  val errorCode: Int = 0,
+  val failedPrompt: String? = null,
+  val switchedNotice: String? = null,
 )
 
 @Entity(tableName = "plugins")

@@ -1,10 +1,14 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -19,16 +23,22 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.core.ai.GeminiModelInfo
+import com.example.core.common.UiState
 import com.example.data.local.AiKeyConfigEntity
 import com.example.data.local.AiMessageEntity
 import com.example.data.model.AiMode
 import com.example.data.model.AiProvider
 import com.example.data.model.AppLanguage
 import com.example.data.model.RiskLevel
+import com.example.tools.AiCodeBridge
 import com.example.tools.AiRiskAssessment
 import com.example.tools.AiRiskGuard
 import com.example.tools.ToolDefinitions
@@ -36,13 +46,6 @@ import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonBadge
 import com.example.ui.components.RiskBadge
 import com.example.ui.theme.*
-
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
-import com.example.tools.AiCodeBridge
 
 @Composable
 fun AiAssistantScreen(
@@ -55,10 +58,14 @@ fun AiAssistantScreen(
   prefillPrompt: String?,
   onConsumePrefill: () -> Unit,
   onSendMessage: (AiMode, String) -> Unit,
+  onRetryErrorMessage: (AiMessageEntity) -> Unit = {},
   onApproveAgentTool: (AiMessageEntity) -> Unit,
   onClearChat: () -> Unit,
   onSaveProvider: (AiProvider, String?, String, String, Boolean, Boolean) -> Unit,
   onTestProvider: (String) -> Unit,
+  geminiModelsState: UiState<List<GeminiModelInfo>> = UiState.Empty,
+  onFetchGeminiModels: (rawKey: String?, baseUrl: String?, forceRefresh: Boolean) -> Unit = { _, _, _ -> },
+  onSuggestDefaultGeminiModel: (List<GeminiModelInfo>) -> String? = { it.firstOrNull()?.id },
   onOpenCodeInStudio: (code: String, codeLang: String, fileName: String) -> Unit = { _, _, _ -> },
   onOpenDevStudio: () -> Unit = {},
 ) {
@@ -199,129 +206,173 @@ fun AiAssistantScreen(
 
       items(messages, key = { it.id }) { msg ->
         val isUser = msg.role == "user"
-        Surface(
-          modifier = Modifier.fillMaxWidth().animateItem(),
-          color = if (isUser) SurfaceElevated else SurfaceDark,
-          shape = RoundedCornerShape(14.dp),
-          border = BorderStroke(1.dp, SurfaceBorder),
-        ) {
-          Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              NeonBadge(
-                text = if (isUser) "YOU" else msg.providerUsed.ifBlank { "AI" },
-                color = if (isUser) ElectricPurple else NeonCyan,
-              )
-              if (msg.tokensUsed > 0) {
-                Text("${msg.tokensUsed} tok", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+        if (!isUser && msg.isError) {
+          AiErrorCard(
+            language = language,
+            msg = msg,
+            isSending = isSending,
+            onRetry = { onRetryErrorMessage(msg) },
+            onSwitchModel = {
+              initialSheetProvider = if (msg.providerUsed.contains("Gemini", ignoreCase = true)) {
+                AiProvider.GEMINI
+              } else {
+                primaryProvider
               }
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-              text = msg.content,
-              style = if (msg.mode == AiMode.TERMINAL.name && !isUser) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodyMedium,
-              color = if (msg.mode == AiMode.TERMINAL.name && !isUser) EmeraldSuccess else TextPrimary,
-            )
-
-            if (!isUser) {
-              val codeBlocks = remember(msg.content) { AiCodeBridge.extractCodeBlocks(msg.content) }
-              codeBlocks.forEachIndexed { bIdx, block ->
-                Spacer(Modifier.height(8.dp))
+              showByokSheet = true
+            },
+            onCheckKey = {
+              initialSheetProvider = if (msg.providerUsed.contains("Gemini", ignoreCase = true)) {
+                AiProvider.GEMINI
+              } else {
+                primaryProvider
+              }
+              showByokSheet = true
+            },
+            modifier = Modifier.animateItem(),
+          )
+        } else {
+          Surface(
+            modifier = Modifier.fillMaxWidth().animateItem(),
+            color = if (isUser) SurfaceElevated else SurfaceDark,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, SurfaceBorder),
+          ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                NeonBadge(
+                  text = if (isUser) "YOU" else msg.providerUsed.ifBlank { "AI" },
+                  color = if (isUser) ElectricPurple else NeonCyan,
+                )
+                if (msg.tokensUsed > 0) {
+                  Text("${msg.tokensUsed} tok", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                }
+              }
+              msg.switchedNotice?.let { notice ->
+                Spacer(Modifier.height(6.dp))
                 Surface(
-                  color = ObsidianBg,
-                  shape = RoundedCornerShape(12.dp),
-                  border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
-                  modifier = Modifier.fillMaxWidth(),
+                  color = AmberWarning.copy(alpha = 0.14f),
+                  shape = RoundedCornerShape(8.dp),
+                  border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.45f)),
+                  modifier = Modifier.fillMaxWidth().testTag("ai_model_switched_banner"),
                 ) {
-                  Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                      modifier = Modifier.fillMaxWidth(),
-                      horizontalArrangement = Arrangement.SpaceBetween,
-                      verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                      NeonBadge("${block.language} • ${block.suggestedFileName}", NeonCyan)
-                      Text("${block.code.lines().size} lines", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                    }
-                    Text(
-                      text = block.code.lines().take(5).joinToString("\n"),
-                      style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                      color = TextSecondary,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                      Button(
-                        onClick = { onOpenCodeInStudio(block.code, block.language, block.suggestedFileName) },
-                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBg),
-                        modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("ai_open_in_studio_button_$bIdx"),
+                  Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    Icon(Icons.Filled.SwapHoriz, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(16.dp))
+                    Text(notice, style = MaterialTheme.typography.labelSmall, color = AmberWarning)
+                  }
+                }
+              }
+              Spacer(Modifier.height(6.dp))
+              Text(
+                text = msg.content,
+                style = if (msg.mode == AiMode.TERMINAL.name && !isUser) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodyMedium,
+                color = if (msg.mode == AiMode.TERMINAL.name && !isUser) EmeraldSuccess else TextPrimary,
+              )
+
+              if (!isUser) {
+                val codeBlocks = remember(msg.content) { AiCodeBridge.extractCodeBlocks(msg.content) }
+                codeBlocks.forEachIndexed { bIdx, block ->
+                  Spacer(Modifier.height(8.dp))
+                  Surface(
+                    color = ObsidianBg,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth(),
+                  ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                      Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                       ) {
-                        Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(VuzStrings.t(language, "Mở trong Code Studio", "Open in Code Studio"), maxLines = 1)
+                        NeonBadge("${block.language} • ${block.suggestedFileName}", NeonCyan)
+                        Text("${block.code.lines().size} lines", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                       }
-                      OutlinedButton(
-                        onClick = {
-                          val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                          cm.setPrimaryClip(ClipData.newPlainText("ai_code", block.code))
-                        },
-                        modifier = Modifier.heightIn(min = 42.dp),
-                      ) {
-                        Icon(Icons.Filled.ContentCopy, contentDescription = "Copy code", modifier = Modifier.size(16.dp))
+                      Text(
+                        text = block.code.lines().take(5).joinToString("\n"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = TextSecondary,
+                      )
+                      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                          onClick = { onOpenCodeInStudio(block.code, block.language, block.suggestedFileName) },
+                          colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBg),
+                          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ai_open_in_studio_button_$bIdx"),
+                        ) {
+                          Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                          Spacer(Modifier.width(4.dp))
+                          Text(VuzStrings.t(language, "Mở trong Code Studio", "Open in Code Studio"), maxLines = 1)
+                        }
+                        OutlinedButton(
+                          onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("ai_code", block.code))
+                          },
+                          modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                          Icon(Icons.Filled.ContentCopy, contentDescription = "Copy code", modifier = Modifier.size(16.dp))
+                        }
                       }
                     }
                   }
                 }
               }
-            }
 
-            if (!isUser && (msg.content.contains("App Check", ignoreCase = true) || msg.content.contains("API Key", ignoreCase = true))) {
-              Spacer(Modifier.height(8.dp))
-              FilledTonalButton(
-                onClick = {
-                  initialSheetProvider = AiProvider.GEMINI
-                  showByokSheet = true
-                },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(
-                  containerColor = NeonCyan.copy(alpha = 0.16f),
-                  contentColor = NeonCyan,
-                ),
-              ) {
-                Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(VuzStrings.t(language, "Cài Gemini API Key", "Set Gemini API Key"))
-              }
-            }
-
-            val proposedId = msg.proposedToolId
-            if (proposedId != null && !msg.toolExecuted) {
-              val def = ToolDefinitions.find(proposedId)
-              if (def != null) {
-                Spacer(Modifier.height(10.dp))
-                Surface(
-                  color = ObsidianBg,
-                  shape = RoundedCornerShape(10.dp),
-                  border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.4f)),
+              if (!isUser && (msg.content.contains("App Check", ignoreCase = true) || msg.content.contains("API Key", ignoreCase = true))) {
+                Spacer(Modifier.height(8.dp))
+                FilledTonalButton(
+                  onClick = {
+                    initialSheetProvider = AiProvider.GEMINI
+                    showByokSheet = true
+                  },
+                  modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                  colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = NeonCyan.copy(alpha = 0.16f),
+                    contentColor = NeonCyan,
+                  ),
                 ) {
-                  Column(modifier = Modifier.padding(10.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                      Icon(Icons.Filled.Build, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(16.dp))
-                      Text(
-                        text = if (language == AppLanguage.VI) def.nameVi else def.nameEn,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = TextPrimary,
-                      )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    RiskBadge(def.risk, language)
-                    Spacer(Modifier.height(8.dp))
-                    Button(
-                      onClick = { onApproveAgentTool(msg) },
-                      colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess, contentColor = ObsidianBg),
-                      modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) {
-                      Text(VuzStrings.t(language, "Xác nhận chạy", "Run Tool"))
+                  Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(6.dp))
+                  Text(VuzStrings.t(language, "Cài Gemini API Key", "Set Gemini API Key"))
+                }
+              }
+
+              val proposedId = msg.proposedToolId
+              if (proposedId != null && !msg.toolExecuted) {
+                val def = ToolDefinitions.find(proposedId)
+                if (def != null) {
+                  Spacer(Modifier.height(10.dp))
+                  Surface(
+                    color = ObsidianBg,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.4f)),
+                  ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Build, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(16.dp))
+                        Text(
+                          text = if (language == AppLanguage.VI) def.nameVi else def.nameEn,
+                          style = MaterialTheme.typography.titleSmall,
+                          color = TextPrimary,
+                        )
+                      }
+                      Spacer(Modifier.height(4.dp))
+                      RiskBadge(def.risk, language)
+                      Spacer(Modifier.height(8.dp))
+                      Button(
+                        onClick = { onApproveAgentTool(msg) },
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldSuccess, contentColor = ObsidianBg),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                      ) {
+                        Text(VuzStrings.t(language, "Xác nhận chạy", "Run Tool"))
+                      }
                     }
                   }
                 }
@@ -374,6 +425,7 @@ fun AiAssistantScreen(
     Row(
       modifier = Modifier
         .fillMaxWidth()
+        .imePadding()
         .padding(bottom = 12.dp, top = 4.dp),
       horizontalArrangement = Arrangement.spacedBy(8.dp),
       verticalAlignment = Alignment.CenterVertically,
@@ -427,10 +479,23 @@ fun AiAssistantScreen(
             style = MaterialTheme.typography.bodySmall,
             color = TextPrimary,
           )
+          Surface(
+            color = ObsidianBg,
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, SurfaceBorder),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = promptMsg,
+              style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+              color = NeonCyan,
+              modifier = Modifier.padding(8.dp),
+            )
+          }
           Text(
             text = "~${assessment.estimatedTokens} tokens • Est. $${"%.6f".format(assessment.estimatedUsd)}",
             style = MaterialTheme.typography.labelSmall,
-            color = NeonCyan,
+            color = TextSecondary,
           )
           if (!assessment.blocked && assessment.requiresTwoStepConfirmation) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -471,6 +536,9 @@ fun AiAssistantScreen(
       language = language,
       configs = aiConfigs,
       initialProvider = initialSheetProvider,
+      geminiModelsState = geminiModelsState,
+      onFetchGeminiModels = onFetchGeminiModels,
+      onSuggestDefaultGeminiModel = onSuggestDefaultGeminiModel,
       onDismiss = { showByokSheet = false },
       onSave = onSaveProvider,
       onTest = onTestProvider,
@@ -479,10 +547,95 @@ fun AiAssistantScreen(
 }
 
 @Composable
+private fun AiErrorCard(
+  language: AppLanguage,
+  msg: AiMessageEntity,
+  isSending: Boolean,
+  onRetry: () -> Unit,
+  onSwitchModel: () -> Unit,
+  onCheckKey: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    modifier = modifier.fillMaxWidth().testTag("ai_error_card"),
+    color = RoseDanger.copy(alpha = 0.10f),
+    shape = RoundedCornerShape(14.dp),
+    border = BorderStroke(1.dp, RoseDanger.copy(alpha = 0.55f)),
+  ) {
+    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = RoseDanger, modifier = Modifier.size(18.dp))
+          Text(
+            text = msg.providerUsed.ifBlank { "AI Error" },
+            style = MaterialTheme.typography.labelMedium,
+            color = RoseDanger,
+            fontWeight = FontWeight.Bold,
+          )
+        }
+        val codeLabel = when {
+          msg.errorCode == -1 -> "OFFLINE"
+          msg.errorCode > 0 -> "HTTP ${msg.errorCode}"
+          else -> "ERROR"
+        }
+        NeonBadge(text = codeLabel, color = RoseDanger)
+      }
+
+      Text(
+        text = msg.content,
+        style = MaterialTheme.typography.bodySmall,
+        color = TextPrimary,
+      )
+
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (!msg.failedPrompt.isNullOrBlank()) {
+          Button(
+            onClick = onRetry,
+            enabled = !isSending,
+            colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBg),
+            contentPadding = PaddingValues(horizontal = 8.dp),
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ai_error_retry_button"),
+          ) {
+            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(VuzStrings.t(language, "Thử lại", "Retry"), maxLines = 1, style = MaterialTheme.typography.labelSmall)
+          }
+        }
+        OutlinedButton(
+          onClick = onSwitchModel,
+          contentPadding = PaddingValues(horizontal = 8.dp),
+          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ai_error_switch_model_button"),
+        ) {
+          Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text(VuzStrings.t(language, "Đổi model", "Model"), maxLines = 1, style = MaterialTheme.typography.labelSmall)
+        }
+        OutlinedButton(
+          onClick = onCheckKey,
+          contentPadding = PaddingValues(horizontal = 8.dp),
+          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ai_error_check_key_button"),
+        ) {
+          Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text(VuzStrings.t(language, "Kiểm tra key", "Key"), maxLines = 1, style = MaterialTheme.typography.labelSmall)
+        }
+      }
+    }
+  }
+}
+
+@Composable
 private fun ByokSettingsDialog(
   language: AppLanguage,
   configs: List<AiKeyConfigEntity>,
   initialProvider: AiProvider = AiProvider.FIREBASE_AI,
+  geminiModelsState: UiState<List<GeminiModelInfo>>,
+  onFetchGeminiModels: (rawKey: String?, baseUrl: String?, forceRefresh: Boolean) -> Unit,
+  onSuggestDefaultGeminiModel: (List<GeminiModelInfo>) -> String?,
   onDismiss: () -> Unit,
   onSave: (AiProvider, String?, String, String, Boolean, Boolean) -> Unit,
   onTest: (String) -> Unit,
@@ -497,6 +650,23 @@ private fun ByokSettingsDialog(
   var setFallback by remember(selectedProvider, cfg) { mutableStateOf(cfg?.isFallback ?: false) }
   var showKey by remember { mutableStateOf(false) }
 
+  LaunchedEffect(selectedProvider) {
+    if (selectedProvider == AiProvider.GEMINI && (!cfg?.keyMask.isNullOrBlank() || newApiKey.isNotBlank())) {
+      onFetchGeminiModels(newApiKey.takeIf { it.isNotBlank() }, baseUrl, false)
+    }
+  }
+
+  LaunchedEffect(geminiModelsState, selectedProvider) {
+    if (selectedProvider == AiProvider.GEMINI && geminiModelsState is UiState.Content) {
+      val list = geminiModelsState.data
+      if (list.isNotEmpty() && list.none { it.id == model.trim() }) {
+        onSuggestDefaultGeminiModel(list)?.let { suggested ->
+          model = suggested
+        }
+      }
+    }
+  }
+
   AlertDialog(
     onDismissRequest = onDismiss,
     containerColor = SurfaceDark,
@@ -505,7 +675,7 @@ private fun ByokSettingsDialog(
       Column(
         modifier = Modifier
           .fillMaxWidth()
-          .heightIn(max = 460.dp)
+          .heightIn(max = 480.dp)
           .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
@@ -538,7 +708,10 @@ private fun ByokSettingsDialog(
                 setFallback = false
               }
             },
-            label = { Text(VuzStrings.t(language, "API Key (mã hóa Keystore)", "API Key")) },
+            label = {
+              val maskNote = cfg?.keyMask?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+              Text(VuzStrings.t(language, "API Key (Keystore)$maskNote", "API Key$maskNote"))
+            },
             supportingText = if (selectedProvider == AiProvider.GEMINI) {
               { Text("aistudio.google.com/apikey", style = MaterialTheme.typography.labelSmall, color = NeonCyan) }
             } else null,
@@ -549,34 +722,99 @@ private fun ByokSettingsDialog(
               }
             },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().testTag("byok_api_key_input"),
           )
+        }
+
+        if (selectedProvider == AiProvider.GEMINI) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = VuzStrings.t(language, "Model động từ Google API", "Live Gemini Models"),
+              style = MaterialTheme.typography.labelMedium,
+              color = NeonCyan,
+            )
+            OutlinedButton(
+              onClick = { onFetchGeminiModels(newApiKey.takeIf { it.isNotBlank() }, baseUrl, true) },
+              contentPadding = PaddingValues(horizontal = 10.dp),
+              modifier = Modifier.heightIn(min = 40.dp).testTag("fetch_gemini_models_button"),
+            ) {
+              Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text(VuzStrings.t(language, "Tải danh sách model", "Fetch Models"), style = MaterialTheme.typography.labelSmall)
+            }
+          }
+
+          when (geminiModelsState) {
+            UiState.Loading -> {
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = NeonCyan)
+                Text(VuzStrings.t(language, "Đang tải từ v1beta/models...", "Fetching v1beta/models..."), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+              }
+            }
+            is UiState.Error -> {
+              Text(geminiModelsState.message, style = MaterialTheme.typography.labelSmall, color = RoseDanger)
+            }
+            UiState.Empty -> {
+              Text(
+                VuzStrings.t(
+                  language,
+                  "Nhập Gemini API Key rồi nhấn 'Tải danh sách model' để lấy danh sách khả dụng thực tế.",
+                  "Enter your Gemini API Key and tap Fetch Models to load live available models.",
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+              )
+            }
+            is UiState.Content -> {
+              Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                geminiModelsState.data.forEach { gm ->
+                  FilterChip(
+                    selected = model == gm.id,
+                    onClick = { model = gm.id },
+                    label = { Text(gm.id, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                  )
+                }
+              }
+            }
+          }
         }
 
         OutlinedTextField(
           value = model,
           onValueChange = { model = it },
-          label = { Text("Model ID") },
+          label = { Text(VuzStrings.t(language, "Model ID (nhập tay hoặc chọn ở trên)", "Model ID (manual override)")) },
           singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().testTag("byok_model_id_input"),
         )
 
         val presets = when (selectedProvider) {
           AiProvider.FIREBASE_AI -> listOf("gemini-3.8-flash", "gemini-3.5-flash-lite")
-          AiProvider.GEMINI -> listOf("gemini-2.5-flash", "gemini-2.5-pro")
+          AiProvider.GEMINI -> emptyList()
           AiProvider.OPENAI -> listOf("gpt-4o-mini", "gpt-4o")
           AiProvider.CLAUDE -> listOf("claude-3-5-sonnet-latest", "claude-3-5-haiku-latest")
           AiProvider.DEEPSEEK -> listOf("deepseek-chat", "deepseek-reasoner")
           AiProvider.CUSTOM_OPENAI -> listOf("gpt-4o-mini", "llama-3.3-70b-versatile")
           AiProvider.LOCAL -> listOf("llama3.2", "qwen2.5-coder")
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          presets.forEach { preset ->
-            FilterChip(
-              selected = model == preset,
-              onClick = { model = preset },
-              label = { Text(preset, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
-            )
+        if (presets.isNotEmpty()) {
+          Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            presets.forEach { preset ->
+              FilterChip(
+                selected = model == preset,
+                onClick = { model = preset },
+                label = { Text(preset, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+              )
+            }
           }
         }
 
@@ -612,7 +850,10 @@ private fun ByokSettingsDialog(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          OutlinedButton(onClick = { onTest(selectedProvider.id) }, modifier = Modifier.weight(1f)) {
+          OutlinedButton(
+            onClick = { onTest(selectedProvider.id) },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+          ) {
             Text(VuzStrings.t(language, "Kiểm tra", "Test"))
           }
           if (selectedProvider != AiProvider.LOCAL && selectedProvider != AiProvider.FIREBASE_AI && !cfg?.keyMask.isNullOrBlank()) {
@@ -622,6 +863,7 @@ private fun ByokSettingsDialog(
                 newApiKey = ""
               },
               colors = ButtonDefaults.outlinedButtonColors(contentColor = RoseDanger),
+              modifier = Modifier.heightIn(min = 48.dp),
             ) {
               Text(VuzStrings.t(language, "Xóa Key", "Delete"))
             }
@@ -630,23 +872,31 @@ private fun ByokSettingsDialog(
       }
     },
     confirmButton = {
-      Button(onClick = {
-        onSave(
-          selectedProvider,
-          if (newApiKey.isBlank()) null else newApiKey,
-          model,
-          baseUrl,
-          setDefault,
-          setFallback,
-        )
-        newApiKey = ""
-        onDismiss()
-      }) {
+      Button(
+        onClick = {
+          onSave(
+            selectedProvider,
+            if (newApiKey.isBlank()) null else newApiKey,
+            model,
+            baseUrl,
+            setDefault,
+            setFallback,
+          )
+          newApiKey = ""
+          onDismiss()
+        },
+        modifier = Modifier.heightIn(min = 48.dp).testTag("byok_save_button"),
+      ) {
         Text(VuzStrings.t(language, "Lưu", "Save"))
       }
     },
     dismissButton = {
-      TextButton(onClick = onDismiss) { Text(VuzStrings.t(language, "Đóng", "Close")) }
+      TextButton(
+        onClick = onDismiss,
+        modifier = Modifier.heightIn(min = 48.dp),
+      ) {
+        Text(VuzStrings.t(language, "Đóng", "Close"))
+      }
     },
   )
 }

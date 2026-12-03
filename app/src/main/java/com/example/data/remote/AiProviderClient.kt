@@ -1,5 +1,7 @@
 package com.example.data.remote
 
+import com.example.core.ai.GeminiModelRepository
+import com.example.core.common.UiState
 import com.example.data.local.AiKeyConfigEntity
 import com.example.data.model.AiMode
 import com.example.data.model.AiProvider
@@ -7,6 +9,7 @@ import com.example.data.model.AppLanguage
 import com.example.data.model.ToolDefinition
 import com.example.security.CryptoVault
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -14,7 +17,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.SocketTimeoutException
 import java.net.URI
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 data class AiCompletionResponse(
@@ -25,6 +31,9 @@ data class AiCompletionResponse(
   val completionTokens: Long = 0L,
   val isAuthError: Boolean = false,
   val isRetryableError: Boolean = false,
+  val httpCode: Int = 0,
+  val switchedFromModel: String? = null,
+  val switchedToModel: String? = null,
   val proposedToolId: String? = null,
   val proposedToolParams: Map<String, String> = emptyMap(),
 )
@@ -32,9 +41,11 @@ data class AiCompletionResponse(
 class AiProviderClient(
   private val httpClient: OkHttpClient =
     OkHttpClient.Builder()
-      .connectTimeout(10, TimeUnit.SECONDS)
-      .readTimeout(30, TimeUnit.SECONDS)
+      .connectTimeout(12, TimeUnit.SECONDS)
+      .readTimeout(45, TimeUnit.SECONDS)
       .build(),
+  private val modelRepo: GeminiModelRepository = GeminiModelRepository(httpClient = httpClient),
+  private val backoffDelaysMs: List<Long> = listOf(500L, 1000L, 2000L),
 ) {
   fun validateBaseUrl(provider: AiProvider, url: String): String? {
     if (provider != AiProvider.CUSTOM_OPENAI && provider != AiProvider.LOCAL) return null
@@ -53,7 +64,6 @@ class AiProviderClient(
       return@withContext true to "Firebase AI Logic (App Check active, no API key needed)"
     }
     if (provider == AiProvider.LOCAL) {
-      // Check if Ollama endpoint is reachable; otherwise report built-in offline engine ready
       val url = config.baseUrl.trimEnd('/') + "/models"
       val reachable = runCatching {
         val req = Request.Builder().url(url).get().build()
@@ -68,6 +78,20 @@ class AiProviderClient(
     if (rawKey.isBlank()) return@withContext false to "API Key chưa được cấu hình / API key missing"
     val urlErr = validateBaseUrl(provider, config.baseUrl)
     if (urlErr != null) return@withContext false to urlErr
+
+    if (provider == AiProvider.GEMINI) {
+      when (val listState = modelRepo.fetchModels(rawKey, config.baseUrl, forceRefresh = true)) {
+        is UiState.Content -> {
+          val activeModel = modelRepo.normalizeModelId(config.selectedModel)
+          val selectedOk = activeModel.isNotBlank() && listState.data.any { it.id == activeModel }
+          val resolved = if (selectedOk) activeModel else (modelRepo.selectDefaultFlashModel(listState.data) ?: listState.data.first().id)
+          return@withContext true to "Gemini kết nối OK (${listState.data.size} models, đang dùng $resolved)"
+        }
+        is UiState.Error -> return@withContext false to listState.message
+        is UiState.Empty -> return@withContext false to "Key hợp lệ nhưng không có model hỗ trợ generateContent."
+        UiState.Loading -> Unit
+      }
+    }
 
     val ping = complete(
       config = config,
@@ -87,6 +111,7 @@ class AiProviderClient(
     userMessage: String,
     history: List<Pair<String, String>>,
     availableTools: List<ToolDefinition>,
+    onStreamingChunk: ((String) -> Unit)? = null,
   ): AiCompletionResponse = withContext(Dispatchers.IO) {
     val provider = AiProvider.fromId(config.providerId)
     val rawKey = CryptoVault.decryptSecret(config.encryptedApiKey)
@@ -107,33 +132,66 @@ class AiProviderClient(
     if (rawKey.isBlank()) {
       return@withContext AiCompletionResponse(
         success = false,
-        text = "Missing API Key for ${provider.displayName}. Please add your key in AI BYOK Settings.",
+        text = "Thiếu API Key cho ${provider.displayName}. Vui lòng nhập khóa trong Cài đặt AI.",
         providerUsed = provider,
         isAuthError = true,
+        httpCode = 401,
       )
     }
 
     val urlErr = validateBaseUrl(provider, config.baseUrl)
     if (urlErr != null) {
-      return@withContext AiCompletionResponse(false, urlErr, provider)
+      return@withContext AiCompletionResponse(false, urlErr, provider, httpCode = 400)
     }
 
     val systemPrompt = buildSystemPrompt(mode, language, availableTools)
-    val result = runCatching {
+    val result = try {
       when (provider) {
-        AiProvider.GEMINI -> callGemini(config, rawKey, systemPrompt, history, userMessage)
+        AiProvider.GEMINI -> callGeminiWithResilience(
+          config = config,
+          apiKey = rawKey,
+          systemPrompt = systemPrompt,
+          history = history,
+          userMessage = userMessage,
+          language = language,
+          onStreamingChunk = onStreamingChunk,
+        )
         AiProvider.CLAUDE -> callClaude(config, rawKey, systemPrompt, history, userMessage)
         AiProvider.OPENAI, AiProvider.DEEPSEEK, AiProvider.CUSTOM_OPENAI ->
           callOpenAiCompatible(provider, config, rawKey, systemPrompt, history, userMessage)
         AiProvider.LOCAL -> runLocalOrOllama(config, mode, language, userMessage, availableTools)
         AiProvider.FIREBASE_AI -> error("Handled via FirebaseAiService")
       }
-    }.getOrElse { e ->
+    } catch (e: SocketTimeoutException) {
       AiCompletionResponse(
         success = false,
-        text = "Network/Provider error (${provider.displayName}): ${e.message}",
+        text = "Kết nối tới ${provider.displayName} quá thời gian chờ (Timeout). Hãy kiểm tra mạng và thử lại.",
         providerUsed = provider,
         isRetryableError = true,
+        httpCode = -1,
+      )
+    } catch (e: UnknownHostException) {
+      AiCompletionResponse(
+        success = false,
+        text = "Không có kết nối Internet hoặc không phân giải được máy chủ ${provider.displayName}.",
+        providerUsed = provider,
+        isRetryableError = true,
+        httpCode = -1,
+      )
+    } catch (e: IOException) {
+      AiCompletionResponse(
+        success = false,
+        text = "Lỗi mạng khi gọi ${provider.displayName}: ${e.message ?: "Mất kết nối"}",
+        providerUsed = provider,
+        isRetryableError = true,
+        httpCode = -1,
+      )
+    } catch (e: Exception) {
+      AiCompletionResponse(
+        success = false,
+        text = "Lỗi xử lý phản hồi (${provider.displayName}): ${e.message ?: e.javaClass.simpleName}",
+        providerUsed = provider,
+        isRetryableError = false,
       )
     }
 
@@ -182,6 +240,7 @@ class AiProviderClient(
           providerUsed = provider,
           isAuthError = resp.code in listOf(401, 403),
           isRetryableError = resp.code == 429 || resp.code >= 500,
+          httpCode = resp.code,
         )
       }
       val json = JSONObject(body)
@@ -194,19 +253,24 @@ class AiProviderClient(
         providerUsed = provider,
         promptTokens = usage?.optLong("prompt_tokens") ?: 0L,
         completionTokens = usage?.optLong("completion_tokens") ?: 0L,
+        httpCode = resp.code,
       )
     }
   }
 
-  private fun callGemini(
+  private suspend fun callGeminiWithResilience(
     config: AiKeyConfigEntity,
     apiKey: String,
     systemPrompt: String,
     history: List<Pair<String, String>>,
     userMessage: String,
+    language: AppLanguage,
+    onStreamingChunk: ((String) -> Unit)?,
   ): AiCompletionResponse {
-    val model = config.selectedModel.ifBlank { AiProvider.GEMINI.defaultModel }
-    val base = config.baseUrl.ifBlank { AiProvider.GEMINI.defaultBaseUrl }.trimEnd('/')
+    val base = config.baseUrl.ifBlank { AiProvider.GEMINI.defaultBaseUrl }.trim().trimEnd('/')
+    var currentModel = modelRepo.normalizeModelId(config.selectedModel)
+      .ifBlank { modelRepo.normalizeModelId(AiProvider.GEMINI.defaultModel) }
+
     val contents = JSONArray().apply {
       history.takeLast(8).forEach { (r, c) ->
         put(
@@ -226,36 +290,141 @@ class AiProviderClient(
       .put("contents", contents)
       .toString()
 
+    var hasTriedModelSwitch = false
+    var hasTried429Wait = false
+    var retry5xxIndex = 0
+
+    while (true) {
+      val resp = executeGeminiSingleCall(base, currentModel, apiKey, payload, language, onStreamingChunk)
+      if (resp.success) return resp
+
+      // 1. 404 / 410: refresh dynamic model list & auto-switch once to newest stable flash
+      if (resp.httpCode in listOf(404, 410) && !hasTriedModelSwitch) {
+        hasTriedModelSwitch = true
+        val fetched = modelRepo.fetchModels(apiKey, base, forceRefresh = true)
+        if (fetched is UiState.Content) {
+          val candidate = modelRepo.selectDefaultFlashModel(fetched.data)
+            ?.takeIf { it != currentModel }
+            ?: fetched.data.firstOrNull { it.id != currentModel }?.id
+          if (!candidate.isNullOrBlank()) {
+            val previousModel = currentModel
+            currentModel = candidate
+            val retried = executeGeminiSingleCall(base, currentModel, apiKey, payload, language, onStreamingChunk)
+            if (retried.success) {
+              return retried.copy(
+                switchedFromModel = previousModel,
+                switchedToModel = currentModel,
+              )
+            }
+            return retried
+          }
+        }
+        return resp
+      }
+
+      // 2. 429 Rate limit: respect Retry-After once if short (<= 10s), otherwise expose clear error
+      if (resp.httpCode == 429 && !hasTried429Wait) {
+        hasTried429Wait = true
+        val waitSec = parseRetrySecondsFromMessage(resp.text)
+        if (waitSec in 1..10) {
+          delay(waitSec * 1000L)
+          continue
+        }
+        return resp
+      }
+
+      // 3. 5xx server error: exponential backoff up to 3 attempts
+      if (resp.httpCode in 500..599 && retry5xxIndex < backoffDelaysMs.size) {
+        delay(backoffDelaysMs[retry5xxIndex])
+        retry5xxIndex++
+        continue
+      }
+
+      return resp
+    }
+  }
+
+  private fun executeGeminiSingleCall(
+    base: String,
+    model: String,
+    apiKey: String,
+    payload: String,
+    language: AppLanguage,
+    onStreamingChunk: ((String) -> Unit)?,
+  ): AiCompletionResponse {
+    val cleanModel = modelRepo.normalizeModelId(model)
+    val useSse = onStreamingChunk != null
+    val endpoint = if (useSse) {
+      "$base/models/$cleanModel:streamGenerateContent?alt=sse"
+    } else {
+      "$base/models/$cleanModel:generateContent"
+    }
+
     val req = Request.Builder()
-      .url("$base/models/$model:generateContent")
+      .url(endpoint)
       .addHeader("x-goog-api-key", apiKey)
       .addHeader("Content-Type", "application/json")
+      .apply {
+        if (useSse) addHeader("Accept", "text/event-stream")
+      }
       .post(payload.toRequestBody("application/json".toMediaType()))
       .build()
 
     httpClient.newCall(req).execute().use { resp ->
-      val body = resp.body?.string().orEmpty()
       if (!resp.isSuccessful) {
-        val apiMsg = runCatching { JSONObject(body).optJSONObject("error")?.optString("message") }.getOrNull().orEmpty()
-        val friendly = when (resp.code) {
-          503 -> "Gemini 503: Model '$model' đang quá tải tạm thời. Hãy thử lại sau vài giây hoặc đổi sang 'gemini-2.5-flash' trong BYOK."
-          429 -> "Gemini 429: Vượt giới hạn quota/tốc độ API Key. Kiểm tra hạn mức hoặc bật Fallback."
-          401, 403 -> "Gemini ${resp.code}: API Key không hợp lệ hoặc chưa được cấp quyền."
-          404 -> "Gemini 404: Không tìm thấy model '$model'. Hãy chọn 'gemini-2.5-flash' trong BYOK."
-          else -> "Gemini HTTP ${resp.code}: ${apiMsg.ifBlank { body.take(180) }}"
-        }
-        return AiCompletionResponse(
+        val body = resp.body?.string().orEmpty()
+        val retryAfter = resp.header("Retry-After")?.trim()?.toIntOrNull()?.coerceAtLeast(1)
+        return mapGeminiHttpError(resp.code, cleanModel, body, retryAfter, language)
+      }
+
+      if (useSse) {
+        val source = resp.body?.source() ?: return AiCompletionResponse(
           success = false,
-          text = friendly,
+          text = "Gemini SSE trả về luồng rỗng.",
           providerUsed = AiProvider.GEMINI,
-          isAuthError = resp.code in listOf(401, 403, 404),
-          isRetryableError = resp.code == 429 || resp.code >= 500,
+          httpCode = resp.code,
+          isRetryableError = true,
+        )
+        val accumulated = StringBuilder()
+        var promptTokens = 0L
+        var completionTokens = 0L
+        val reader = source.inputStream().bufferedReader()
+        reader.forEachLine { rawLine ->
+          val line = rawLine.trim()
+          if (line.startsWith("data:")) {
+            val jsonPart = line.removePrefix("data:").trim()
+            if (jsonPart.isNotEmpty() && jsonPart != "[DONE]") {
+              runCatching {
+                val chunkJson = JSONObject(jsonPart)
+                val piece = extractGeminiCandidateText(chunkJson)
+                if (piece.isNotEmpty()) {
+                  accumulated.append(piece)
+                  onStreamingChunk?.invoke(accumulated.toString())
+                }
+                chunkJson.optJSONObject("usageMetadata")?.let { usage ->
+                  val p = usage.optLong("promptTokenCount", 0L)
+                  val c = usage.optLong("candidatesTokenCount", 0L)
+                  if (p > 0L) promptTokens = p
+                  if (c > 0L) completionTokens = c
+                }
+              }
+            }
+          }
+        }
+        val finalText = accumulated.toString().trim()
+        return AiCompletionResponse(
+          success = finalText.isNotEmpty(),
+          text = finalText.ifBlank { "(empty response)" },
+          providerUsed = AiProvider.GEMINI,
+          promptTokens = promptTokens,
+          completionTokens = completionTokens,
+          httpCode = resp.code,
         )
       }
+
+      val body = resp.body?.string().orEmpty()
       val json = JSONObject(body)
-      val text = json.optJSONArray("candidates")?.optJSONObject(0)
-        ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)
-        ?.optString("text").orEmpty()
+      val text = extractGeminiCandidateText(json)
       val usage = json.optJSONObject("usageMetadata")
       return AiCompletionResponse(
         success = true,
@@ -263,8 +432,76 @@ class AiProviderClient(
         providerUsed = AiProvider.GEMINI,
         promptTokens = usage?.optLong("promptTokenCount") ?: 0L,
         completionTokens = usage?.optLong("candidatesTokenCount") ?: 0L,
+        httpCode = resp.code,
       )
     }
+  }
+
+  private fun extractGeminiCandidateText(json: JSONObject): String {
+    val parts = json.optJSONArray("candidates")?.optJSONObject(0)
+      ?.optJSONObject("content")?.optJSONArray("parts") ?: return ""
+    val sb = StringBuilder()
+    for (i in 0 until parts.length()) {
+      val piece = parts.optJSONObject(i)?.optString("text").orEmpty()
+      if (piece.isNotEmpty()) sb.append(piece)
+    }
+    return sb.toString()
+  }
+
+  private fun mapGeminiHttpError(
+    code: Int,
+    model: String,
+    body: String,
+    retryAfterSec: Int?,
+    language: AppLanguage,
+  ): AiCompletionResponse {
+    val apiMsg = runCatching {
+      JSONObject(body).optJSONObject("error")?.optString("message").orEmpty()
+    }.getOrDefault("")
+    val friendly = when (code) {
+      400 -> if (language == AppLanguage.VI) {
+        "Gemini 400: Yêu cầu hoặc tham số model '$model' không hợp lệ. ${apiMsg.take(140)}"
+      } else {
+        "Gemini 400: Invalid request for model '$model'. ${apiMsg.take(140)}"
+      }
+      401, 403 -> if (language == AppLanguage.VI) {
+        "Gemini $code: API Key không hợp lệ hoặc project chưa bật Generative Language API."
+      } else {
+        "Gemini $code: Invalid API Key or Generative Language API not enabled."
+      }
+      404, 410 -> if (language == AppLanguage.VI) {
+        "Gemini $code: Model '$model' không tồn tại hoặc đã ngừng hỗ trợ. Nhấn 'Đổi model' để tải danh sách model khả dụng từ Google."
+      } else {
+        "Gemini $code: Model '$model' was not found or deprecated. Tap 'Switch model' to load active models."
+      }
+      429 -> {
+        val waitNote = retryAfterSec?.let { " (${it}s)" } ?: ""
+        if (language == AppLanguage.VI) {
+          "Gemini 429: Vượt giới hạn quota/tốc độ API Key$waitNote. Hãy thử lại sau hoặc bật Fallback."
+        } else {
+          "Gemini 429: Quota or rate limit exceeded$waitNote. Try again shortly or enable Fallback."
+        }
+      }
+      in 500..599 -> if (language == AppLanguage.VI) {
+        "Gemini $code: Máy chủ Google AI đang quá tải tạm thời (đã thử backoff 3 lần). Vui lòng thử lại."
+      } else {
+        "Gemini $code: Google AI server temporarily overloaded (retried 3x). Please try again."
+      }
+      else -> "Gemini HTTP $code: ${apiMsg.ifBlank { body.take(180) }}"
+    }
+    return AiCompletionResponse(
+      success = false,
+      text = friendly,
+      providerUsed = AiProvider.GEMINI,
+      isAuthError = code in listOf(401, 403),
+      isRetryableError = code == 429 || code in 500..599,
+      httpCode = code,
+    )
+  }
+
+  private fun parseRetrySecondsFromMessage(msg: String): Int {
+    val m = Regex("""\((\d+)s\)""").find(msg) ?: return 0
+    return m.groupValues[1].toIntOrNull() ?: 0
   }
 
   private fun callClaude(
@@ -305,6 +542,7 @@ class AiProviderClient(
           providerUsed = AiProvider.CLAUDE,
           isAuthError = resp.code in listOf(401, 403),
           isRetryableError = resp.code == 429 || resp.code >= 500,
+          httpCode = resp.code,
         )
       }
       val json = JSONObject(body)
@@ -316,6 +554,7 @@ class AiProviderClient(
         providerUsed = AiProvider.CLAUDE,
         promptTokens = usage?.optLong("input_tokens") ?: 0L,
         completionTokens = usage?.optLong("output_tokens") ?: 0L,
+        httpCode = resp.code,
       )
     }
   }
@@ -327,7 +566,6 @@ class AiProviderClient(
     userMessage: String,
     availableTools: List<ToolDefinition>,
   ): AiCompletionResponse {
-    // 1. Try local Ollama OpenAI-compatible endpoint if configured and reachable
     val ollamaBase = config.baseUrl.ifBlank { AiProvider.LOCAL.defaultBaseUrl }.trimEnd('/')
     val err = validateBaseUrl(AiProvider.LOCAL, ollamaBase)
     if (err == null) {
@@ -346,7 +584,6 @@ class AiProviderClient(
       }
     }
 
-    // 2. Deterministic offline Vuz Local Engine (always works without internet/API key)
     val q = userMessage.lowercase()
     if (mode == AiMode.AGENT) {
       val matchedTool = when {

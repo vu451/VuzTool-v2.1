@@ -2,6 +2,10 @@ package com.example.data.repo
 
 import android.content.Context
 import android.os.Build
+import com.example.core.ai.GeminiModelInfo
+import com.example.core.ai.GeminiModelRepository
+import com.example.core.common.UiState
+import com.example.core.security.SecureByokStore
 import com.example.data.local.*
 import com.example.data.model.*
 import com.example.data.remote.AiCompletionResponse
@@ -10,6 +14,7 @@ import com.example.data.remote.FirebaseAiService
 import com.example.data.remote.FirebaseAiStreamEvent
 import com.example.data.remote.VuzServerClient
 import com.example.security.CryptoVault
+import com.example.security.Ed25519Verifier
 import com.example.tools.ToolDefinitions
 import com.example.tools.ToolEngine
 import kotlinx.coroutines.flow.Flow
@@ -20,8 +25,10 @@ import org.json.JSONObject
 class VuzRepository(private val context: Context) {
   val db: VuzDatabase = VuzDatabase.getInstance(context)
   val prefs: AppPreferences = AppPreferences(context)
+  val byokStore: SecureByokStore = SecureByokStore(context)
+  val geminiModelRepo: GeminiModelRepository = GeminiModelRepository(context)
   val toolEngine: ToolEngine = ToolEngine(context)
-  val aiClient: AiProviderClient = AiProviderClient()
+  val aiClient: AiProviderClient = AiProviderClient(modelRepo = geminiModelRepo)
   val firebaseAi: FirebaseAiService = FirebaseAiService()
   val serverClient: VuzServerClient = VuzServerClient()
   val personalRepo: PersonalSyncRepository = PersonalSyncRepository(context, db, prefs)
@@ -41,6 +48,11 @@ class VuzRepository(private val context: Context) {
 
   suspend fun initialize() {
     VuzDatabase.seedDefaultsIfEmpty(db)
+    val configs = db.aiDao().observeConfigs().first()
+    byokStore.migrateLegacyRoomSecrets(configs) { cleared ->
+      db.aiDao().upsertConfig(cleared)
+    }
+    prefs.recordMonotonicClock()
   }
 
   // ==================== OBSERVERS ====================
@@ -327,25 +339,36 @@ class VuzRepository(private val context: Context) {
 
     val plan = db.licenseDao().findPlan(lic.planCode) ?: freePlan
     val now = System.currentTimeMillis()
+    val maxSeen = prefs.settingsFlow.first().maxSeenClockMs
+    val clockRollback = maxSeen > now + 86_400_000L
+    if (!clockRollback) {
+      prefs.recordMonotonicClock(now)
+    }
     val payload = licensePayload(lic.userId, lic.planCode, lic.deviceId, lic.expiresAt, lic.offlineGraceUntil)
     val signatureValid = CryptoVault.verifyLicensePayload(payload, lic.signatureHmac)
     val notExpired = lic.expiresAt == null || lic.expiresAt > now
     val graceValid = now <= lic.offlineGraceUntil
     val sameDevice = lic.deviceId == deviceId
-    val anomaly = !signatureValid || !sameDevice || lic.anomalyFlag
+    val anomaly = !signatureValid || !sameDevice || lic.anomalyFlag || clockRollback
 
-    if (!signatureValid && !lic.anomalyFlag) {
+    if ((!signatureValid || clockRollback) && !lic.anomalyFlag) {
       db.licenseDao().updateLicense(lic.copy(anomalyFlag = true))
-      audit("system", "license.tamper_detected", "user:$userId", "HMAC signature mismatch", "ALERT")
+      audit(
+        "system",
+        if (clockRollback) "license.clock_rollback" else "license.tamper_detected",
+        "user:$userId",
+        if (clockRollback) "Device clock rolled back >24h" else "HMAC signature mismatch",
+        "ALERT",
+      )
     }
 
-    val effectiveActive = !lic.isRevoked && signatureValid && notExpired && graceValid && sameDevice
+    val effectiveActive = !lic.isRevoked && signatureValid && notExpired && graceValid && sameDevice && !clockRollback
     return LicenseStatusSummary(
       planCode = lic.planCode,
       planNameVi = plan?.nameVi ?: lic.planCode,
       planNameEn = plan?.nameEn ?: lic.planCode,
       isActive = effectiveActive,
-      isOfflineGraceValid = graceValid,
+      isOfflineGraceValid = graceValid && !clockRollback,
       deviceBound = true,
       deviceId = lic.deviceId,
       expiresAt = lic.expiresAt,
@@ -355,6 +378,28 @@ class VuzRepository(private val context: Context) {
       anomalyDetected = anomaly,
       allowedCategories = if (effectiveActive) parseCategories(plan?.allowedCategoriesCsv) else parseCategories(freePlan?.allowedCategoriesCsv),
     )
+  }
+
+  suspend fun verifySignedLicenseEnvelope(
+    payloadB64: String,
+    signatureB64: String,
+    publicKeyHex: String,
+  ): Ed25519Verifier.VerifiedLicenseEnvelope {
+    val now = System.currentTimeMillis()
+    val maxSeen = prefs.settingsFlow.first().maxSeenClockMs
+    val result = Ed25519Verifier.verifySignedEnvelope(
+      payloadB64 = payloadB64,
+      signatureB64 = signatureB64,
+      publicKeyHex = publicKeyHex,
+      maxSeenClockMs = maxSeen,
+      nowMs = now,
+    )
+    if (result.valid) {
+      prefs.recordMonotonicClock(now)
+    } else if (result.reason.contains("rollback", ignoreCase = true)) {
+      audit("system", "license.ed25519_rollback", "device:$deviceId", result.reason, "ALERT")
+    }
+    return result
   }
 
   suspend fun transferLicenseToThisDevice(session: AuthSessionState): Result<Unit> {
@@ -648,6 +693,27 @@ class VuzRepository(private val context: Context) {
   }
 
   // ==================== AI ASSISTANT & BYOK ====================
+  private suspend fun hydrateSecret(cfg: AiKeyConfigEntity): AiKeyConfigEntity {
+    val enc = byokStore.getEncryptedSecret(cfg.providerId).ifBlank { cfg.encryptedApiKey }
+    return cfg.copy(encryptedApiKey = enc)
+  }
+
+  suspend fun fetchGeminiModels(
+    rawApiKeyOverride: String? = null,
+    baseUrlOverride: String? = null,
+    forceRefresh: Boolean = false,
+  ): UiState<List<GeminiModelInfo>> {
+    val cfg = db.aiDao().findConfig(AiProvider.GEMINI.id)
+    val key = rawApiKeyOverride?.trim()?.takeIf { it.isNotBlank() }
+      ?: byokStore.getDecryptedSecret(AiProvider.GEMINI.id).ifBlank {
+        cfg?.encryptedApiKey?.let { CryptoVault.decryptSecret(it) }.orEmpty()
+      }
+    val base = baseUrlOverride?.trim()?.takeIf { it.isNotBlank() }
+      ?: cfg?.baseUrl?.takeIf { it.isNotBlank() }
+      ?: AiProvider.GEMINI.defaultBaseUrl
+    return geminiModelRepo.fetchModels(apiKey = key, baseUrl = base, forceRefresh = forceRefresh)
+  }
+
   suspend fun saveAiProviderConfig(
     actor: AuthSessionState,
     provider: AiProvider,
@@ -666,19 +732,25 @@ class VuzRepository(private val context: Context) {
       baseUrl = provider.defaultBaseUrl,
       selectedModel = provider.defaultModel,
     )
-    val enc = if (rawApiKey == null) cur.encryptedApiKey else if (rawApiKey.isBlank()) "" else CryptoVault.encryptSecret(rawApiKey.trim())
+    if (rawApiKey != null) {
+      byokStore.saveSecret(provider.id, rawApiKey)
+    }
     val mask = if (rawApiKey == null) cur.keyMask else CryptoVault.maskApiKey(rawApiKey)
+    val cleanModel = if (provider == AiProvider.GEMINI) {
+      geminiModelRepo.normalizeModelId(model).ifBlank { provider.defaultModel }
+    } else {
+      model.trim().ifBlank { provider.defaultModel }
+    }
     db.aiDao().upsertConfig(
       cur.copy(
-        encryptedApiKey = enc,
+        encryptedApiKey = "",
         keyMask = mask,
-        selectedModel = model.trim().ifBlank { provider.defaultModel },
+        selectedModel = cleanModel,
         baseUrl = baseUrl.trim().ifBlank { provider.defaultBaseUrl },
       )
     )
     if (setDefault) {
       db.aiDao().setDefaultProvider(provider.id)
-      // Ensure Primary and Fallback are not the same provider
       if (cur.isFallback && !setFallback) {
         db.aiDao().setFallbackProvider(if (provider == AiProvider.LOCAL) AiProvider.GEMINI.id else AiProvider.LOCAL.id)
       }
@@ -687,15 +759,34 @@ class VuzRepository(private val context: Context) {
       db.aiDao().setFallbackProvider(provider.id)
     }
     // Never log raw API key!
-    audit(actor.username, "ai.config_update", provider.id, "Model=${model.ifBlank { provider.defaultModel }}, Default=$setDefault", "INFO")
+    audit(actor.username, "ai.config_update", provider.id, "Model=$cleanModel, Default=$setDefault", "INFO")
     return Result.success(Unit)
   }
 
   suspend fun testAiProvider(providerId: String): Pair<Boolean, String> {
     val cfg = db.aiDao().findConfig(providerId) ?: return false to "Not found"
-    val (ok, msg) = aiClient.testConnection(cfg)
-    db.aiDao().upsertConfig(cfg.copy(lastTestedAt = System.currentTimeMillis(), testStatus = msg.take(120)))
+    val (ok, msg) = aiClient.testConnection(hydrateSecret(cfg))
+    db.aiDao().upsertConfig(cfg.copy(encryptedApiKey = "", lastTestedAt = System.currentTimeMillis(), testStatus = msg.take(120)))
     return ok to msg
+  }
+
+  suspend fun retryFailedAiMessage(
+    session: AuthSessionState,
+    failedMsg: AiMessageEntity,
+    onStreamingChunk: ((String) -> Unit)? = null,
+  ): AiCompletionResponse {
+    val prompt = failedMsg.failedPrompt?.takeIf { it.isNotBlank() }
+      ?: return AiCompletionResponse(false, "Không có nội dung prompt để thử lại.", AiProvider.GEMINI)
+    val mode = runCatching { AiMode.valueOf(failedMsg.mode) }.getOrDefault(AiMode.CHAT)
+    db.aiDao().deleteMessageById(failedMsg.id)
+    return sendAiPrompt(
+      session = session,
+      mode = mode,
+      userText = prompt,
+      saveToChat = true,
+      insertUserMessage = false,
+      onStreamingChunk = onStreamingChunk,
+    )
   }
 
   suspend fun sendAiPrompt(
@@ -703,10 +794,11 @@ class VuzRepository(private val context: Context) {
     mode: AiMode,
     userText: String,
     saveToChat: Boolean = true,
+    insertUserMessage: Boolean = true,
     onStreamingChunk: ((String) -> Unit)? = null,
   ): AiCompletionResponse {
     val lang = prefs.settingsFlow.first().language
-    if (saveToChat) {
+    if (saveToChat && insertUserMessage) {
       db.aiDao().insertMessage(
         AiMessageEntity(userId = session.userId, role = "user", mode = mode.name, content = userText)
       )
@@ -722,6 +814,8 @@ class VuzRepository(private val context: Context) {
             mode = mode.name,
             content = msg,
             providerUsed = "AiRiskGuard",
+            isError = true,
+            errorCode = 403,
           )
         )
       }
@@ -735,7 +829,7 @@ class VuzRepository(private val context: Context) {
     val fallback = configs.firstOrNull { it.isFallback && it.providerId != primary.providerId }
 
     val history = db.aiDao().observeMessages(session.userId).first()
-      .filter { it.role != "system" }
+      .filter { it.role != "system" && !it.isError }
       .takeLast(8)
       .map { it.role to it.content }
 
@@ -745,7 +839,15 @@ class VuzRepository(private val context: Context) {
     suspend fun runConfig(cfg: AiKeyConfigEntity): AiCompletionResponse {
       val provider = AiProvider.fromId(cfg.providerId)
       if (provider != AiProvider.FIREBASE_AI) {
-        return aiClient.complete(cfg, mode, lang, userText, history, allowedTools)
+        return aiClient.complete(
+          config = hydrateSecret(cfg),
+          mode = mode,
+          language = lang,
+          userMessage = userText,
+          history = history,
+          availableTools = allowedTools,
+          onStreamingChunk = onStreamingChunk,
+        )
       }
       var finalResp: AiCompletionResponse? = null
       firebaseAi.streamChat(
@@ -777,6 +879,7 @@ class VuzRepository(private val context: Context) {
               providerUsed = AiProvider.FIREBASE_AI,
               isAuthError = isAppCheckOrAuth,
               isRetryableError = !isAppCheckOrAuth,
+              httpCode = if (isAppCheckOrAuth) 403 else 0,
             )
           }
         }
@@ -787,8 +890,13 @@ class VuzRepository(private val context: Context) {
     var response = runConfig(primary)
     var usedCfg = primary
 
-    // Brief retry once on transient 503/429 before failing over
-    if (!response.success && response.isRetryableError && !response.isAuthError && primary.providerId != AiProvider.FIREBASE_AI.id) {
+    // Brief retry once on transient non-Gemini provider errors (Gemini already does 3x backoff / 404 switch internally)
+    if (!response.success &&
+      response.isRetryableError &&
+      !response.isAuthError &&
+      primary.providerId != AiProvider.FIREBASE_AI.id &&
+      primary.providerId != AiProvider.GEMINI.id
+    ) {
       kotlinx.coroutines.delay(600)
       response = runConfig(primary)
     }
@@ -798,7 +906,7 @@ class VuzRepository(private val context: Context) {
       val configuredByok = configs.firstOrNull {
         it.providerId != AiProvider.FIREBASE_AI.id &&
           it.providerId != AiProvider.LOCAL.id &&
-          it.encryptedApiKey.isNotBlank()
+          (it.keyMask.isNotBlank() || byokStore.hasSecret(it.providerId) || it.encryptedApiKey.isNotBlank())
       }
       if (configuredByok != null) {
         val byokResp = runConfig(configuredByok)
@@ -809,9 +917,9 @@ class VuzRepository(private val context: Context) {
       } else {
         response = response.copy(
           text = if (lang == AppLanguage.VI) {
-            "Firebase AI chưa xác thực được App Check trên bản APK cài ngoài. Hãy nhấn nút 'Cài Gemini API Key' bên dưới để dùng Gemini trực tiếp (miễn phí tại aistudio.google.com/apikey) hoặc chọn Local / Ollama."
+            "Firebase AI chưa xác thực được App Check trên bản APK cài ngoài. Hãy nhấn 'Cài Gemini API Key' hoặc chọn Local / Ollama."
           } else {
-            "Firebase AI App Check is unverified on sideloaded APKs. Tap 'Set Gemini API Key' below to use Gemini directly (free at aistudio.google.com/apikey) or switch to Local / Ollama."
+            "Firebase AI App Check is unverified on sideloaded APKs. Tap 'Set Gemini API Key' or switch to Local / Ollama."
           }
         )
       }
@@ -829,10 +937,22 @@ class VuzRepository(private val context: Context) {
       }
     }
 
-    // Track token usage
+    var switchedNotice: String? = null
+    if (response.switchedToModel != null && response.switchedFromModel != null) {
+      usedCfg = usedCfg.copy(selectedModel = response.switchedToModel)
+      db.aiDao().upsertConfig(usedCfg.copy(encryptedApiKey = ""))
+      switchedNotice = if (lang == AppLanguage.VI) {
+        "Model '${response.switchedFromModel}' không còn khả dụng, đã tự chuyển sang '${response.switchedToModel}'."
+      } else {
+        "Model '${response.switchedFromModel}' unavailable, switched automatically to '${response.switchedToModel}'."
+      }
+      audit(session.username, "ai.model_autoswitch", usedCfg.providerId, "${response.switchedFromModel} -> ${response.switchedToModel}", "INFO")
+    }
+
     if (response.success) {
       db.aiDao().upsertConfig(
         usedCfg.copy(
+          encryptedApiKey = "",
           promptTokens = usedCfg.promptTokens + response.promptTokens,
           completionTokens = usedCfg.completionTokens + response.completionTokens,
           totalRequests = usedCfg.totalRequests + 1,
@@ -852,6 +972,10 @@ class VuzRepository(private val context: Context) {
           tokensUsed = response.promptTokens + response.completionTokens,
           proposedToolId = response.proposedToolId,
           proposedParamsJson = paramsJson,
+          isError = !response.success,
+          errorCode = response.httpCode,
+          failedPrompt = if (!response.success) userText else null,
+          switchedNotice = switchedNotice,
         )
       )
     }

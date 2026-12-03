@@ -12,6 +12,7 @@ service cloud.firestore {
     function existing() { return resource.data; }
     function isSignedIn() { return request.auth != null; }
     function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    function isAdmin() { return isSignedIn() && request.auth.token.admin == true; }
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -80,6 +81,40 @@ service cloud.firestore {
              data.pinnedToolIds is list && data.pinnedToolIds.size() <= 20 &&
              (data.pinnedToolIds.size() == 0 || (data.pinnedToolIds[0] is string && data.pinnedToolIds[0].size() <= 80)) &&
              data.aiDefaultModel is string && data.aiDefaultModel.size() >= 1 && data.aiDefaultModel.size() <= 80;
+    }
+
+    function isValidAppConfig(data) {
+      return data.latestVersion is string && data.latestVersion.size() >= 1 && data.latestVersion.size() <= 32 &&
+             data.minVersion is string && data.minVersion.size() >= 1 && data.minVersion.size() <= 32 &&
+             data.maintenanceMode is bool &&
+             (!('announcement' in data) || data.announcement == null || (data.announcement is string && data.announcement.size() <= 500)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidLicenseCache(data, userId) {
+      return data.userId == userId &&
+             data.planCode in ['FREE', 'TRIAL', 'MONTHLY', 'YEARLY', 'LIFETIME'] &&
+             data.status in ['ACTIVE', 'EXPIRED', 'REVOKED'] &&
+             data.expiresAt is int && data.expiresAt >= 0 &&
+             (!('signedEnvelope' in data) || data.signedEnvelope == null || (data.signedEnvelope is string && data.signedEnvelope.size() <= 4000));
+    }
+
+    match /app_config/{configId} {
+      allow get: if isValidId(configId) && isSignedIn();
+      allow list: if isSignedIn();
+
+      allow create: if isValidId(configId) && isAdmin() &&
+                       incoming().keys().hasAll(['latestVersion', 'minVersion', 'maintenanceMode', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['latestVersion', 'minVersion', 'maintenanceMode', 'announcement', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       isValidAppConfig(incoming());
+
+      allow update: if isValidId(configId) && isAdmin() &&
+                       isValidAppConfig(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['latestVersion', 'minVersion', 'maintenanceMode', 'announcement', 'updatedAt']);
+
+      allow delete: if isValidId(configId) && isAdmin();
     }
 
     match /users/{userId} {
@@ -199,6 +234,27 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['language', 'dataSaverMode', 'autoSyncEnabled', 'monthlyBudgetVnd', 'pinnedToolIds', 'aiDefaultModel', 'updatedAt']);
 
         allow delete: if isValidId(userId) && settingId == 'preferences' && isOwner(userId);
+      }
+
+      match /license_cache/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+        allow create: if isValidId(userId) && isValidId(docId) && isAdmin() &&
+                         incoming().keys().hasAll(['userId', 'planCode', 'status', 'expiresAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'planCode', 'status', 'expiresAt', 'signedEnvelope', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidLicenseCache(incoming(), userId);
+
+        allow update: if isValidId(userId) && isValidId(docId) && isAdmin() &&
+                         isValidLicenseCache(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['planCode', 'status', 'expiresAt', 'signedEnvelope', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
       }
     }
   }

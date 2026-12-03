@@ -65,7 +65,7 @@ fun VuzLogoHeader(
           color = TextPrimary,
           fontWeight = FontWeight.Bold,
         )
-        NeonBadge(text = "v2.1", color = NeonCyan)
+        NeonBadge(text = "v3.0", color = NeonCyan)
       }
       if (!subtitle.isNullOrBlank()) {
         Text(
