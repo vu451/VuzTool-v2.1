@@ -165,8 +165,12 @@ fun VuzToolApp(
   var pendingToolOpen by remember { mutableStateOf<ToolDefinition?>(null) }
   var pendingToolCategory by remember { mutableStateOf<ToolCategory?>(null) }
   var pendingAiPrompt by remember { mutableStateOf<String?>(null) }
+  var pendingStudioTab by remember { mutableStateOf<StudioTab?>(null) }
+  var pendingStudioCode by remember { mutableStateOf<String?>(null) }
+  var pendingStudioLang by remember { mutableStateOf<String?>(null) }
+  var pendingStudioFile by remember { mutableStateOf<String?>(null) }
   var personalTab by remember { mutableStateOf(PersonalTab.NOTES) }
-  var personalUtility by remember { mutableStateOf(DailyUtilityTool.CALCULATOR) }
+  var personalUtility by remember { mutableStateOf(DailyUtilityTool.EVERYDAY) }
   var showGuideDialog by remember { mutableStateOf(false) }
 
   val isWorkspaceEntered = !isBooting && settings.onboardingCompleted &&
@@ -229,6 +233,7 @@ fun VuzToolApp(
           onToggleLanguage = vm::toggleLanguage,
           onGoogleSignIn = { syncVm.signInWithGoogle(context) },
           onGoogleOneTapSignIn = { syncVm.signInWithGoogle(context, useOneTapFallback = true) },
+          onDismissAuthStatus = syncVm::clearGoogleAuthStatus,
           onEmailSignIn = syncVm::signInWithEmail,
           onEmailRegister = syncVm::registerWithEmail,
           onContinueOffline = vm::enterGuestOfflineMode,
@@ -431,7 +436,10 @@ fun VuzToolApp(
                   onRefreshLicense = vm::refreshLicense,
                   onTransferDevice = vm::transferDevice,
                   onMarkNotifsRead = vm::markNotificationsRead,
-                  onOpenDevStudio = { currentDest = MainDestination.DEV_STUDIO },
+                  onOpenDevStudio = { tab ->
+                    pendingStudioTab = tab
+                    currentDest = MainDestination.DEV_STUDIO
+                  },
                   availableUpdate = availableUpdate,
                   onOpenUpdateDialog = vm::showUpdateDialog,
                 )
@@ -439,6 +447,20 @@ fun VuzToolApp(
                 MainDestination.DEV_STUDIO -> DevStudioAndEcosystemScreen(
                   language = language,
                   onShowBanner = vm::postBanner,
+                  initialTab = pendingStudioTab,
+                  prefillCode = pendingStudioCode,
+                  prefillCodeLang = pendingStudioLang,
+                  prefillFileName = pendingStudioFile,
+                  onConsumeStudioPrefill = {
+                    pendingStudioTab = null
+                    pendingStudioCode = null
+                    pendingStudioLang = null
+                    pendingStudioFile = null
+                  },
+                  onAskAiWithContext = { prompt ->
+                    pendingAiPrompt = prompt
+                    currentDest = MainDestination.AI
+                  },
                 )
 
                 MainDestination.PERSONAL -> PersonalScreen(
@@ -463,6 +485,7 @@ fun VuzToolApp(
                   onSetMonthlyBudget = syncVm::setMonthlyBudget,
                   onSaveClipboardSnippet = syncVm::saveClipboardSnippet,
                   onClearClipboardHistory = syncVm::clearClipboardHistory,
+                  onShowBanner = vm::postBanner,
                 )
 
                 MainDestination.TOOLS -> ToolCenterScreen(
@@ -497,6 +520,17 @@ fun VuzToolApp(
                   onClearChat = vm::clearAiChat,
                   onSaveProvider = vm::saveAiProvider,
                   onTestProvider = vm::testAiProvider,
+                  onOpenCodeInStudio = { code, codeLang, fileName ->
+                    pendingStudioTab = StudioTab.EDITOR
+                    pendingStudioCode = code
+                    pendingStudioLang = codeLang
+                    pendingStudioFile = fileName
+                    currentDest = MainDestination.DEV_STUDIO
+                  },
+                  onOpenDevStudio = {
+                    pendingStudioTab = StudioTab.EDITOR
+                    currentDest = MainDestination.DEV_STUDIO
+                  },
                 )
 
                 MainDestination.PROFILE -> key(firebaseUser?.uid) {
@@ -617,18 +651,32 @@ fun VuzToolApp(
             }
 
             if (!useRail) {
-              NavigationBar(
-                containerColor = SurfaceDark,
-                windowInsets = WindowInsets(0, 0, 0, 0),
+              Surface(
+                color = SurfaceDark,
+                tonalElevation = 4.dp,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceBorder.copy(alpha = 0.7f)),
               ) {
-                barDestinations.forEach { d ->
-                  NavigationBarItem(
-                    selected = currentDest == d,
-                    onClick = { currentDest = d },
-                    icon = { Icon(d.icon, contentDescription = destLabel(d)) },
-                    label = { Text(destLabel(d), maxLines = 1, style = MaterialTheme.typography.labelSmall) },
-                    modifier = Modifier.testTag("nav_${d.route}"),
-                  )
+                NavigationBar(
+                  containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                  windowInsets = WindowInsets(0, 0, 0, 0),
+                ) {
+                  barDestinations.forEach { d ->
+                    NavigationBarItem(
+                      selected = currentDest == d,
+                      onClick = { currentDest = d },
+                      colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = NeonCyan,
+                        selectedTextColor = NeonCyan,
+                        indicatorColor = ElectricPurple.copy(alpha = 0.24f),
+                        unselectedIconColor = TextSecondary,
+                        unselectedTextColor = TextMuted,
+                      ),
+                      icon = { Icon(d.icon, contentDescription = destLabel(d)) },
+                      label = { Text(destLabel(d), maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                      modifier = Modifier.testTag("nav_${d.route}"),
+                    )
+                  }
                 }
               }
             }

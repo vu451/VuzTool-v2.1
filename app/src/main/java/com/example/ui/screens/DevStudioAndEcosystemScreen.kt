@@ -46,7 +46,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-private enum class StudioTab(val labelVi: String, val labelEn: String) {
+enum class StudioTab(val labelVi: String, val labelEn: String) {
   ECOSYSTEM("Hệ sinh thái", "Ecosystem"),
   EDITOR("Code", "Code"),
   LOGCAT_API("Log/API", "Log/API"),
@@ -58,10 +58,24 @@ private enum class StudioTab(val labelVi: String, val labelEn: String) {
 fun DevStudioAndEcosystemScreen(
   language: AppLanguage,
   onShowBanner: (String) -> Unit,
+  initialTab: StudioTab? = null,
+  prefillCode: String? = null,
+  prefillCodeLang: String? = null,
+  prefillFileName: String? = null,
+  onConsumeStudioPrefill: () -> Unit = {},
+  onAskAiWithContext: (prompt: String) -> Unit = {},
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  var activeTab by remember { mutableStateOf(StudioTab.ECOSYSTEM) }
+  var activeTab by remember { mutableStateOf(initialTab ?: StudioTab.ECOSYSTEM) }
+
+  LaunchedEffect(initialTab, prefillCode) {
+    if (initialTab != null) {
+      activeTab = initialTab
+    } else if (!prefillCode.isNullOrBlank()) {
+      activeTab = StudioTab.EDITOR
+    }
+  }
 
   Column(
     modifier = Modifier
@@ -91,8 +105,22 @@ fun DevStudioAndEcosystemScreen(
 
     when (activeTab) {
       StudioTab.ECOSYSTEM -> EcosystemPowerPanel(language = language, context = context, onShowBanner = onShowBanner)
-      StudioTab.EDITOR -> MiniCodeEditorPanel(language = language, context = context, onShowBanner = onShowBanner)
-      StudioTab.LOGCAT_API -> LogcatAndApiTesterPanel(language = language, context = context, onShowBanner = onShowBanner)
+      StudioTab.EDITOR -> MiniCodeEditorPanel(
+        language = language,
+        context = context,
+        onShowBanner = onShowBanner,
+        prefillCode = prefillCode,
+        prefillCodeLang = prefillCodeLang,
+        prefillFileName = prefillFileName,
+        onConsumePrefill = onConsumeStudioPrefill,
+        onAskAiWithContext = onAskAiWithContext,
+      )
+      StudioTab.LOGCAT_API -> LogcatAndApiTesterPanel(
+        language = language,
+        context = context,
+        onShowBanner = onShowBanner,
+        onAskAiWithContext = onAskAiWithContext,
+      )
       StudioTab.APK_PRIVACY -> ApkAndExifPrivacyPanel(language = language, context = context, scope = scope, onShowBanner = onShowBanner)
       StudioTab.HARDWARE -> HardwareDiagnosticsPanel(language = language, onShowBanner = onShowBanner)
     }
@@ -341,6 +369,11 @@ private fun MiniCodeEditorPanel(
   language: AppLanguage,
   context: Context,
   onShowBanner: (String) -> Unit,
+  prefillCode: String? = null,
+  prefillCodeLang: String? = null,
+  prefillFileName: String? = null,
+  onConsumePrefill: () -> Unit = {},
+  onAskAiWithContext: (String) -> Unit = {},
 ) {
   var codeLang by remember { mutableStateOf("Python") }
   var fileName by remember { mutableStateOf("vuz_script.py") }
@@ -350,6 +383,17 @@ private fun MiniCodeEditorPanel(
     )
   }
   var showHighlightPreview by remember { mutableStateOf(false) }
+  var evalOutput by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(prefillCode, prefillCodeLang, prefillFileName) {
+    if (!prefillCode.isNullOrBlank()) {
+      code = prefillCode
+      if (!prefillCodeLang.isNullOrBlank()) codeLang = prefillCodeLang
+      if (!prefillFileName.isNullOrBlank()) fileName = prefillFileName
+      evalOutput = null
+      onConsumePrefill()
+    }
+  }
 
   val exportLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("text/plain")
@@ -443,13 +487,69 @@ private fun MiniCodeEditorPanel(
       )
     }
 
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    // AI Code Assistant Connection Row
+    Surface(
+      color = SurfaceElevated,
+      shape = RoundedCornerShape(14.dp),
+      border = BorderStroke(1.dp, ElectricPurple.copy(alpha = 0.45f)),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = ElectricPurple, modifier = Modifier.size(16.dp))
+          Text(
+            VuzStrings.t(language, "Kết nối Trợ lý AI cho đoạn code này", "AI Code Copilot"),
+            style = MaterialTheme.typography.labelMedium,
+            color = TextPrimary,
+            fontWeight = FontWeight.SemiBold,
+          )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+          FilledTonalButton(
+            onClick = {
+              onAskAiWithContext(
+                "Hãy tìm lỗi, tối ưu và trả về code $codeLang hoàn chỉnh trong ```${codeLang.lowercase()} ``` cho tệp $fileName:\n```${codeLang.lowercase()}\n$code\n```"
+              )
+            },
+            modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("studio_ai_fix_code_button"),
+          ) {
+            Text(VuzStrings.t(language, "AI Sửa / Tối ưu", "AI Fix"), maxLines = 1)
+          }
+          OutlinedButton(
+            onClick = {
+              onAskAiWithContext(
+                "Giải thích ngắn gọn logic từng bước của đoạn code $codeLang này:\n```${codeLang.lowercase()}\n$code\n```"
+              )
+            },
+            modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("studio_ai_explain_code_button"),
+          ) {
+            Text(VuzStrings.t(language, "AI Giải thích", "AI Explain"), maxLines = 1)
+          }
+        }
+      }
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
       Button(
+        onClick = {
+          evalOutput = AiCodeBridge.evaluateLocalSnippet(codeLang, code).fold(
+            onSuccess = { it },
+            onFailure = { "ERR: ${it.message}" },
+          )
+        },
+        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBg),
+        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("studio_eval_code_button"),
+      ) {
+        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(VuzStrings.t(language, "Chạy thử", "Run Check"), maxLines = 1)
+      }
+      OutlinedButton(
         onClick = {
           val uri = AdvancedAndroidTools.exportTextToSandboxUri(context, fileName, code)
           onShowBanner(if (uri != null) "Saved $fileName to sandbox" else "Save failed")
         },
-        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+        modifier = Modifier.heightIn(min = 48.dp),
       ) {
         Text(VuzStrings.t(language, "Lưu", "Save"))
       }
@@ -465,7 +565,7 @@ private fun MiniCodeEditorPanel(
             exportLauncher.launch(fileName)
           }
         },
-        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+        modifier = Modifier.heightIn(min = 48.dp),
       ) {
         Text(if (codeLang == "JSON") "Format" else "Export")
       }
@@ -478,10 +578,18 @@ private fun MiniCodeEditorPanel(
           val (_, msg) = PrivilegeAndTermuxBridge.launchTermuxCommand(context, arguments = arrayOf("-lc", cmd))
           onShowBanner(msg)
         },
-        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+        modifier = Modifier.heightIn(min = 48.dp),
       ) {
         Text("Termux")
       }
+    }
+
+    evalOutput?.let { out ->
+      TerminalOutputBox(
+        title = "On-Device Sandbox ($codeLang)",
+        lines = emptyList(),
+        rawOutput = out,
+      )
     }
     Spacer(Modifier.height(16.dp))
   }
@@ -514,6 +622,7 @@ private fun LogcatAndApiTesterPanel(
   language: AppLanguage,
   context: Context,
   onShowBanner: (String) -> Unit,
+  onAskAiWithContext: (String) -> Unit = {},
 ) {
   var showApiTester by remember { mutableStateOf(false) }
   var logLevel by remember { mutableStateOf("I") }
@@ -552,6 +661,15 @@ private fun LogcatAndApiTesterPanel(
           modifier = Modifier.size(48.dp),
         ) {
           Icon(Icons.Filled.Refresh, contentDescription = "Refresh Logcat", tint = NeonCyan)
+        }
+        IconButton(
+          onClick = {
+            val snippet = logLines.takeLast(25).joinToString("\n")
+            onAskAiWithContext("Phân tích nguyên nhân và cách sửa các dòng Logcat Android sau:\n```\n$snippet\n```")
+          },
+          modifier = Modifier.size(48.dp),
+        ) {
+          Icon(Icons.Filled.AutoAwesome, contentDescription = "AI Analyze Logcat", tint = NeonCyan)
         }
         IconButton(
           onClick = {
@@ -618,6 +736,18 @@ private fun LogcatAndApiTesterPanel(
             lines = res.headers.take(8),
             rawOutput = res.bodyPreview,
           )
+          OutlinedButton(
+            onClick = {
+              onAskAiWithContext(
+                "Phân tích HTTP response cho $method $url (Status ${res.statusCode}, Error=${res.error}):\n```json\n${res.bodyPreview.take(1200)}\n```"
+              )
+            },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+          ) {
+            Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = ElectricPurple, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(VuzStrings.t(language, "Nhờ AI phân tích Response", "Analyze Response with AI"), color = ElectricPurple)
+          }
         }
         Spacer(Modifier.height(16.dp))
       }

@@ -37,6 +37,13 @@ import com.example.ui.components.NeonBadge
 import com.example.ui.components.RiskBadge
 import com.example.ui.theme.*
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import com.example.tools.AiCodeBridge
+
 @Composable
 fun AiAssistantScreen(
   language: AppLanguage,
@@ -52,7 +59,10 @@ fun AiAssistantScreen(
   onClearChat: () -> Unit,
   onSaveProvider: (AiProvider, String?, String, String, Boolean, Boolean) -> Unit,
   onTestProvider: (String) -> Unit,
+  onOpenCodeInStudio: (code: String, codeLang: String, fileName: String) -> Unit = { _, _, _ -> },
+  onOpenDevStudio: () -> Unit = {},
 ) {
+  val context = LocalContext.current
   var mode by remember { mutableStateOf(AiMode.CHAT) }
   var input by remember { mutableStateOf("") }
   var showByokSheet by remember { mutableStateOf(false) }
@@ -73,10 +83,11 @@ fun AiAssistantScreen(
   val primaryProvider = AiProvider.fromId(activeDefault?.providerId ?: AiProvider.FIREBASE_AI.id)
 
   val quickTemplates = listOf(
+    VuzStrings.t(language, "Viết script Python:", "Write Python script:") to VuzStrings.t(language, "Viết Python", "Python Code"),
+    VuzStrings.t(language, "Viết hàm Kotlin:", "Write Kotlin code:") to VuzStrings.t(language, "Viết Kotlin", "Kotlin Code"),
     VuzStrings.t(language, "Tóm tắt:", "Summarize:") to VuzStrings.t(language, "Tóm tắt", "Summarize"),
     VuzStrings.t(language, "Giải thích ngắn gọn:", "Explain briefly:") to VuzStrings.t(language, "Giải thích", "Explain"),
     VuzStrings.t(language, "Lập kế hoạch 5 bước:", "5-step plan:") to VuzStrings.t(language, "Kế hoạch", "Plan"),
-    VuzStrings.t(language, "Hướng dẫn kiểm tra DNS/SSL", "DNS/SSL check guide") to VuzStrings.t(language, "Hướng dẫn", "Guide"),
   )
 
   Column(
@@ -114,7 +125,16 @@ fun AiAssistantScreen(
           color = NeonCyan,
         )
       }
-      Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+      Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(
+          onClick = onOpenDevStudio,
+          modifier = Modifier.heightIn(min = 48.dp).testTag("ai_header_open_studio_button"),
+          contentPadding = PaddingValues(horizontal = 10.dp),
+        ) {
+          Icon(Icons.Filled.Code, contentDescription = null, modifier = Modifier.size(16.dp), tint = NeonCyan)
+          Spacer(Modifier.width(4.dp))
+          Text("Code", color = NeonCyan)
+        }
         OutlinedButton(
           onClick = {
             initialSheetProvider = primaryProvider
@@ -205,6 +225,55 @@ fun AiAssistantScreen(
               style = if (msg.mode == AiMode.TERMINAL.name && !isUser) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodyMedium,
               color = if (msg.mode == AiMode.TERMINAL.name && !isUser) EmeraldSuccess else TextPrimary,
             )
+
+            if (!isUser) {
+              val codeBlocks = remember(msg.content) { AiCodeBridge.extractCodeBlocks(msg.content) }
+              codeBlocks.forEachIndexed { bIdx, block ->
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                  color = ObsidianBg,
+                  shape = RoundedCornerShape(12.dp),
+                  border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      NeonBadge("${block.language} • ${block.suggestedFileName}", NeonCyan)
+                      Text("${block.code.lines().size} lines", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    }
+                    Text(
+                      text = block.code.lines().take(5).joinToString("\n"),
+                      style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                      color = TextSecondary,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                      Button(
+                        onClick = { onOpenCodeInStudio(block.code, block.language, block.suggestedFileName) },
+                        colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBg),
+                        modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("ai_open_in_studio_button_$bIdx"),
+                      ) {
+                        Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(VuzStrings.t(language, "Mở trong Code Studio", "Open in Code Studio"), maxLines = 1)
+                      }
+                      OutlinedButton(
+                        onClick = {
+                          val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                          cm.setPrimaryClip(ClipData.newPlainText("ai_code", block.code))
+                        },
+                        modifier = Modifier.heightIn(min = 42.dp),
+                      ) {
+                        Icon(Icons.Filled.ContentCopy, contentDescription = "Copy code", modifier = Modifier.size(16.dp))
+                      }
+                    }
+                  }
+                }
+              }
+            }
 
             if (!isUser && (msg.content.contains("App Check", ignoreCase = true) || msg.content.contains("API Key", ignoreCase = true))) {
               Spacer(Modifier.height(8.dp))

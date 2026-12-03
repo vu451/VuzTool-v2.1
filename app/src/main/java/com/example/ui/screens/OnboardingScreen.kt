@@ -29,7 +29,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import com.example.R
 import com.example.data.model.AppLanguage
+import com.example.ui.components.AutonovaGradientPillButton
 import com.example.ui.components.CyberCard
 import com.example.ui.components.LanguageToggleButton
 import com.example.ui.components.NeonBadge
@@ -58,13 +63,13 @@ fun OnboardingScreen(
 ) {
   val pages = listOf(
     OnboardingPage(
-      badge = "DAILY + TOOLS",
-      titleVi = "Tiện ích & 67 công cụ",
-      titleEn = "Daily & 67 Pro Tools",
-      descVi = "Ghi chú, việc làm, chi tiêu, máy tính, QR trong một ứng dụng.",
-      descEn = "Notes, to-dos, budget, calculator, and QR in one workspace.",
-      highlightsVi = listOf("Kho ghi chú AES-GCM", "Ngân sách & nhắc việc", "Quét QR & Máy tính"),
-      highlightsEn = listOf("AES-GCM Vault Notes", "Budget & Reminders", "QR Scanner & Calculator"),
+      badge = "DAILY + 73 TOOLS",
+      titleVi = "Tiện ích & 73 công cụ",
+      titleEn = "Daily & 73 Pro Tools",
+      descVi = "Ghi chú, việc làm, chi tiêu, đèn pin, chia bill và QR trong một ứng dụng.",
+      descEn = "Notes, to-dos, budget, flashlight, bill splitter, and QR in one workspace.",
+      highlightsVi = listOf("Kho ghi chú AES-GCM", "Ngân sách, Lịch & Nhắc việc", "Quét QR, Đèn pin & Máy tính"),
+      highlightsEn = listOf("AES-GCM Vault Notes", "Budget, Calendar & Reminders", "QR Scanner, Torch & Calc"),
       icon = Icons.Filled.Widgets,
       accent = NeonCyan,
     ),
@@ -144,36 +149,48 @@ fun OnboardingScreen(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
       ) {
-        Box(
-          modifier = Modifier.size(136.dp).scale(iconScale),
-          contentAlignment = Alignment.Center,
-        ) {
-          Canvas(modifier = Modifier.fillMaxSize()) {
-            drawCircle(
-              brush = Brush.radialGradient(
-                colors = listOf(page.accent.copy(alpha = 0.22f), Color.Transparent),
-              ),
-              radius = size.minDimension / 2f,
-            )
-            drawCircle(
-              color = page.accent.copy(alpha = 0.4f),
-              radius = size.minDimension / 2.4f,
-              style = Stroke(width = 2.5.dp.toPx()),
-              center = Offset(size.width / 2f, size.height / 2f),
-            )
-          }
-          Surface(
-            color = SurfaceElevated,
-            shape = CircleShape,
-            modifier = Modifier.size(76.dp),
+        if (pageIndex == 0) {
+          Image(
+            painter = painterResource(id = R.drawable.img_autonova_hero_1796306557017),
+            contentDescription = "Vuz Tool AI Illustration",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(176.dp)
+              .clip(RoundedCornerShape(22.dp)),
+          )
+        } else {
+          Box(
+            modifier = Modifier.size(136.dp).scale(iconScale),
+            contentAlignment = Alignment.Center,
           ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector = page.icon,
-                contentDescription = null,
-                tint = page.accent,
-                modifier = Modifier.size(40.dp),
+            Canvas(modifier = Modifier.fillMaxSize()) {
+              drawCircle(
+                brush = Brush.radialGradient(
+                  colors = listOf(page.accent.copy(alpha = 0.22f), Color.Transparent),
+                ),
+                radius = size.minDimension / 2f,
               )
+              drawCircle(
+                color = page.accent.copy(alpha = 0.4f),
+                radius = size.minDimension / 2.4f,
+                style = Stroke(width = 2.5.dp.toPx()),
+                center = Offset(size.width / 2f, size.height / 2f),
+              )
+            }
+            Surface(
+              color = SurfaceElevated,
+              shape = CircleShape,
+              modifier = Modifier.size(76.dp),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  imageVector = page.icon,
+                  contentDescription = null,
+                  tint = page.accent,
+                  modifier = Modifier.size(40.dp),
+                )
+              }
             }
           }
         }
@@ -243,8 +260,12 @@ fun OnboardingScreen(
     }
 
     val isLast = pagerState.currentPage == pages.lastIndex
-    val btnColor by animateColorAsState(if (isLast) NeonCyan else SurfaceElevated, label = "ob_btn_c")
-    Button(
+    AutonovaGradientPillButton(
+      text = if (isLast) {
+        VuzStrings.t(language, "Bắt đầu ngay", "Get Started")
+      } else {
+        VuzStrings.t(language, "Tiếp tục", "Next")
+      },
       onClick = {
         if (isLast) {
           onFinish()
@@ -253,25 +274,8 @@ fun OnboardingScreen(
         }
       },
       modifier = Modifier
-        .fillMaxWidth()
         .widthIn(max = 560.dp)
-        .height(52.dp)
         .testTag("onboarding_primary_button"),
-      colors = ButtonDefaults.buttonColors(
-        containerColor = btnColor,
-        contentColor = if (isLast) ObsidianBg else TextPrimary,
-      ),
-    ) {
-      Text(
-        text = if (isLast) {
-          VuzStrings.t(language, "Bắt đầu", "Get Started")
-        } else {
-          VuzStrings.t(language, "Tiếp", "Next")
-        },
-        fontWeight = FontWeight.Bold,
-      )
-      Spacer(Modifier.width(8.dp))
-      Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
-    }
+    )
   }
 }

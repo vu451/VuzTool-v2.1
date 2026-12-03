@@ -49,7 +49,7 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 enum class PersonalTab { NOTES, TODOS, EXPENSES, UTILITIES }
-enum class DailyUtilityTool { CALCULATOR, UNIT, TIMER, QR, CLIPBOARD }
+enum class DailyUtilityTool { CALCULATOR, UNIT, TIMER, QR, CLIPBOARD, EVERYDAY }
 
 @Composable
 fun PersonalScreen(
@@ -74,6 +74,7 @@ fun PersonalScreen(
   onSetMonthlyBudget: (Long) -> Unit,
   onSaveClipboardSnippet: (String) -> Unit,
   onClearClipboardHistory: () -> Unit,
+  onShowBanner: (String) -> Unit = {},
 ) {
   var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
   var selectedUtility by remember(initialUtility) { mutableStateOf(initialUtility) }
@@ -143,6 +144,7 @@ fun PersonalScreen(
           item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               val utilList = listOf(
+                DailyUtilityTool.EVERYDAY to VuzStrings.t(language, "Đèn pin & Bill", "Torch & Bill"),
                 DailyUtilityTool.CALCULATOR to VuzStrings.t(language, "Máy tính", "Calculator"),
                 DailyUtilityTool.UNIT to VuzStrings.t(language, "Đổi đơn vị", "Units"),
                 DailyUtilityTool.TIMER to VuzStrings.t(language, "Bấm giờ", "Timer"),
@@ -165,6 +167,10 @@ fun PersonalScreen(
               label = "daily_util_anim",
             ) { util ->
               when (util) {
+                DailyUtilityTool.EVERYDAY -> com.example.tools.EverydayLifeUtilityCard(
+                  language = language,
+                  onShowBanner = onShowBanner,
+                )
                 DailyUtilityTool.CALCULATOR -> CalculatorUtilityCard(language)
                 DailyUtilityTool.UNIT -> UnitConverterUtilityCard(language)
                 DailyUtilityTool.TIMER -> TimerAndStopwatchCard(language)

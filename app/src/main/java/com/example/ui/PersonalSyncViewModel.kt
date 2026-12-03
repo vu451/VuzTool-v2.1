@@ -128,6 +128,7 @@ class PersonalSyncViewModel @JvmOverloads constructor(
   }
 
   fun clearMessage() { _messageBanner.value = null }
+  fun clearGoogleAuthStatus() { _googleAuthStatus.value = null }
 
   fun decodeNote(note: PersonalNoteEntity): String = personalRepo.decodeNoteContent(note)
 
@@ -374,12 +375,11 @@ class PersonalSyncViewModel @JvmOverloads constructor(
           val msg = if (err is CancelledAuthException) {
             val detail = err.detail?.takeIf { it.isNotBlank() } ?: "Cửa sổ Google tự đóng"
             val shaLine = err.apkSha1?.let { "\nSHA-1 APK: $it" } ?: ""
-            "Google Sign-In bị hủy/chặn ($detail). Thử nút One Tap bên dưới hoặc kiểm tra SHA-1.$shaLine"
+            "Google Sign-In chưa hoàn tất ($detail).$shaLine"
           } else {
             err.localizedMessage ?: "Đăng nhập Google thất bại."
           }
           _googleAuthStatus.value = msg
-          _messageBanner.value = msg
         },
       )
     }
@@ -400,9 +400,7 @@ class PersonalSyncViewModel @JvmOverloads constructor(
         },
         onFailure = { err ->
           _googleAuthInProgress.value = false
-          val msg = err.localizedMessage ?: "Đăng nhập Email thất bại."
-          _googleAuthStatus.value = msg
-          _messageBanner.value = msg
+          _googleAuthStatus.value = err.localizedMessage ?: "Đăng nhập Email thất bại."
         },
       )
     }
@@ -424,9 +422,7 @@ class PersonalSyncViewModel @JvmOverloads constructor(
         },
         onFailure = { err ->
           _googleAuthInProgress.value = false
-          val msg = err.localizedMessage ?: "Đăng ký Email thất bại."
-          _googleAuthStatus.value = msg
-          _messageBanner.value = msg
+          _googleAuthStatus.value = err.localizedMessage ?: "Đăng ký Email thất bại."
         },
       )
     }

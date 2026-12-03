@@ -7,10 +7,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,6 +25,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -49,9 +53,9 @@ fun VuzLogoHeader(
       contentDescription = "Vuz Tool Gear+V Logo",
       contentScale = ContentScale.Crop,
       modifier = Modifier
-        .size(40.dp)
-        .clip(RoundedCornerShape(10.dp))
-        .border(1.dp, NeonCyan.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
+        .size(38.dp)
+        .clip(RoundedCornerShape(11.dp))
+        .border(1.dp, ElectricPurple.copy(alpha = 0.65f), RoundedCornerShape(11.dp)),
     )
     Column {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -107,26 +111,198 @@ fun LanguageToggleButton(
   onToggle: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  OutlinedButton(
+  Surface(
     onClick = onToggle,
     modifier = modifier
-      .heightIn(min = 48.dp)
+      .heightIn(min = 42.dp)
       .testTag("language_toggle_button"),
+    shape = RoundedCornerShape(50),
+    color = SurfaceElevated,
     border = BorderStroke(1.dp, SurfaceBorder),
-    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
   ) {
-    Icon(
-      imageVector = Icons.Filled.Translate,
-      contentDescription = "Switch Language",
-      tint = NeonCyan,
-      modifier = Modifier.size(16.dp),
-    )
-    Spacer(Modifier.width(5.dp))
-    Text(
-      text = language.label,
-      style = MaterialTheme.typography.labelMedium,
-      color = TextPrimary,
-    )
+    Row(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Filled.Translate,
+        contentDescription = "Switch Language",
+        tint = NeonCyan,
+        modifier = Modifier.size(16.dp),
+      )
+      Text(
+        text = language.label,
+        style = MaterialTheme.typography.labelMedium,
+        color = TextPrimary,
+        fontWeight = FontWeight.SemiBold,
+      )
+    }
+  }
+}
+
+@Composable
+fun AutonovaGradientPillButton(
+  text: String,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  isLoading: Boolean = false,
+  leadingIcon: ImageVector? = null,
+) {
+  val pillShape = RoundedCornerShape(50)
+  val brush = if (enabled) {
+    Brush.horizontalGradient(listOf(ElectricPurple, ElectricPurpleDim.copy(alpha = 0.95f), NeonCyanDim))
+  } else {
+    Brush.horizontalGradient(listOf(SurfaceElevated, SurfaceElevated))
+  }
+  Surface(
+    modifier = modifier
+      .fillMaxWidth()
+      .heightIn(min = 54.dp)
+      .clip(pillShape)
+      .background(brush)
+      .clickable(enabled = enabled && !isLoading, onClick = onClick),
+    color = Color.Transparent,
+    shape = pillShape,
+    border = BorderStroke(1.dp, if (enabled) NeonCyan.copy(alpha = 0.45f) else SurfaceBorder),
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(start = 18.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.weight(1f),
+      ) {
+        if (leadingIcon != null) {
+          Icon(
+            imageVector = leadingIcon,
+            contentDescription = null,
+            tint = TextPrimary,
+            modifier = Modifier.size(20.dp),
+          )
+        }
+        Text(
+          text = text,
+          style = MaterialTheme.typography.titleSmall,
+          color = if (enabled) TextPrimary else TextMuted,
+          fontWeight = FontWeight.Bold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      Surface(
+        shape = CircleShape,
+        color = TextPrimary,
+        modifier = Modifier.size(38.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          if (isLoading) {
+            CircularProgressIndicator(
+              modifier = Modifier.size(18.dp),
+              strokeWidth = 2.dp,
+              color = ElectricPurpleDim,
+            )
+          } else {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+              contentDescription = null,
+              tint = ObsidianBg,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun WorkflowPipelineCard(
+  badge: String,
+  title: String,
+  subtitle: String,
+  actionLabel: String,
+  leftIcon: ImageVector,
+  centerIcon: ImageVector,
+  rightIcon: ImageVector,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    onClick = onClick,
+    modifier = modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(22.dp),
+    color = SurfaceDark,
+    border = BorderStroke(1.dp, ElectricPurple.copy(alpha = 0.4f)),
+  ) {
+    Column(modifier = Modifier.padding(16.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        NeonBadge(text = badge, color = ElectricPurple)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+          Text(actionLabel, style = MaterialTheme.typography.labelMedium, color = NeonCyan, fontWeight = FontWeight.SemiBold)
+          Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(15.dp))
+        }
+      }
+      Spacer(Modifier.height(12.dp))
+      Surface(
+        color = VioletDeep.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, SurfaceBorder),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 14.dp, horizontal = 18.dp),
+          contentAlignment = Alignment.Center,
+        ) {
+          Canvas(modifier = Modifier.fillMaxWidth().height(2.dp)) {
+            drawLine(
+              brush = Brush.horizontalGradient(listOf(ElectricPurple, NeonCyan, ElectricPurple)),
+              start = Offset(0f, size.height / 2f),
+              end = Offset(size.width, size.height / 2f),
+              strokeWidth = 2.dp.toPx(),
+              pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
+            )
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Surface(shape = CircleShape, color = SurfaceElevated, border = BorderStroke(1.dp, SurfaceBorder), modifier = Modifier.size(40.dp)) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(leftIcon, contentDescription = null, tint = ElectricPurple, modifier = Modifier.size(20.dp))
+              }
+            }
+            Surface(shape = CircleShape, color = NeonCyan.copy(alpha = 0.16f), border = BorderStroke(1.5.dp, NeonCyan), modifier = Modifier.size(50.dp)) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(centerIcon, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(26.dp))
+              }
+            }
+            Surface(shape = CircleShape, color = SurfaceElevated, border = BorderStroke(1.dp, SurfaceBorder), modifier = Modifier.size(40.dp)) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(rightIcon, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(20.dp))
+              }
+            }
+          }
+        }
+      }
+      Spacer(Modifier.height(12.dp))
+      Text(title, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
+      Spacer(Modifier.height(2.dp))
+      Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+    }
   }
 }
 
@@ -141,12 +317,12 @@ fun CyberCard(
       .fillMaxWidth()
       .animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)),
     color = SurfaceDark,
-    shape = RoundedCornerShape(16.dp),
-    border = BorderStroke(1.dp, accentColor.copy(alpha = if (accentColor == SurfaceBorder) 0.7f else 0.3f)),
+    shape = RoundedCornerShape(20.dp),
+    border = BorderStroke(1.dp, accentColor.copy(alpha = if (accentColor == SurfaceBorder) 0.72f else 0.36f)),
     tonalElevation = 1.dp,
   ) {
     Column(
-      modifier = Modifier.padding(14.dp),
+      modifier = Modifier.padding(15.dp),
       content = content,
     )
   }
@@ -160,15 +336,16 @@ fun NeonBadge(
 ) {
   Surface(
     modifier = modifier,
-    color = color.copy(alpha = 0.12f),
-    shape = RoundedCornerShape(6.dp),
-    border = BorderStroke(1.dp, color.copy(alpha = 0.28f)),
+    color = color.copy(alpha = 0.14f),
+    shape = RoundedCornerShape(50),
+    border = BorderStroke(1.dp, color.copy(alpha = 0.34f)),
   ) {
     Text(
       text = text,
       style = MaterialTheme.typography.labelSmall,
       color = color,
-      modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+      fontWeight = FontWeight.SemiBold,
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
     )
@@ -260,7 +437,7 @@ fun TerminalOutputBox(
       .fillMaxWidth()
       .animateContentSize(animationSpec = spring(dampingRatio = 0.85f)),
     color = ObsidianBg,
-    shape = RoundedCornerShape(12.dp),
+    shape = RoundedCornerShape(14.dp),
     border = BorderStroke(1.dp, SurfaceBorder),
   ) {
     Column(modifier = Modifier.padding(12.dp)) {
@@ -375,4 +552,3 @@ fun TelemetrySparkline(
     }
   }
 }
-

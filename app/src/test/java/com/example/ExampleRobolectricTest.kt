@@ -18,4 +18,15 @@ class ExampleRobolectricTest {
     val appName = context.getString(R.string.app_name)
     assertEquals("Vuz Tool", appName)
   }
+
+  @Test
+  fun `ai code bridge validates json and device health snapshot reads cleanly`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val jsonRes = com.example.tools.AiCodeBridge.evaluateLocalSnippet("JSON", "{\"app\":\"vuz\",\"ver\":2}")
+    org.junit.Assert.assertTrue(jsonRes.isSuccess)
+    org.junit.Assert.assertTrue(jsonRes.getOrThrow().contains("2 keys"))
+
+    val health = com.example.tools.HardwareTorchHelper.readEverydayHealth(context)
+    org.junit.Assert.assertTrue(health.totalStorageGb >= 0.0)
+  }
 }

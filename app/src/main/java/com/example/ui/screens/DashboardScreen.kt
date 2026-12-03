@@ -8,11 +8,13 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -22,8 +24,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -37,6 +42,7 @@ import com.example.data.local.ToolHistoryEntity
 import com.example.data.model.*
 import com.example.data.remote.AppUpdateInfo
 import com.example.data.remote.NetworkStatus
+import com.example.tools.HardwareTorchHelper
 import com.example.tools.ToolDefinitions
 import com.example.ui.components.*
 import com.example.ui.theme.*
@@ -46,9 +52,11 @@ import java.util.Date
 import java.util.Locale
 
 private data class QuickShortcut(
+  val groupKey: String,
   val titleVi: String,
   val titleEn: String,
   val icon: ImageVector,
+  val accent: Color,
   val onClick: () -> Unit,
 )
 
@@ -77,11 +85,23 @@ fun DashboardScreen(
   onRefreshLicense: () -> Unit,
   onTransferDevice: () -> Unit,
   onMarkNotifsRead: () -> Unit,
-  onOpenDevStudio: () -> Unit = {},
+  onOpenDevStudio: (StudioTab?) -> Unit = {},
   availableUpdate: AppUpdateInfo? = null,
   onOpenUpdateDialog: () -> Unit = {},
 ) {
+  val context = LocalContext.current
   var quickPrompt by remember { mutableStateOf("") }
+  var selectedFeedFilter by remember { mutableStateOf("ALL") }
+  val hasFlash = remember { HardwareTorchHelper.isFlashAvailable(context) }
+  var quickTorchOn by remember { mutableStateOf(false) }
+  val deviceHealth = remember { HardwareTorchHelper.readEverydayHealth(context) }
+
+  DisposableEffect(Unit) {
+    onDispose {
+      if (quickTorchOn) HardwareTorchHelper.setTorch(context, false)
+    }
+  }
+
   val favIds = remember(toolConfigs, settings.pinnedToolIdsCsv) {
     val pinned = settings.pinnedToolIdsCsv.split(",").filter { it.isNotBlank() }
     val dbFavs = toolConfigs.filter { it.isFavorite }.map { it.toolId }
@@ -102,30 +122,43 @@ fun DashboardScreen(
     }
   }
 
-  val shortcuts = remember(onOpenPersonalTab, onOpenOnlineCenter) {
+  val shortcuts = remember(onOpenPersonalTab, onOpenOnlineCenter, onOpenDevStudio, onNavigateAi) {
     listOf(
-      QuickShortcut("Ghi chú", "Notes", Icons.Filled.EditNote) {
+      QuickShortcut("DAILY", "Đèn & Bill", "Torch & Bill", Icons.Filled.FlashlightOn, NeonCyan) {
+        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.EVERYDAY)
+      },
+      QuickShortcut("DAILY", "Ghi chú", "Notes", Icons.Filled.EditNote, ElectricPurple) {
         onOpenPersonalTab(PersonalTab.NOTES, DailyUtilityTool.CALCULATOR)
       },
-      QuickShortcut("Việc làm", "To-dos", Icons.Filled.Checklist) {
+      QuickShortcut("DAILY", "Việc làm", "To-dos", Icons.Filled.Checklist, EmeraldSuccess) {
         onOpenPersonalTab(PersonalTab.TODOS, DailyUtilityTool.CALCULATOR)
       },
-      QuickShortcut("Chi tiêu", "Budget", Icons.Filled.AccountBalanceWallet) {
+      QuickShortcut("DAILY", "Chi tiêu", "Budget", Icons.Filled.AccountBalanceWallet, AmberWarning) {
         onOpenPersonalTab(PersonalTab.EXPENSES, DailyUtilityTool.CALCULATOR)
       },
-      QuickShortcut("Máy tính", "Calc", Icons.Filled.Calculate) {
+      QuickShortcut("DAILY", "Máy tính", "Calc", Icons.Filled.Calculate, NeonCyan) {
         onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.CALCULATOR)
       },
-      QuickShortcut("Quét QR", "QR", Icons.Filled.QrCode2) {
+      QuickShortcut("DAILY", "Quét QR", "QR", Icons.Filled.QrCode2, ElectricPurple) {
         onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.QR)
       },
-      QuickShortcut("Online", "Online", Icons.Filled.Public) {
+      QuickShortcut("DEV", "Code Studio", "Code IDE", Icons.Filled.Code, NeonCyan) {
+        onOpenDevStudio(StudioTab.EDITOR)
+      },
+      QuickShortcut("DEV", "AI Copilot", "AI Hub", Icons.Filled.AutoAwesome, ElectricPurple) {
+        onNavigateAi(null)
+      },
+      QuickShortcut("NET", "Mạng & Web", "Online", Icons.Filled.Public, EmeraldSuccess) {
         onOpenOnlineCenter()
       },
-      QuickShortcut("Dev Studio", "Studio", Icons.Filled.Terminal) {
-        onOpenDevStudio()
+      QuickShortcut("SYS", "Phần cứng", "Hardware", Icons.Filled.Memory, AmberWarning) {
+        onOpenDevStudio(StudioTab.HARDWARE)
       },
     )
+  }
+
+  val visibleShortcuts = remember(shortcuts, selectedFeedFilter) {
+    if (selectedFeedFilter == "ALL") shortcuts else shortcuts.filter { it.groupKey == selectedFeedFilter }
   }
 
   LazyColumn(
@@ -136,57 +169,145 @@ fun DashboardScreen(
     verticalArrangement = Arrangement.spacedBy(12.dp),
     contentPadding = PaddingValues(vertical = 12.dp),
   ) {
-    // Compact Hero Header
+    // 1. Autonova-Style Top Greeting & Status Header
     item {
-      Box(
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(126.dp)
-          .clip(RoundedCornerShape(16.dp)),
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        Image(
-          painter = painterResource(id = R.drawable.img_vuz_hero),
-          contentDescription = "Vuz Tool",
-          contentScale = ContentScale.Crop,
-          modifier = Modifier.fillMaxSize(),
-        )
-        Box(
-          modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBg.copy(alpha = 0.56f))
-            .padding(14.dp),
+        Row(
+          modifier = Modifier.weight(1f),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          Row(
-            modifier = Modifier.align(Alignment.TopEnd),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+          Box(
+            modifier = Modifier
+              .size(44.dp)
+              .clip(CircleShape)
+              .background(
+                Brush.linearGradient(listOf(ElectricPurple, NeonCyanDim))
+              )
+              .border(1.5.dp, NeonCyan.copy(alpha = 0.6f), CircleShape),
+            contentAlignment = Alignment.Center,
           ) {
-            PulsingStatusDot(online = networkStatus.isOnline)
-            NeonBadge(
-              text = if (networkStatus.isOnline) networkStatus.transportLabel else "OFFLINE",
-              color = if (networkStatus.isOnline) EmeraldSuccess else AmberWarning,
-            )
-            if (pendingSyncCount > 0) {
-              NeonBadge(text = "$pendingSyncCount", color = NeonCyan)
-            }
-          }
-          Column(modifier = Modifier.align(Alignment.BottomStart)) {
             Text(
-              text = VuzStrings.t(language, "Chào, ${session.username}", "Hi, ${session.username}"),
-              style = MaterialTheme.typography.headlineSmall,
+              text = session.username.firstOrNull()?.uppercaseChar()?.toString() ?: "V",
+              style = MaterialTheme.typography.titleMedium,
               color = TextPrimary,
               fontWeight = FontWeight.Bold,
             )
+          }
+          Column {
             Text(
-              text = VuzStrings.t(language, "Tiện ích cá nhân • 73 Công cụ", "Daily Organizer • 73 Tools"),
-              style = MaterialTheme.typography.labelMedium,
-              color = TextSecondary,
+              text = VuzStrings.t(language, "Chào, ${session.username}", "Hello, ${session.username}"),
+              style = MaterialTheme.typography.titleLarge,
+              color = TextPrimary,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
             )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              PulsingStatusDot(online = networkStatus.isOnline)
+              Text(
+                text = buildString {
+                  append(if (networkStatus.isOnline) networkStatus.transportLabel else "OFFLINE")
+                  append(" • Pin ${deviceHealth.batteryPercent}% • ${"%.1f".format(deviceHealth.freeStorageGb)}GB")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+                maxLines = 1,
+              )
+            }
+          }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+          FilledTonalIconButton(
+            onClick = { onOpenDevStudio(StudioTab.EDITOR) },
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+              containerColor = SurfaceElevated,
+              contentColor = NeonCyan,
+            ),
+            modifier = Modifier.size(44.dp).testTag("dashboard_code_shortcut_btn"),
+          ) {
+            Icon(Icons.Filled.Terminal, contentDescription = "Code Studio", modifier = Modifier.size(20.dp))
           }
         }
       }
     }
 
+    // 2. Unified Rounded Search & Quick AI Pill (Autonova middle screen)
+    item {
+      Surface(
+        color = SurfaceDark,
+        shape = RoundedCornerShape(28.dp),
+        border = BorderStroke(1.dp, SurfaceBorder),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          OutlinedTextField(
+            value = quickPrompt,
+            onValueChange = { quickPrompt = it },
+            placeholder = {
+              Text(
+                VuzStrings.t(language, "Hỏi AI hoặc gõ yêu cầu viết code...", "Ask AI or generate code..."),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            },
+            leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = ElectricPurple) },
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+              focusedBorderColor = Color.Transparent,
+              unfocusedBorderColor = Color.Transparent,
+              focusedContainerColor = Color.Transparent,
+              unfocusedContainerColor = Color.Transparent,
+            ),
+            modifier = Modifier.weight(1f).testTag("dashboard_quick_ai_input"),
+          )
+          FilledIconButton(
+            onClick = {
+              val q = quickPrompt.trim()
+              quickPrompt = ""
+              onNavigateAi(q.ifBlank { null })
+            },
+            modifier = Modifier.size(46.dp).testTag("dashboard_quick_ai_send"),
+            colors = IconButtonDefaults.filledIconButtonColors(containerColor = ElectricPurple, contentColor = TextPrimary),
+          ) {
+            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Open AI")
+          }
+        }
+      }
+    }
+
+    // 3. Category Filter Chips (Autonova middle screen)
+    item {
+      val filters = listOf(
+        "ALL" to VuzStrings.t(language, "Tất cả", "All"),
+        "DAILY" to VuzStrings.t(language, "Đời sống", "Everyday"),
+        "DEV" to VuzStrings.t(language, "AI & Code", "AI & Code"),
+        "NET" to VuzStrings.t(language, "Mạng", "Network"),
+        "SYS" to VuzStrings.t(language, "Phần cứng", "System"),
+      )
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(filters) { (key, label) ->
+          FilterChip(
+            selected = selectedFeedFilter == key,
+            onClick = { selectedFeedFilter = key },
+            shape = RoundedCornerShape(50),
+            label = { Text(label, fontWeight = if (selectedFeedFilter == key) FontWeight.Bold else FontWeight.Normal) },
+          )
+        }
+      }
+    }
+
+    // 4. Update Available Banner
     if (availableUpdate?.hasUpdate == true) {
       item {
         CyberCard(
@@ -216,7 +337,96 @@ fun DashboardScreen(
       }
     }
 
-    // Today Metrics Row
+    // 5. Visual AI <-> Code Studio Workflow Card (Autonova Featured Node Pipeline)
+    if (selectedFeedFilter == "ALL" || selectedFeedFilter == "DEV") {
+      item {
+        WorkflowPipelineCard(
+          badge = VuzStrings.t(language, "Nổi bật • AI + Code", "Featured • AI + Code"),
+          title = VuzStrings.t(language, "Kết nối Trợ lý AI ↔ Trình lập trình", "AI Copilot ↔ Code Studio Pipeline"),
+          subtitle = VuzStrings.t(
+            language,
+            "Sinh code Python/Kotlin/JSON từ AI, mở thẳng vào Code Editor để chạy kiểm tra hoặc đẩy sang Termux.",
+            "Generate scripts with AI, send directly to Code Studio for validation, or execute in Termux.",
+          ),
+          actionLabel = VuzStrings.t(language, "Mở Studio", "Explore"),
+          leftIcon = Icons.Filled.AutoAwesome,
+          centerIcon = Icons.Filled.Code,
+          rightIcon = Icons.Filled.Terminal,
+          onClick = { onOpenDevStudio(StudioTab.EDITOR) },
+        )
+      }
+    }
+
+    // 6. Everyday Quick Controls for Normal Users (Torch + Bill Splitter + Focus)
+    if (selectedFeedFilter == "ALL" || selectedFeedFilter == "DAILY") {
+      item {
+        CyberCard(accentColor = if (quickTorchOn) NeonCyan else SurfaceBorder) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = VuzStrings.t(language, "Tiện ích nhanh hằng ngày", "Everyday Quick Controls"),
+              style = MaterialTheme.typography.titleSmall,
+              color = TextPrimary,
+              fontWeight = FontWeight.Bold,
+            )
+            TextButton(onClick = { onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.EVERYDAY) }) {
+              Text(VuzStrings.t(language, "Mở thêm", "More"), color = NeonCyan)
+            }
+          }
+          Spacer(Modifier.height(6.dp))
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(
+              onClick = {
+                if (hasFlash) {
+                  HardwareTorchHelper.setTorch(context, !quickTorchOn).onSuccess { quickTorchOn = it }
+                }
+              },
+              enabled = hasFlash,
+              colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = if (quickTorchOn) NeonCyan else SurfaceElevated,
+                contentColor = if (quickTorchOn) ObsidianBg else TextPrimary,
+              ),
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_torch_button"),
+            ) {
+              Icon(
+                if (quickTorchOn) Icons.Filled.FlashlightOn else Icons.Filled.FlashlightOff,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+              Spacer(Modifier.width(4.dp))
+              Text(
+                text = if (quickTorchOn) VuzStrings.t(language, "Tắt đèn", "Torch ON")
+                else VuzStrings.t(language, "Đèn pin", "Torch"),
+                maxLines = 1,
+              )
+            }
+            FilledTonalButton(
+              onClick = { onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.EVERYDAY) },
+              colors = ButtonDefaults.filledTonalButtonColors(containerColor = SurfaceElevated, contentColor = ElectricPurple),
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) {
+              Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text(VuzStrings.t(language, "Chia bill", "Split Bill"), maxLines = 1)
+            }
+            FilledTonalButton(
+              onClick = { onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.TIMER) },
+              colors = ButtonDefaults.filledTonalButtonColors(containerColor = SurfaceElevated, contentColor = EmeraldSuccess),
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) {
+              Icon(Icons.Filled.Timer, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text(VuzStrings.t(language, "Bấm giờ", "Timer"), maxLines = 1)
+            }
+          }
+        }
+      }
+    }
+
+    // 7. Compact Daily Metrics Row
     item {
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         CyberCard(
@@ -260,29 +470,38 @@ fun DashboardScreen(
       }
     }
 
-    // Quick Shortcuts
+    // 8. Quick Shortcuts Grid Strip
     item {
       LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(shortcuts) { sc ->
+        items(visibleShortcuts) { sc ->
           Surface(
             modifier = Modifier
               .width(96.dp)
               .clickable(onClick = sc.onClick),
             color = SurfaceDark,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(18.dp),
             border = BorderStroke(1.dp, SurfaceBorder),
           ) {
             Column(
-              modifier = Modifier.padding(10.dp),
+              modifier = Modifier.padding(12.dp),
               horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(4.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              Icon(sc.icon, contentDescription = null, tint = NeonCyan)
+              Surface(
+                shape = CircleShape,
+                color = sc.accent.copy(alpha = 0.14f),
+                modifier = Modifier.size(36.dp),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(sc.icon, contentDescription = null, tint = sc.accent, modifier = Modifier.size(18.dp))
+                }
+              }
               Text(
                 text = VuzStrings.t(language, sc.titleVi, sc.titleEn),
                 style = MaterialTheme.typography.labelMedium,
                 color = TextPrimary,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
             }
           }
@@ -322,36 +541,6 @@ fun DashboardScreen(
       }
     }
 
-    // Quick AI Input
-    item {
-      CyberCard(accentColor = SurfaceBorder) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          OutlinedTextField(
-            value = quickPrompt,
-            onValueChange = { quickPrompt = it },
-            placeholder = { Text(VuzStrings.t(language, "Hỏi nhanh Trợ lý AI...", "Ask AI Assistant...")) },
-            singleLine = true,
-            modifier = Modifier.weight(1f).testTag("dashboard_quick_ai_input"),
-          )
-          FilledIconButton(
-            onClick = {
-              val q = quickPrompt.trim()
-              quickPrompt = ""
-              onNavigateAi(q.ifBlank { null })
-            },
-            modifier = Modifier.size(52.dp).testTag("dashboard_quick_ai_send"),
-            colors = IconButtonDefaults.filledIconButtonColors(containerColor = NeonCyan, contentColor = ObsidianBg),
-          ) {
-            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Open AI")
-          }
-        }
-      }
-    }
-
     // Local License Card
     if (session.sessionToken != "workspace") {
       item {
@@ -384,7 +573,7 @@ fun DashboardScreen(
       }
     }
 
-    // Pinned Tools
+    // Pinned Tools (Updated count 73!)
     item {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -397,20 +586,20 @@ fun DashboardScreen(
           color = TextPrimary,
         )
         TextButton(onClick = onNavigateTools) {
-          Text(VuzStrings.t(language, "Tất cả (67)", "All (67)"), color = NeonCyan)
+          Text(VuzStrings.t(language, "Tất cả (73)", "All (73)"), color = NeonCyan)
         }
       }
       LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         items(favoriteTools, key = { it.id }) { tool ->
           Surface(
             modifier = Modifier
-              .width(180.dp)
+              .width(184.dp)
               .clickable { onOpenTool(tool) },
             color = SurfaceElevated,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(18.dp),
             border = BorderStroke(1.dp, SurfaceBorder),
           ) {
-            Column(modifier = Modifier.padding(12.dp)) {
+            Column(modifier = Modifier.padding(14.dp)) {
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -422,7 +611,7 @@ fun DashboardScreen(
                 )
                 RiskBadge(risk = tool.risk, lang = language)
               }
-              Spacer(Modifier.height(8.dp))
+              Spacer(Modifier.height(10.dp))
               Text(
                 text = if (language == AppLanguage.VI) tool.nameVi else tool.nameEn,
                 style = MaterialTheme.typography.titleSmall,

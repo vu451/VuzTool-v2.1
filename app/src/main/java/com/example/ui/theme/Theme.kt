@@ -34,8 +34,8 @@ private val VuzDarkColorScheme =
   )
 
 private object ColorTokens {
-  val CyanContainer = Color(0xFF142A3A)
-  val PurpleContainer = Color(0xFF1F233A)
+  val CyanContainer = Color(0xFF0E2A3C)
+  val PurpleContainer = Color(0xFF231942)
   val RedContainer = Color(0xFF361B22)
 }
 

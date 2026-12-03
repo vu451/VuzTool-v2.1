@@ -11,6 +11,7 @@ import com.example.data.remote.CloudNoteDoc
 import com.example.data.remote.CloudTodoDoc
 import com.example.data.remote.VuzServerClient
 import com.example.security.CryptoVault
+import com.example.tools.AiCodeBridge
 import com.example.tools.DailyMathAndUnitEngine
 import com.example.tools.OnlineSpeedAndWebTools
 import com.example.tools.ToolDefinitions
@@ -175,5 +176,44 @@ class VuzCoreUnitTest {
     ).toCreateMap()
     assertFalse(expMap.containsKey("id"))
     assertEquals(55000L, expMap["amountVnd"])
+  }
+
+  @Test
+  fun ai_code_bridge_extracts_blocks_evaluates_snippets_and_splits_bills() {
+    val md = """
+      Đây là script Python:
+      ```python
+      def hello(x):
+          return x * 2
+      print(hello(5))
+      ```
+      Và JSON config:
+      ```json
+      {"ok": true, "count": 2}
+      ```
+    """.trimIndent()
+    val blocks = AiCodeBridge.extractCodeBlocks(md)
+    assertEquals(2, blocks.size)
+    assertEquals("Python", blocks[0].language)
+    assertEquals("ai_script.py", blocks[0].suggestedFileName)
+    assertEquals("JSON", blocks[1].language)
+    assertEquals("ai_config.json", blocks[1].suggestedFileName)
+
+    val evalMath = AiCodeBridge.evaluateLocalSnippet("Python", "print(12*(3+2))")
+    assertTrue(evalMath.isSuccess)
+    assertTrue(evalMath.getOrThrow().contains("60"))
+
+    val evalPy = AiCodeBridge.evaluateLocalSnippet("Python", "def calc(n):\n    return n + 1")
+    assertTrue(evalPy.isSuccess)
+    assertTrue(evalPy.getOrThrow().contains("calc"))
+
+    val badBrackets = AiCodeBridge.checkBalancedBrackets("fun a() { return [1, 2 }")
+    assertNotNull(badBrackets)
+
+    val split = AiCodeBridge.calculateBillSplit(amount = 400000.0, discountPercent = 10.0, tipPercent = 5.0, peopleCount = 3)
+    assertEquals(40000.0, split.discountAmount, 1e-6)
+    assertEquals(18000.0, split.tipAmount, 1e-6)
+    assertEquals(378000.0, split.finalTotal, 1e-6)
+    assertEquals(126000.0, split.perPerson, 1e-6)
   }
 }
