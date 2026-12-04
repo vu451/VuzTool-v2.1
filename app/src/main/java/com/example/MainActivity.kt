@@ -47,6 +47,8 @@ import com.example.ui.components.PulsingStatusDot
 import com.example.ui.components.VuzLogoHeader
 import com.example.ui.screens.*
 import com.example.ui.theme.*
+import com.example.widget.VuzQuickWidgetProvider
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 private enum class MainDestination(val route: String, val icon: ImageVector, val showInBar: Boolean) {
@@ -64,16 +66,32 @@ private enum class MainDestination(val route: String, val icon: ImageVector, val
 }
 
 class MainActivity : ComponentActivity() {
+  private val widgetDestState = MutableStateFlow<String?>(null)
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     configureAppCheck(this, intent)
     ReminderNotifier.ensureChannel(this)
     val bridgePayload = PrivilegeAndTermuxBridge.parseBridgeDeepLink(intent?.data)
+    widgetDestState.value = intent?.getStringExtra(VuzQuickWidgetProvider.EXTRA_VUZ_DEST)
     enableEdgeToEdge()
     setContent {
       VuzToolTheme {
-        VuzToolApp(initialBridgePayload = bridgePayload)
+        val pendingWidgetDest by widgetDestState.collectAsStateWithLifecycle()
+        VuzToolApp(
+          initialBridgePayload = bridgePayload,
+          widgetDestination = pendingWidgetDest,
+          onConsumeWidgetDestination = { widgetDestState.value = null },
+        )
       }
+    }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    intent.getStringExtra(VuzQuickWidgetProvider.EXTRA_VUZ_DEST)?.let {
+      widgetDestState.value = it
     }
   }
 }
@@ -84,6 +102,8 @@ fun VuzToolApp(
   vm: VuzViewModel = viewModel(),
   syncVm: PersonalSyncViewModel = viewModel(),
   initialBridgePayload: String? = null,
+  widgetDestination: String? = null,
+  onConsumeWidgetDestination: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -128,6 +148,9 @@ fun VuzToolApp(
   val backendProbe by vm.backendProbe.collectAsStateWithLifecycle()
   val availableUpdate by vm.availableUpdate.collectAsStateWithLifecycle()
   val updateDialogVisible by vm.updateDialogVisible.collectAsStateWithLifecycle()
+  val botSummary by vm.botSummary.collectAsStateWithLifecycle()
+  val botActionStatus by vm.botActionStatus.collectAsStateWithLifecycle()
+  val botBusy by vm.botBusy.collectAsStateWithLifecycle()
 
   val allUsers by vm.allUsers.collectAsStateWithLifecycle()
   val activeSessions by vm.activeSessions.collectAsStateWithLifecycle()
@@ -180,6 +203,27 @@ fun VuzToolApp(
   LaunchedEffect(isWorkspaceEntered, networkStatus.isOnline) {
     if (isWorkspaceEntered && networkStatus.isOnline) {
       vm.checkForAppUpdate(silent = true)
+    }
+  }
+
+  LaunchedEffect(isWorkspaceEntered, widgetDestination) {
+    val destKey = widgetDestination
+    if (isWorkspaceEntered && !destKey.isNullOrBlank()) {
+      when (destKey) {
+        VuzQuickWidgetProvider.DEST_AI -> currentDest = MainDestination.AI
+        VuzQuickWidgetProvider.DEST_DAILY_QR -> {
+          personalTab = PersonalTab.UTILITIES
+          personalUtility = DailyUtilityTool.QR
+          currentDest = MainDestination.PERSONAL
+        }
+        VuzQuickWidgetProvider.DEST_CODE_STUDIO -> {
+          pendingStudioTab = StudioTab.EDITOR
+          currentDest = MainDestination.DEV_STUDIO
+        }
+        VuzQuickWidgetProvider.DEST_ONLINE_LAN -> currentDest = MainDestination.ONLINE
+        else -> currentDest = MainDestination.HOME
+      }
+      onConsumeWidgetDestination()
     }
   }
 
@@ -504,8 +548,10 @@ fun VuzToolApp(
                   onClearResult = vm::clearToolResult,
                   onToggleFavorite = vm::toggleFavorite,
                   onInstallPlugin = vm::installPlugin,
+                  onInstallPluginPack = vm::installPluginPack,
                   onTogglePluginTrust = vm::togglePluginTrust,
                   onRunPlugin = vm::runPlugin,
+                  onDeletePlugin = vm::deletePlugin,
                 )
 
                 MainDestination.AI -> AiAssistantScreen(
@@ -583,6 +629,15 @@ fun VuzToolApp(
                   speedTestRunning = speedTestRunning,
                   speedTestResult = speedTestResult,
                   toolRunState = toolRunState,
+                  botSummary = botSummary,
+                  botActionStatus = botActionStatus,
+                  botBusy = botBusy,
+                  onLoadBotSummary = vm::loadBotSummary,
+                  onSaveBotConfig = vm::saveBotConfig,
+                  onClearTelegramToken = vm::clearTelegramToken,
+                  onVerifyTelegramBot = vm::verifyTelegramBot,
+                  onSendTelegramAlert = vm::sendTelegramAlert,
+                  onSendWebhookAlert = vm::sendWebhookAlert,
                   onRunSpeedTest = syncVm::runSpeedTest,
                   onRunNetworkTool = vm::runTool,
                 )
@@ -650,6 +705,10 @@ fun VuzToolApp(
                   onDeleteAllPersonalData = syncVm::deleteAllPersonalData,
                   onProbeBackend = vm::probeBackend,
                   onCheckBackendOta = vm::checkBackendOta,
+                  onPinHomeWidget = {
+                    val (_, msg) = VuzQuickWidgetProvider.requestPinQuickWidget(context)
+                    vm.postBanner(msg)
+                  },
                   onSignOutGoogle = { syncVm.signOutGoogle(context) },
                   onLogout = vm::logout,
                 )

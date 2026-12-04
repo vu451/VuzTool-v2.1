@@ -22,12 +22,12 @@ import org.junit.Test
 class VuzCoreUnitTest {
 
   @Test
-  fun registry_has_73_unique_tools_across_8_categories() {
+  fun registry_has_74_unique_tools_across_8_categories() {
     val tools = ToolDefinitions.allTools
-    assertEquals(73, tools.size)
-    assertEquals(73, tools.map { it.id }.distinct().size)
+    assertEquals(74, tools.size)
+    assertEquals(74, tools.map { it.id }.distinct().size)
     assertEquals(ToolCategory.entries.toSet(), tools.map { it.category }.toSet())
-    assertEquals(14, tools.count { it.category == ToolCategory.NETWORK })
+    assertEquals(15, tools.count { it.category == ToolCategory.NETWORK })
     assertEquals(10, tools.count { it.category == ToolCategory.CYBERSECURITY })
     assertEquals(10, tools.count { it.category == ToolCategory.SYSTEM })
     assertEquals(6, tools.count { it.category == ToolCategory.AI })

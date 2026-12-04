@@ -5,11 +5,13 @@ import android.os.Build
 import com.example.core.ai.GeminiModelInfo
 import com.example.core.ai.GeminiModelRepository
 import com.example.core.common.UiState
+import com.example.core.security.BotConnectorStore
 import com.example.core.security.SecureByokStore
 import com.example.data.local.*
 import com.example.data.model.*
 import com.example.data.remote.AiCompletionResponse
 import com.example.data.remote.AiProviderClient
+import com.example.data.remote.BotWebhookClient
 import com.example.data.remote.FirebaseAiService
 import com.example.data.remote.FirebaseAiStreamEvent
 import com.example.data.remote.VuzServerClient
@@ -26,6 +28,8 @@ class VuzRepository(private val context: Context) {
   val db: VuzDatabase = VuzDatabase.getInstance(context)
   val prefs: AppPreferences = AppPreferences(context)
   val byokStore: SecureByokStore = SecureByokStore(context)
+  val botConnectorStore: BotConnectorStore = BotConnectorStore(context)
+  val botWebhookClient: BotWebhookClient = BotWebhookClient()
   val geminiModelRepo: GeminiModelRepository = GeminiModelRepository(context)
   val toolEngine: ToolEngine = ToolEngine(context)
   val aiClient: AiProviderClient = AiProviderClient(modelRepo = geminiModelRepo)
@@ -690,6 +694,31 @@ class VuzRepository(private val context: Context) {
     db.systemDao().upsertPlugin(plugin.copy(isTrusted = trust, isEnabled = trust))
     audit(actor.username, if (trust) "plugin.trust" else "plugin.untrust", plugin.id, "SHA256 verified", "INFO")
     return Result.success(Unit)
+  }
+
+  suspend fun installPluginStorePack(actor: AuthSessionState, pack: com.example.tools.PluginStorePack): Result<Unit> {
+    val sha = CryptoVault.sha256Hex(pack.workflowJson)
+    db.systemDao().upsertPlugin(
+      PluginEntity(
+        id = pack.id,
+        name = pack.nameVi,
+        version = pack.version,
+        description = pack.descriptionVi,
+        author = pack.author,
+        category = pack.category,
+        sha256 = sha,
+        workflowJson = pack.workflowJson,
+        isTrusted = true,
+        isEnabled = true,
+      )
+    )
+    audit(actor.username, "plugin.store_install", pack.id, "SHA256=${sha.take(12)}", "INFO")
+    return Result.success(Unit)
+  }
+
+  suspend fun deletePlugin(actor: AuthSessionState, pluginId: String) {
+    db.systemDao().deletePlugin(pluginId)
+    audit(actor.username, "plugin.delete", pluginId, "Removed plugin", "INFO")
   }
 
   // ==================== AI ASSISTANT & BYOK ====================

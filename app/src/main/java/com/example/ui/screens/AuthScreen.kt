@@ -128,8 +128,8 @@ fun AuthScreen(
         Text(
           text = VuzStrings.t(
             language,
-            "Trợ lý AI • Lập trình & Kết nối • 73 Tiện ích hằng ngày",
-            "AI Copilot • Dev Studio • 73 Everyday & Pro Utilities",
+            "Trợ lý AI • Lập trình & Kết nối • 74 Tiện ích hằng ngày",
+            "AI Copilot • Dev Studio • 74 Everyday & Pro Utilities",
           ),
           style = MaterialTheme.typography.bodyMedium,
           color = TextSecondary,

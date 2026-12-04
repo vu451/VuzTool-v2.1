@@ -33,6 +33,8 @@ import com.example.data.local.PluginEntity
 import com.example.data.local.ToolConfigEntity
 import com.example.data.local.ToolHistoryEntity
 import com.example.data.model.*
+import com.example.tools.PluginStoreCatalog
+import com.example.tools.PluginStorePack
 import com.example.tools.ToolDefinitions
 import com.example.ui.ToolRunUiState
 import com.example.ui.components.*
@@ -56,8 +58,10 @@ fun ToolCenterScreen(
   onClearResult: () -> Unit,
   onToggleFavorite: (String) -> Unit,
   onInstallPlugin: (String, String, String, String) -> Unit,
+  onInstallPluginPack: (PluginStorePack) -> Unit = {},
   onTogglePluginTrust: (PluginEntity) -> Unit,
   onRunPlugin: (PluginEntity, String) -> Unit,
+  onDeletePlugin: (PluginEntity) -> Unit = {},
 ) {
   var subTab by remember { mutableStateOf(ToolCenterTab.TOOLS) }
   var searchQuery by remember { mutableStateOf("") }
@@ -102,10 +106,11 @@ fun ToolCenterScreen(
       .padding(horizontal = 16.dp),
   ) {
     Spacer(Modifier.height(8.dp))
+    val totalTools = ToolDefinitions.allTools.size
     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
       val tabs = listOf(
-        ToolCenterTab.TOOLS to VuzStrings.t(language, "67 Công cụ", "67 Tools"),
-        ToolCenterTab.PLUGINS to "Plugins",
+        ToolCenterTab.TOOLS to VuzStrings.t(language, "$totalTools Công cụ", "$totalTools Tools"),
+        ToolCenterTab.PLUGINS to VuzStrings.t(language, "Plugin Store", "Plugin Store"),
         ToolCenterTab.HISTORY to VuzStrings.t(language, "Lịch sử", "History"),
         ToolCenterTab.PERMISSIONS to VuzStrings.t(language, "Quyền", "Perms"),
       )
@@ -133,7 +138,7 @@ fun ToolCenterScreen(
               }
             }
           },
-          placeholder = { Text(VuzStrings.t(language, "Tìm trong 67 công cụ...", "Search 67 tools...")) },
+          placeholder = { Text(VuzStrings.t(language, "Tìm trong $totalTools công cụ...", "Search $totalTools tools...")) },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("tool_search_input"),
         )
@@ -143,7 +148,7 @@ fun ToolCenterScreen(
             FilterChip(
               selected = selectedCategory == null && !onlyFavorites,
               onClick = { selectedCategory = null; onlyFavorites = false },
-              label = { Text(VuzStrings.t(language, "Tất cả (67)", "All (67)")) },
+              label = { Text(VuzStrings.t(language, "Tất cả ($totalTools)", "All ($totalTools)")) },
             )
           }
           item {
@@ -242,8 +247,10 @@ fun ToolCenterScreen(
           plugins = plugins,
           runState = runState,
           onInstallPlugin = onInstallPlugin,
+          onInstallPack = onInstallPluginPack,
           onToggleTrust = onTogglePluginTrust,
           onRunPlugin = onRunPlugin,
+          onDeletePlugin = onDeletePlugin,
         )
       }
 
@@ -438,39 +445,64 @@ private fun PluginManagerView(
   plugins: List<PluginEntity>,
   runState: ToolRunUiState,
   onInstallPlugin: (String, String, String, String) -> Unit,
+  onInstallPack: (PluginStorePack) -> Unit,
   onToggleTrust: (PluginEntity) -> Unit,
   onRunPlugin: (PluginEntity, String) -> Unit,
+  onDeletePlugin: (PluginEntity) -> Unit,
 ) {
   var showAdd by remember { mutableStateOf(false) }
+  var selectedStoreCategory by remember { mutableStateOf("ALL") }
   var pluginId by remember { mutableStateOf("hello_status_probe") }
   var pluginName by remember { mutableStateOf("HTTPS Status Checker") }
   var pluginDesc by remember { mutableStateOf("Declarative HTTPS probe plugin (Play-safe, zero DCL)") }
   var workflowJson by remember { mutableStateOf("{\"action\":\"http_get_status\",\"url\":\"https://{{input}}\"}") }
-  var testInput by remember { mutableStateOf("example.com") }
+  val pluginInputs = remember { mutableStateMapOf<String, String>() }
+  val installedIds = remember(plugins) { plugins.map { it.id }.toSet() }
+  val storeCategories = remember { listOf("ALL", "Developer", "Security", "Network", "Webhook") }
+  val visiblePacks = remember(selectedStoreCategory) {
+    if (selectedStoreCategory == "ALL") PluginStoreCatalog.packs
+    else PluginStoreCatalog.packs.filter { it.category == selectedStoreCategory }
+  }
 
   LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
     item {
       CyberCard(accentColor = ElectricPurple) {
-        Text(
-          text = VuzStrings.t(language, "Trình quản lý Plugin an toàn (SHA-256)", "Safe Declarative Plugin Manager (SHA-256)"),
-          style = MaterialTheme.typography.titleMedium,
-          color = TextPrimary,
-        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            text = VuzStrings.t(language, "Kho Plugin Khai Báo (Play-Safe)", "Declarative Plugin Store (Play-Safe)"),
+            style = MaterialTheme.typography.titleMedium,
+            color = TextPrimary,
+          )
+          NeonBadge("SHA-256", NeonCyan)
+        }
         Spacer(Modifier.height(4.dp))
         Text(
           text = VuzStrings.t(
             language,
-            "Plugin dùng quy trình JSON khai báo (không tải mã thực thi ngoài .dex/.so). Bắt buộc xác minh SHA-256 trước khi chạy.",
-            "Plugins use declarative JSON workflows (no external executable code loading). SHA-256 trust approval required before execution.",
+            "Cài các gói mini-app & pipeline JSON an toàn (không nạp mã .dex/.so ngoài). Tự động kiểm tra toàn vẹn SHA-256 trước khi chạy.",
+            "Install safe declarative JSON utility packs (zero external .dex/.so loading). SHA-256 verified before execution.",
           ),
           style = MaterialTheme.typography.bodySmall,
           color = TextSecondary,
         )
         Spacer(Modifier.height(10.dp))
-        Button(onClick = { showAdd = !showAdd }) {
-          Icon(Icons.Filled.Extension, contentDescription = null)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          items(storeCategories) { cat ->
+            FilterChip(
+              selected = selectedStoreCategory == cat,
+              onClick = { selectedStoreCategory = cat },
+              label = { Text(if (cat == "ALL") VuzStrings.t(language, "Tất cả", "All") else cat, style = MaterialTheme.typography.labelSmall) },
+            )
+          }
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+          onClick = { showAdd = !showAdd },
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("toggle_custom_plugin_button"),
+        ) {
+          Icon(Icons.Filled.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(8.dp))
-          Text(VuzStrings.t(language, "Thêm Plugin mới", "Install Declarative Plugin"))
+          Text(VuzStrings.t(language, "Tạo Plugin JSON tùy chỉnh", "Create Custom JSON Plugin"))
         }
         if (showAdd) {
           Spacer(Modifier.height(10.dp))
@@ -480,31 +512,121 @@ private fun PluginManagerView(
           Spacer(Modifier.height(6.dp))
           OutlinedTextField(value = pluginDesc, onValueChange = { pluginDesc = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
           Spacer(Modifier.height(6.dp))
-          OutlinedTextField(value = workflowJson, onValueChange = { workflowJson = it }, label = { Text("Workflow JSON") }, modifier = Modifier.fillMaxWidth())
+          OutlinedTextField(value = workflowJson, onValueChange = { workflowJson = it }, label = { Text("Workflow JSON") }, minLines = 2, modifier = Modifier.fillMaxWidth())
           Spacer(Modifier.height(8.dp))
-          Button(onClick = { onInstallPlugin(pluginId, pluginName, pluginDesc, workflowJson); showAdd = false }) {
+          Button(
+            onClick = { onInstallPlugin(pluginId, pluginName, pluginDesc, workflowJson); showAdd = false },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+          ) {
             Text(VuzStrings.t(language, "Lưu Plugin", "Save Plugin"))
           }
         }
       }
     }
 
-    items(plugins, key = { it.id }) { p ->
+    // Store Catalog Section
+    item {
+      Text(
+        text = VuzStrings.t(language, "Gói Tiện Ích Đề Xuất (${visiblePacks.size})", "Featured Store Packs (${visiblePacks.size})"),
+        style = MaterialTheme.typography.titleSmall,
+        color = NeonCyan,
+      )
+    }
+
+    items(visiblePacks, key = { "store_${it.id}" }) { pack ->
+      val isInstalled = pack.id in installedIds
+      CyberCard(accentColor = if (isInstalled) EmeraldSuccess.copy(alpha = 0.4f) else SurfaceBorder) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            NeonBadge(pack.category, ElectricPurple)
+            NeonBadge("v${pack.version}", NeonCyan)
+          }
+          if (isInstalled) {
+            NeonBadge(VuzStrings.t(language, "ĐÃ CÀI", "INSTALLED"), EmeraldSuccess)
+          }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+          text = if (language == AppLanguage.VI) pack.nameVi else pack.nameEn,
+          style = MaterialTheme.typography.titleMedium,
+          color = TextPrimary,
+        )
+        Text(
+          text = if (language == AppLanguage.VI) pack.descriptionVi else pack.descriptionEn,
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary,
+        )
+        Spacer(Modifier.height(8.dp))
+        Button(
+          onClick = { onInstallPack(pack) },
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("install_pack_${pack.id}"),
+        ) {
+          Icon(if (isInstalled) Icons.Filled.Refresh else Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(8.dp))
+          Text(
+            if (isInstalled) VuzStrings.t(language, "Cài lại / Cập nhật gói", "Reinstall / Update Pack")
+            else VuzStrings.t(language, "Cài đặt & Kích hoạt 1 chạm", "1-Tap Install & Enable")
+          )
+        }
+      }
+    }
+
+    if (plugins.isNotEmpty()) {
+      item {
+        Text(
+          text = VuzStrings.t(language, "Plugin Đã Cài (${plugins.size})", "Installed Plugins (${plugins.size})"),
+          style = MaterialTheme.typography.titleSmall,
+          color = ElectricPurple,
+        )
+      }
+    }
+
+    items(plugins, key = { "inst_${it.id}" }) { p ->
+      val packMeta = remember(p.id) { PluginStoreCatalog.findById(p.id) }
+      val curInput = pluginInputs[p.id] ?: (packMeta?.sampleInput ?: "example.com")
       CyberCard(accentColor = if (p.isTrusted) EmeraldSuccess else AmberWarning) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-          Text(p.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-          NeonBadge(if (p.isTrusted) "TRUSTED" else "UNTRUSTED", if (p.isTrusted) EmeraldSuccess else AmberWarning)
+          Text(p.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary, modifier = Modifier.weight(1f))
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            NeonBadge(if (p.isTrusted) "TRUSTED" else "UNTRUSTED", if (p.isTrusted) EmeraldSuccess else AmberWarning)
+            IconButton(
+              onClick = { onDeletePlugin(p) },
+              modifier = Modifier.size(48.dp).testTag("delete_plugin_${p.id}"),
+            ) {
+              Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete plugin", tint = RoseDanger)
+            }
+          }
         }
         Text(p.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         Text("SHA-256: ${p.sha256.take(24)}...", style = MaterialTheme.typography.labelSmall, color = TextMuted)
         Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+          value = curInput,
+          onValueChange = { pluginInputs[p.id] = it },
+          label = {
+            Text(
+              if (language == AppLanguage.VI) (packMeta?.inputLabelVi ?: "Tham số {{input}}")
+              else (packMeta?.inputLabelEn ?: "Parameter {{input}}")
+            )
+          },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          OutlinedButton(onClick = { onToggleTrust(p) }) {
-            Text(if (p.isTrusted) VuzStrings.t(language, "Gỡ tin cậy", "Revoke Trust") else VuzStrings.t(language, "Tin cậy & Bật", "Trust & Enable"))
+          OutlinedButton(
+            onClick = { onToggleTrust(p) },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+          ) {
+            Text(if (p.isTrusted) VuzStrings.t(language, "Tạm tắt", "Disable") else VuzStrings.t(language, "Tin cậy & Bật", "Trust & Enable"), maxLines = 1)
           }
           if (p.isTrusted) {
-            Button(onClick = { onRunPlugin(p, testInput) }) {
-              Text(VuzStrings.t(language, "Chạy thử", "Run"))
+            Button(
+              onClick = { onRunPlugin(p, curInput) },
+              enabled = runState.runningToolId != p.id,
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("run_plugin_${p.id}"),
+            ) {
+              Text(VuzStrings.t(language, "Chạy gói", "Run Pack"), maxLines = 1)
             }
           }
         }

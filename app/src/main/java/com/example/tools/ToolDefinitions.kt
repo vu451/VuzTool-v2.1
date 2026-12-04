@@ -167,6 +167,19 @@ object ToolDefinitions {
         ToolParamSpec("broadcast", "IP Broadcast", "Broadcast IP", "255.255.255.255", "192.168.1.255"),
       ),
     ),
+    ToolDefinition(
+      id = "net_lan_scan",
+      category = ToolCategory.NETWORK,
+      nameVi = "Quét thiết bị & cổng LAN (/24)",
+      nameEn = "LAN Subnet & Port Scanner",
+      descriptionVi = "Tự nhận diện dải IP Wi-Fi/LAN (/24) và quét thiết bị đang hoạt động cùng các cổng dịch vụ phổ biến.",
+      descriptionEn = "Auto-detect local /24 subnet and discover active LAN hosts with common open ports.",
+      risk = RiskLevel.LOW,
+      requiresNetwork = true,
+      params = listOf(
+        ToolParamSpec("subnet", "Dải /24 (để trống = tự nhận)", "Subnet /24 (blank = auto)", "", "192.168.1"),
+      ),
+    ),
 
     // ==================== 2. CYBERSECURITY (10) ====================
     ToolDefinition(

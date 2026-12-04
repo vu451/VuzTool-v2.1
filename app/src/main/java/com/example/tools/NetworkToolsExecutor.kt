@@ -19,6 +19,9 @@ import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLSocket
 
@@ -49,6 +52,7 @@ class NetworkToolsExecutor(
         "net_connectivity_state" -> connectivityState()
         "net_rdap_whois" -> rdapWhois(params["domain"].orEmpty())
         "net_wol_builder" -> wolSender(params["mac"].orEmpty(), params["broadcast"].orEmpty())
+        "net_lan_scan" -> lanDiscovery(params["subnet"].orEmpty())
         else -> ToolExecutionResult(toolId, false, "Unknown network tool: $toolId")
       }
     }.getOrElse { e ->
@@ -398,5 +402,96 @@ class NetworkToolsExecutor(
     val parsed = URI(u)
     require(parsed.scheme in setOf("http", "https") && !parsed.host.isNullOrBlank()) { "Invalid HTTP/HTTPS URL" }
     return u
+  }
+
+  private fun lanDiscovery(rawSubnet: String): ToolExecutionResult {
+    val detected = detectActiveIpv4()
+    val prefix = normalizeSubnetPrefix(rawSubnet, detected)
+      ?: return ToolExecutionResult(
+        toolId = "net_lan_scan",
+        success = false,
+        summary = "Không xác định được dải mạng LAN IPv4 (/24). Hãy nhập dạng 192.168.1",
+      )
+
+    val commonPorts = listOf(22, 53, 80, 443, 445, 554, 8000, 8080)
+    val pool = Executors.newFixedThreadPool(24)
+    val foundHosts = ConcurrentHashMap<Int, Pair<String, List<Int>>>()
+    try {
+      val tasks = (1..254).map { hostOctet ->
+        Callable {
+          val ip = "$prefix.$hostOctet"
+          val t0 = System.currentTimeMillis()
+          val openPorts = mutableListOf<Int>()
+          for (port in commonPorts) {
+            val ok = runCatching {
+              Socket().use { s ->
+                s.connect(InetSocketAddress(ip, port), 140)
+                true
+              }
+            }.getOrDefault(false)
+            if (ok) openPorts.add(port)
+          }
+          val reachable = openPorts.isNotEmpty() || runCatching {
+            InetAddress.getByName(ip).isReachable(120)
+          }.getOrDefault(false)
+          if (reachable) {
+            val dt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+            val hostName = runCatching { InetAddress.getByName(ip).hostName }.getOrDefault(ip)
+            val label = buildString {
+              if (hostName != ip) append("$hostName • ")
+              if (openPorts.isNotEmpty()) append("ports ${openPorts.joinToString(",")}") else append("ICMP/ARP alive")
+              append(" (${dt}ms)")
+            }
+            foundHosts[hostOctet] = label to openPorts
+          }
+        }
+      }
+      pool.invokeAll(tasks, 14, TimeUnit.SECONDS)
+    } finally {
+      pool.shutdownNow()
+    }
+
+    val sorted = foundHosts.entries.sortedBy { it.key }
+    val rows = mutableListOf(
+      "Subnet /24" to "$prefix.0/24",
+      "This Device IP" to (detected ?: "-"),
+      "Discovered Hosts" to "${sorted.size}",
+    )
+    sorted.forEach { (octet, pair) ->
+      rows.add("$prefix.$octet" to pair.first)
+    }
+    val raw = sorted.joinToString("\n") { (octet, pair) -> "$prefix.$octet -> ${pair.first}" }
+      .ifBlank { "No responsive hosts detected on $prefix.0/24" }
+    return ToolExecutionResult(
+      toolId = "net_lan_scan",
+      success = true,
+      summary = "LAN $prefix.0/24: ${sorted.size} thiết bị phản hồi",
+      rows = rows,
+      rawOutput = raw,
+    )
+  }
+
+  private fun normalizeSubnetPrefix(rawSubnet: String, detectedIp: String?): String? {
+    val clean = rawSubnet.trim().substringBefore("/")
+    val source = if (clean.isNotBlank()) clean else detectedIp.orEmpty()
+    val parts = source.split(".")
+    if (parts.size < 3) return null
+    val octets = parts.take(3).map { it.toIntOrNull() ?: return null }
+    if (octets.any { it !in 0..255 }) return null
+    return octets.joinToString(".")
+  }
+
+  companion object {
+    fun detectActiveIpv4(): String? {
+      val ifaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList() }.getOrNull().orEmpty()
+      return ifaces
+        .filter { it.isUp && !it.isLoopback }
+        .flatMap { it.inetAddresses.toList() }
+        .mapNotNull { it.hostAddress?.substringBefore('%') }
+        .firstOrNull { addr ->
+          val parts = addr.split(".")
+          parts.size == 4 && !addr.startsWith("127.")
+        }
+    }
   }
 }

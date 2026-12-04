@@ -246,8 +246,8 @@ abstract class VuzDatabase : RoomDatabase() {
           NotificationEntity(
             titleVi = "Chào mừng đến với Vuz Tool v3.0",
             titleEn = "Welcome to Vuz Tool v3.0",
-            bodyVi = "Bộ tiện ích hằng ngày + 73 công cụ hệ thống, Gemini model động, đồng bộ Firebase & Code Studio đã sẵn sàng.",
-            bodyEn = "Daily utilities + 73 system tools, dynamic Gemini models, Firebase sync & Code Studio are ready.",
+            bodyVi = "74 công cụ, Gemini model động, Kho Plugin khai báo, Quét LAN, Bot Telegram/Webhook & Widget màn hình chính đã sẵn sàng.",
+            bodyEn = "74 tools, dynamic Gemini models, Declarative Plugin Store, LAN scanner, Telegram/Webhook bot & Home Widget are ready.",
             kind = "UPDATE",
             versionTag = "3.0.0",
           )

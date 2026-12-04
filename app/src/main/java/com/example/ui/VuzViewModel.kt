@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.core.ai.GeminiModelInfo
 import com.example.core.common.UiState
+import com.example.core.security.BotConnectorSummary
 import com.example.data.local.*
 import com.example.data.model.*
 import com.example.data.remote.AppUpdateInfo
@@ -64,6 +65,15 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _checkingUpdate = MutableStateFlow(false)
   val checkingUpdate: StateFlow<Boolean> = _checkingUpdate.asStateFlow()
+
+  private val _botSummary = MutableStateFlow(BotConnectorSummary())
+  val botSummary: StateFlow<BotConnectorSummary> = _botSummary.asStateFlow()
+
+  private val _botActionStatus = MutableStateFlow<String?>(null)
+  val botActionStatus: StateFlow<String?> = _botActionStatus.asStateFlow()
+
+  private val _botBusy = MutableStateFlow(false)
+  val botBusy: StateFlow<Boolean> = _botBusy.asStateFlow()
 
   private var autoUpdateChecked = false
 
@@ -502,6 +512,24 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  fun installPluginPack(pack: com.example.tools.PluginStorePack) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.installPluginStorePack(cur, pack).fold(
+        onSuccess = { _statusBanner.value = "Đã cài & kích hoạt gói ${pack.nameVi}." },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun deletePlugin(plugin: PluginEntity) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.deletePlugin(cur, plugin.id)
+      _statusBanner.value = "Đã gỡ plugin ${plugin.name}."
+    }
+  }
+
   // ==================== ADMIN ACTIONS ====================
   fun createAdmin(username: String, password: String, perms: Set<AdminPermission>) {
     val cur = _session.value ?: return
@@ -650,6 +678,67 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
         onSuccess = { _statusBanner.value = it },
         onFailure = { _statusBanner.value = it.message },
       )
+    }
+  }
+
+  // ==================== BOT & WEBHOOK CONNECTORS ====================
+  fun loadBotSummary() {
+    viewModelScope.launch {
+      _botSummary.value = repo.botConnectorStore.getSummary()
+    }
+  }
+
+  fun saveBotConfig(telegramToken: String?, chatId: String, webhookUrl: String?) {
+    viewModelScope.launch {
+      repo.botConnectorStore.saveTelegramConfig(telegramToken, chatId)
+      if (webhookUrl != null) {
+        repo.botConnectorStore.saveWebhookUrl(webhookUrl)
+      }
+      _botSummary.value = repo.botConnectorStore.getSummary()
+      _botActionStatus.value = "Đã lưu cấu hình Bot / Webhook (mã hóa AES-GCM)."
+    }
+  }
+
+  fun clearTelegramToken() {
+    viewModelScope.launch {
+      repo.botConnectorStore.clearTelegramToken()
+      _botSummary.value = repo.botConnectorStore.getSummary()
+      _botActionStatus.value = "Đã xóa Telegram Bot Token."
+    }
+  }
+
+  fun verifyTelegramBot(tokenOverride: String? = null) {
+    viewModelScope.launch {
+      _botBusy.value = true
+      val token = tokenOverride?.trim()?.takeIf { it.isNotBlank() }
+        ?: repo.botConnectorStore.getTelegramToken()
+      val res = repo.botWebhookClient.verifyTelegramBot(token)
+      _botActionStatus.value = res.message
+      _botBusy.value = false
+    }
+  }
+
+  fun sendTelegramAlert(message: String, tokenOverride: String? = null, chatIdOverride: String? = null) {
+    viewModelScope.launch {
+      _botBusy.value = true
+      val token = tokenOverride?.trim()?.takeIf { it.isNotBlank() }
+        ?: repo.botConnectorStore.getTelegramToken()
+      val chatId = chatIdOverride?.trim()?.takeIf { it.isNotBlank() }
+        ?: repo.botConnectorStore.getTelegramChatId()
+      val res = repo.botWebhookClient.sendTelegramMessage(token, chatId, message)
+      _botActionStatus.value = res.message
+      _botBusy.value = false
+    }
+  }
+
+  fun sendWebhookAlert(title: String, message: String, urlOverride: String? = null) {
+    viewModelScope.launch {
+      _botBusy.value = true
+      val url = urlOverride?.trim()?.takeIf { it.isNotBlank() }
+        ?: repo.botConnectorStore.getWebhookUrl()
+      val res = repo.botWebhookClient.sendWebhookAlert(url, title, message)
+      _botActionStatus.value = res.message
+      _botBusy.value = false
     }
   }
 }

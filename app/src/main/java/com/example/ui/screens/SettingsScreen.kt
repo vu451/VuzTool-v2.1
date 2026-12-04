@@ -48,6 +48,7 @@ fun SettingsScreen(
   onDeleteAllPersonalData: () -> Unit,
   onProbeBackend: (String) -> Unit,
   onCheckBackendOta: (String, String, (String) -> Unit) -> Unit = { _, _, cb -> cb("v${BuildConfig.VERSION_NAME} (Local)") },
+  onPinHomeWidget: () -> Unit = {},
   onSignOutGoogle: () -> Unit,
   onLogout: () -> Unit,
 ) {
@@ -186,6 +187,31 @@ fun SettingsScreen(
         updateCheckMessage?.let {
           Spacer(Modifier.height(6.dp))
           Text(it, style = MaterialTheme.typography.bodySmall, color = EmeraldSuccess)
+        }
+      }
+    }
+
+    item {
+      CyberCard(accentColor = ElectricPurple.copy(alpha = 0.6f)) {
+        Text(VuzStrings.t(language, "Widget Màn Hình Chính", "Home Screen Quick Widget"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Spacer(Modifier.height(4.dp))
+        Text(
+          VuzStrings.t(
+            language,
+            "Ghim bảng phím tắt Vuz Tool (AI Chat, QR, Code Studio, Mạng & LAN) ra màn hình chính Android.",
+            "Pin Vuz Tool quick shortcuts (AI Chat, QR, Code Studio, Network & LAN) to your Android Home screen.",
+          ),
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary,
+        )
+        Spacer(Modifier.height(8.dp))
+        Button(
+          onClick = onPinHomeWidget,
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("pin_home_widget_button"),
+        ) {
+          Icon(Icons.Filled.Widgets, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(8.dp))
+          Text(VuzStrings.t(language, "Ghim Widget Màn Hình Chính", "Pin Quick-Launch Widget"))
         }
       }
     }

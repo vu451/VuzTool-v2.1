@@ -76,6 +76,18 @@
             android:name=".tools.TodoReminderReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".widget.VuzQuickWidgetProvider"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/vuz_quick_widget_info" />
+        </receiver>
+
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
