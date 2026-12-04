@@ -32,6 +32,7 @@ data class AiCompletionResponse(
   val isAuthError: Boolean = false,
   val isRetryableError: Boolean = false,
   val httpCode: Int = 0,
+  val retryAfterSec: Int = 0,
   val switchedFromModel: String? = null,
   val switchedToModel: String? = null,
   val proposedToolId: String? = null,
@@ -111,13 +112,14 @@ class AiProviderClient(
     userMessage: String,
     history: List<Pair<String, String>>,
     availableTools: List<ToolDefinition>,
+    systemPromptOverride: String? = null,
     onStreamingChunk: ((String) -> Unit)? = null,
   ): AiCompletionResponse = withContext(Dispatchers.IO) {
     val provider = AiProvider.fromId(config.providerId)
     val rawKey = CryptoVault.decryptSecret(config.encryptedApiKey)
 
     if (provider == AiProvider.LOCAL) {
-      return@withContext runLocalOrOllama(config, mode, language, userMessage, availableTools)
+      return@withContext runLocalOrOllama(config, mode, language, userMessage, availableTools, systemPromptOverride)
     }
 
     if (provider == AiProvider.FIREBASE_AI) {
@@ -144,7 +146,7 @@ class AiProviderClient(
       return@withContext AiCompletionResponse(false, urlErr, provider, httpCode = 400)
     }
 
-    val systemPrompt = buildSystemPrompt(mode, language, availableTools)
+    val systemPrompt = buildSystemPrompt(mode, language, availableTools, systemPromptOverride)
     val result = try {
       when (provider) {
         AiProvider.GEMINI -> callGeminiWithResilience(
@@ -159,7 +161,7 @@ class AiProviderClient(
         AiProvider.CLAUDE -> callClaude(config, rawKey, systemPrompt, history, userMessage)
         AiProvider.OPENAI, AiProvider.DEEPSEEK, AiProvider.CUSTOM_OPENAI ->
           callOpenAiCompatible(provider, config, rawKey, systemPrompt, history, userMessage)
-        AiProvider.LOCAL -> runLocalOrOllama(config, mode, language, userMessage, availableTools)
+        AiProvider.LOCAL -> runLocalOrOllama(config, mode, language, userMessage, availableTools, systemPromptOverride)
         AiProvider.FIREBASE_AI -> error("Handled via FirebaseAiService")
       }
     } catch (e: SocketTimeoutException) {
@@ -228,19 +230,28 @@ class AiProviderClient(
       .url("$base/chat/completions")
       .addHeader("Authorization", "Bearer $apiKey")
       .addHeader("Content-Type", "application/json")
+      .apply {
+        if (base.contains("openrouter.ai", ignoreCase = true)) {
+          addHeader("HTTP-Referer", "https://github.com/kimvu-app")
+          addHeader("X-Title", "Kim Vu")
+        }
+      }
       .post(payload.toRequestBody("application/json".toMediaType()))
       .build()
 
     httpClient.newCall(req).execute().use { resp ->
       val body = resp.body?.string().orEmpty()
       if (!resp.isSuccessful) {
+        val retryAfter = resp.header("Retry-After")?.trim()?.toIntOrNull()?.coerceAtLeast(1) ?: 0
+        val waitNote = if (resp.code == 429 && retryAfter > 0) " (${retryAfter}s)" else ""
         return AiCompletionResponse(
           success = false,
-          text = "${provider.displayName} HTTP ${resp.code}: ${body.take(220)}",
+          text = "${provider.displayName} HTTP ${resp.code}$waitNote: ${body.take(220)}",
           providerUsed = provider,
           isAuthError = resp.code in listOf(401, 403),
           isRetryableError = resp.code == 429 || resp.code >= 500,
           httpCode = resp.code,
+          retryAfterSec = retryAfter,
         )
       }
       val json = JSONObject(body)
@@ -322,11 +333,11 @@ class AiProviderClient(
         return resp
       }
 
-      // 2. 429 Rate limit: respect Retry-After once if short (<= 10s), otherwise expose clear error
+      // 2. 429 Rate limit: respect Retry-After once if short (<= 5s), otherwise expose clear countdown error
       if (resp.httpCode == 429 && !hasTried429Wait) {
         hasTried429Wait = true
-        val waitSec = parseRetrySecondsFromMessage(resp.text)
-        if (waitSec in 1..10) {
+        val waitSec = if (resp.retryAfterSec > 0) resp.retryAfterSec else parseRetrySecondsFromMessage(resp.text)
+        if (waitSec in 1..5) {
           delay(waitSec * 1000L)
           continue
         }
@@ -496,6 +507,7 @@ class AiProviderClient(
       isAuthError = code in listOf(401, 403),
       isRetryableError = code == 429 || code in 500..599,
       httpCode = code,
+      retryAfterSec = retryAfterSec ?: 0,
     )
   }
 
@@ -565,6 +577,7 @@ class AiProviderClient(
     language: AppLanguage,
     userMessage: String,
     availableTools: List<ToolDefinition>,
+    systemPromptOverride: String? = null,
   ): AiCompletionResponse {
     val ollamaBase = config.baseUrl.ifBlank { AiProvider.LOCAL.defaultBaseUrl }.trimEnd('/')
     val err = validateBaseUrl(AiProvider.LOCAL, ollamaBase)
@@ -574,7 +587,7 @@ class AiProviderClient(
           provider = AiProvider.LOCAL,
           config = config,
           apiKey = "ollama",
-          systemPrompt = buildSystemPrompt(mode, language, availableTools),
+          systemPrompt = buildSystemPrompt(mode, language, availableTools, systemPromptOverride),
           history = emptyList(),
           userMessage = userMessage,
         )
@@ -656,26 +669,36 @@ class AiProviderClient(
     mode: AiMode,
     language: AppLanguage,
     availableTools: List<ToolDefinition>,
+    systemPromptOverride: String? = null,
   ): String {
     val langNote = if (language == AppLanguage.VI) "Respond in Vietnamese." else "Respond in English."
+    val customPrefix = systemPromptOverride?.trim()?.takeIf { it.isNotBlank() }
     return when (mode) {
       AiMode.CHAT ->
-        "You are Vuz Tool AI Assistant (Cybersecurity, Networking, Android/Termux, Software Architecture). $langNote Be concise, defensive-only, and accurate. Never ask for or output secrets."
-      AiMode.TERMINAL ->
-        "You are Vuz Tool Terminal Copilot. $langNote Output clean, safe Linux/Termux/Python/Android commands inside code blocks with short explanations. Never generate destructive rm -rf, privilege escalation, or exploit payloads."
+        customPrefix?.let { "$it\n($langNote)" }
+          ?: "You are Kim Vũ AI Assistant (Cybersecurity, Networking, Android/Termux, Software Architecture). $langNote Be concise, defensive-only, and accurate. Never ask for or output secrets."
+      AiMode.TERMINAL -> buildString {
+        if (customPrefix != null) appendLine(customPrefix)
+        append("You are Kim Vũ Terminal Copilot. $langNote Output clean, safe Linux/Termux/Python/Android commands inside code blocks with short explanations. Never generate destructive rm -rf, privilege escalation, or exploit payloads.")
+      }
       AiMode.AGENT -> {
         val toolList = availableTools.joinToString("\n") { t ->
           val p = t.params.joinToString(", ") { "${it.key}=${it.defaultValue}" }
           "- ${t.id} (${t.risk.name}): ${t.nameEn} [params: $p]"
         }
-        """
-        You are Vuz Tool Agent. $langNote
-        You may ONLY propose registered tools from the list below. Never invent shell commands or external execution.
-        To invoke a tool, include a JSON block on its own line:
-        {"tool_call":{"id":"<tool_id>","params":{"key":"value"}}}
-        Available permitted tools:
-        $toolList
-        """.trimIndent()
+        buildString {
+          if (customPrefix != null) appendLine(customPrefix)
+          append(
+            """
+            You are Kim Vũ Agent. $langNote
+            You may ONLY propose registered tools from the list below. Never invent shell commands or external execution.
+            To invoke a tool, include a JSON block on its own line:
+            {"tool_call":{"id":"<tool_id>","params":{"key":"value"}}}
+            Available permitted tools:
+            $toolList
+            """.trimIndent()
+          )
+        }
       }
     }
   }

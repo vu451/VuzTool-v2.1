@@ -1,0 +1,43 @@
+<resources>
+    <string name="app_name">Kim Vũ</string>
+    <string name="app_tagline">AI Hub • Everyday &amp; Pro Utilities</string>
+    <string name="widget_quick_description">Quick launch AI Chat, QR, Code Studio and LAN Scan from Home screen</string>
+    <string name="widget_title_format">KIM VŨ v%1$s</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Dashboard</string>
+    <string name="nav_daily">Daily</string>
+    <string name="nav_tools">Tools</string>
+    <string name="nav_ai">AI Hub</string>
+    <string name="nav_profile">Profile</string>
+    <string name="nav_dev_studio">Dev Studio &amp; Power</string>
+    <string name="nav_categories">Categories</string>
+    <string name="nav_online">Online</string>
+    <string name="nav_licenses">Licenses</string>
+    <string name="nav_admin">Admin</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Auth -->
+    <string name="auth_setup_superadmin_title">Initialize Single Super Admin</string>
+    <string name="auth_setup_superadmin_desc">Only one Super Admin is permitted across the system for security and role governance.</string>
+    <string name="auth_login_title">Sign in to Kim Vũ</string>
+    <string name="auth_register_title">Create Free Account</string>
+    <string name="auth_username_label">Username</string>
+    <string name="auth_password_label">Password</string>
+    <string name="auth_confirm_password_label">Confirm Password</string>
+    <string name="auth_sign_in_btn">Sign In</string>
+    <string name="auth_register_btn">Register</string>
+    <string name="auth_create_superadmin_btn">Create Super Admin</string>
+    <string name="auth_recover_title">Recover with Backup Code</string>
+    <string name="auth_recovery_code_label">Recovery Code (RCV-...)</string>
+    <string name="auth_new_password_label">New Password</string>
+    <string name="auth_guest">Guest</string>
+
+    <!-- Settings & AI -->
+    <string name="settings_language">Language</string>
+    <string name="settings_dynamic_color">Dynamic Color (Material You)</string>
+    <string name="settings_ai_advanced">AI Advanced Mode (Terminal/Agent)</string>
+    <string name="settings_ai_cloud_sync">Sync AI Chat History to Cloud</string>
+    <string name="ai_free_quota_exhausted">Daily free Firebase AI limit (%1$d messages) reached. Add a BYOK Gemini API key for unlimited usage or upgrade to Pro.</string>
+    <string name="ai_voice_unavailable">Voice recognition service is unavailable on this device.</string>
+</resources>

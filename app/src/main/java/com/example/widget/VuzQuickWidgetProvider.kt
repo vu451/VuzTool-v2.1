@@ -33,6 +33,7 @@ class VuzQuickWidgetProvider : AppWidgetProvider() {
 
     fun buildRemoteViews(context: Context): RemoteViews {
       val views = RemoteViews(context.packageName, R.layout.widget_vuz_quick)
+      views.setTextViewText(R.id.widget_title, "KIM VŨ v${com.example.BuildConfig.VERSION_NAME}")
       views.setOnClickPendingIntent(R.id.widget_btn_ai, pendingNavIntent(context, 101, DEST_AI))
       views.setOnClickPendingIntent(R.id.widget_btn_qr, pendingNavIntent(context, 102, DEST_DAILY_QR))
       views.setOnClickPendingIntent(R.id.widget_btn_code, pendingNavIntent(context, 103, DEST_CODE_STUDIO))
@@ -59,12 +60,12 @@ class VuzQuickWidgetProvider : AppWidgetProvider() {
         val provider = ComponentName(context, VuzQuickWidgetProvider::class.java)
         val ok = mgr.requestPinAppWidget(provider, null, null)
         return if (ok) {
-          true to "Đã gửi yêu cầu ghim Widget Vuz Tool lên màn hình chính."
+          true to "Đã gửi yêu cầu ghim Widget Kim Vũ lên màn hình chính."
         } else {
           false to "Launcher hiện tại không cho phép ghim Widget tự động."
         }
       }
-      return false to "Hãy nhấn giữ màn hình chính > Tiện ích (Widgets) > chọn Vuz Tool."
+      return false to "Hãy nhấn giữ màn hình chính > Tiện ích (Widgets) > chọn Kim Vũ."
     }
   }
 }

@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Vuz Tool"
+rootProject.name = "Kim Vu"
 
 include(":app")

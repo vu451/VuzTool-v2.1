@@ -1,6 +1,6 @@
 {
-  "name": "Vuz Tool",
-  "description": "Vuz Tool v2.1 — Modern Dark Cyberpunk multi-tool ecosystem with 73 Android tools, 3-tier privileges, Termux Bridge, local DNS VPN, Dev Studio, Unified Backend, Web Portal & Admin Center.",
+  "name": "Kim Vũ",
+  "description": "Kim Vũ v1.0.0 — Ứng dụng AI Hub, Công cụ hằng ngày, Dev Studio & Hệ thống đa năng bảo mật.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

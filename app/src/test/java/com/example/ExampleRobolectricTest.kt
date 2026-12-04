@@ -16,7 +16,11 @@ class ExampleRobolectricTest {
   fun `read string from context`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
-    assertEquals("Vuz Tool", appName)
+    assertEquals("Kim Vũ", appName)
+
+    com.example.ui.theme.VuzStrings.init(context)
+    assertEquals("Tổng quan", com.example.ui.theme.VuzStrings.navHome(com.example.data.model.AppLanguage.VI))
+    assertEquals("Dashboard", com.example.ui.theme.VuzStrings.navHome(com.example.data.model.AppLanguage.EN))
   }
 
   @Test

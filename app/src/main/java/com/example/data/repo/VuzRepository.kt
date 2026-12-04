@@ -2,6 +2,7 @@ package com.example.data.repo
 
 import android.content.Context
 import android.os.Build
+import com.example.R
 import com.example.core.ai.GeminiModelInfo
 import com.example.core.ai.GeminiModelRepository
 import com.example.core.common.UiState
@@ -77,6 +78,11 @@ class VuzRepository(private val context: Context) {
   fun observeAllToolHistory(): Flow<List<ToolHistoryEntity>> = db.toolDao().observeAllHistory()
   fun observeAiConfigs(): Flow<List<AiKeyConfigEntity>> = db.aiDao().observeConfigs()
   fun observeAiMessages(userId: Long): Flow<List<AiMessageEntity>> = db.aiDao().observeMessages(userId)
+  fun observeAiMessagesByConversation(conversationId: Long): Flow<List<AiMessageEntity>> =
+    db.aiDao().observeMessagesByConversation(conversationId)
+  fun observeAiConversations(userId: Long): Flow<List<AiConversationEntity>> =
+    db.aiDao().observeConversations(userId)
+  fun observeAiPromptPresets(): Flow<List<AiPromptPresetEntity>> = db.aiDao().observePromptPresets()
   fun observePlugins(): Flow<List<PluginEntity>> = db.systemDao().observePlugins()
   fun observeNotifications(): Flow<List<NotificationEntity>> = db.systemDao().observeNotifications()
   fun observeAuditLogs(): Flow<List<AuditLogEntity>> = db.systemDao().observeAuditLogs()
@@ -799,21 +805,143 @@ class VuzRepository(private val context: Context) {
     return ok to msg
   }
 
+  suspend fun ensureConversationExists(userId: Long, conversationId: Long): Long {
+    val existing = db.aiDao().findConversation(conversationId)
+    if (existing != null) return existing.id
+    val now = System.currentTimeMillis()
+    val inserted = db.aiDao().insertConversation(
+      AiConversationEntity(
+        id = if (conversationId == 1L) 1L else 0L,
+        userId = userId,
+        title = "Kim Vũ Chat",
+        presetId = 1L,
+        createdAt = now,
+        updatedAt = now,
+      )
+    )
+    return if (inserted > 0L) inserted else 1L
+  }
+
+  suspend fun createAiConversation(userId: Long, title: String, presetId: Long = 1L): Long {
+    val now = System.currentTimeMillis()
+    val id = db.aiDao().insertConversation(
+      AiConversationEntity(
+        userId = userId,
+        title = title.trim().ifBlank { "Cuộc trò chuyện mới" },
+        presetId = presetId,
+        createdAt = now,
+        updatedAt = now,
+      )
+    )
+    prefs.setSelectedAiConversationId(id)
+    return id
+  }
+
+  suspend fun renameAiConversation(conversationId: Long, title: String) {
+    val clean = title.trim()
+    if (clean.isNotBlank()) {
+      db.aiDao().updateConversationTitle(conversationId, clean.take(64), System.currentTimeMillis())
+    }
+  }
+
+  suspend fun togglePinAiConversation(conv: AiConversationEntity) {
+    db.aiDao().setConversationPinned(conv.id, !conv.pinned, System.currentTimeMillis())
+  }
+
+  suspend fun selectAiConversationPreset(conversationId: Long, presetId: Long) {
+    db.aiDao().setConversationPreset(conversationId, presetId, System.currentTimeMillis())
+  }
+
+  suspend fun deleteAiConversation(userId: Long, conversationId: Long): Long {
+    db.aiDao().clearMessagesForConversation(conversationId)
+    db.aiDao().deleteConversationById(conversationId)
+    val remaining = db.aiDao().observeConversations(userId).first()
+    val nextId = remaining.firstOrNull()?.id ?: createAiConversation(userId, "Kim Vũ Chat", 1L)
+    prefs.setSelectedAiConversationId(nextId)
+    return nextId
+  }
+
+  suspend fun clearAiConversationMessages(conversationId: Long) {
+    db.aiDao().clearMessagesForConversation(conversationId)
+    db.aiDao().touchConversation(conversationId, System.currentTimeMillis())
+  }
+
+  suspend fun saveCustomPromptPreset(id: Long = 0L, nameVi: String, nameEn: String, systemPrompt: String): Long {
+    val cleanVi = nameVi.trim().ifBlank { "Tùy chỉnh" }
+    val cleanEn = nameEn.trim().ifBlank { cleanVi }
+    val cleanSys = systemPrompt.trim()
+    require(cleanSys.isNotBlank()) { "System prompt cannot be blank" }
+    return db.aiDao().upsertPromptPreset(
+      AiPromptPresetEntity(
+        id = id,
+        nameVi = cleanVi,
+        nameEn = cleanEn,
+        systemPrompt = cleanSys,
+        isCustom = true,
+        updatedAt = System.currentTimeMillis(),
+      )
+    )
+  }
+
+  suspend fun deleteCustomPromptPreset(id: Long) {
+    db.aiDao().deleteCustomPromptPreset(id)
+  }
+
+  suspend fun exportAiConversationMarkdown(conversationId: Long): String {
+    val conv = db.aiDao().findConversation(conversationId)
+    val msgs = db.aiDao().getMessagesByConversationOnce(conversationId)
+    return buildString {
+      appendLine("# ${conv?.title ?: "Kim Vũ AI Chat"}")
+      appendLine()
+      msgs.forEach { m ->
+        val roleLabel = if (m.role == "user") "You" else m.providerUsed.ifBlank { "Kim Vũ AI" }
+        appendLine("## $roleLabel (${m.mode})")
+        appendLine()
+        appendLine(m.content)
+        appendLine()
+      }
+    }
+  }
+
+  suspend fun syncAiConversationToNotesIfEnabled(ownerKey: String, conversationId: Long) {
+    val cfg = prefs.settingsFlow.first()
+    if (!cfg.aiCloudSyncEnabled) return
+    val conv = db.aiDao().findConversation(conversationId) ?: return
+    val msgs = db.aiDao().getMessagesByConversationOnce(conversationId)
+    if (msgs.isEmpty()) return
+    val markdown = exportAiConversationMarkdown(conversationId).take(12_000)
+    val title = "[AI] ${conv.title}".take(80)
+    val existing = db.personalDao().getAllNotesOnce(ownerKey).firstOrNull { it.title == title }
+    personalRepo.saveNote(
+      ownerKey = ownerKey,
+      existingId = existing?.id,
+      title = title,
+      rawContent = markdown,
+      category = NoteCategory.GENERAL,
+      pinned = conv.pinned,
+      encrypted = false,
+    )
+  }
+
   suspend fun retryFailedAiMessage(
     session: AuthSessionState,
     failedMsg: AiMessageEntity,
+    ownerKey: String? = null,
     onStreamingChunk: ((String) -> Unit)? = null,
   ): AiCompletionResponse {
     val prompt = failedMsg.failedPrompt?.takeIf { it.isNotBlank() }
       ?: return AiCompletionResponse(false, "Không có nội dung prompt để thử lại.", AiProvider.GEMINI)
     val mode = runCatching { AiMode.valueOf(failedMsg.mode) }.getOrDefault(AiMode.CHAT)
+    val convId = failedMsg.conversationId.coerceAtLeast(1L)
     db.aiDao().deleteMessageById(failedMsg.id)
     return sendAiPrompt(
       session = session,
       mode = mode,
       userText = prompt,
+      conversationId = convId,
       saveToChat = true,
       insertUserMessage = false,
+      ownerKey = ownerKey,
       onStreamingChunk = onStreamingChunk,
     )
   }
@@ -822,16 +950,39 @@ class VuzRepository(private val context: Context) {
     session: AuthSessionState,
     mode: AiMode,
     userText: String,
+    conversationId: Long = 1L,
     saveToChat: Boolean = true,
     insertUserMessage: Boolean = true,
+    ownerKey: String? = null,
     onStreamingChunk: ((String) -> Unit)? = null,
   ): AiCompletionResponse {
-    val lang = prefs.settingsFlow.first().language
+    val currentSettings = prefs.settingsFlow.first()
+    val lang = currentSettings.language
+    val activeConvId = if (saveToChat) ensureConversationExists(session.userId, conversationId) else conversationId
+    val conv = db.aiDao().findConversation(activeConvId)
+    val preset = conv?.presetId?.let { db.aiDao().findPromptPreset(it) }
+    val presetPrompt = preset?.systemPrompt?.takeIf { it.isNotBlank() }
+
     if (saveToChat && insertUserMessage) {
       db.aiDao().insertMessage(
-        AiMessageEntity(userId = session.userId, role = "user", mode = mode.name, content = userText)
+        AiMessageEntity(
+          userId = session.userId,
+          conversationId = activeConvId,
+          role = "user",
+          mode = mode.name,
+          content = userText,
+        )
       )
+      val existingCount = db.aiDao().getMessagesByConversationOnce(activeConvId).size
+      val currentTitle = conv?.title.orEmpty()
+      if (existingCount <= 1 && (currentTitle == "Kim Vũ Chat" || currentTitle == "Cuộc trò chuyện mới" || currentTitle.startsWith("New Chat"))) {
+        val autoTitle = userText.trim().lineSequence().firstOrNull().orEmpty().take(42).ifBlank { "Kim Vũ Chat" }
+        db.aiDao().updateConversationTitle(activeConvId, autoTitle, System.currentTimeMillis())
+      } else {
+        db.aiDao().touchConversation(activeConvId, System.currentTimeMillis())
+      }
     }
+
     val risk = com.example.tools.AiRiskGuard.assess(userText)
     if (risk.blocked) {
       val msg = if (lang == AppLanguage.VI) risk.reasonVi else risk.reasonEn
@@ -839,6 +990,7 @@ class VuzRepository(private val context: Context) {
         db.aiDao().insertMessage(
           AiMessageEntity(
             userId = session.userId,
+            conversationId = activeConvId,
             role = "assistant",
             mode = mode.name,
             content = msg,
@@ -851,18 +1003,20 @@ class VuzRepository(private val context: Context) {
       audit(session.username, "ai.risk_blocked", mode.name, "CRITICAL pattern blocked", "ALERT")
       return AiCompletionResponse(false, msg, AiProvider.LOCAL)
     }
+
     val configs = db.aiDao().observeConfigs().first()
     val primary = configs.firstOrNull { it.isDefault }
       ?: configs.firstOrNull { it.providerId == AiProvider.FIREBASE_AI.id }
       ?: configs.first { it.providerId == AiProvider.LOCAL.id }
     val fallback = configs.firstOrNull { it.isFallback && it.providerId != primary.providerId }
 
-    val history = db.aiDao().observeMessages(session.userId).first()
+    val history = db.aiDao().getMessagesByConversationOnce(activeConvId)
       .filter { it.role != "system" && !it.isError }
       .takeLast(8)
       .map { it.role to it.content }
 
     val lic = evaluateLicense(session.userId)
+    val isProUser = (lic.planCode != PlanType.FREE.code && lic.isActive) || session.role != UserRole.USER
     val allowedTools = ToolDefinitions.allTools.filter { it.aiCallable && (it.category in lic.allowedCategories || session.role != UserRole.USER) }
 
     suspend fun runConfig(cfg: AiKeyConfigEntity): AiCompletionResponse {
@@ -875,9 +1029,27 @@ class VuzRepository(private val context: Context) {
           userMessage = userText,
           history = history,
           availableTools = allowedTools,
+          systemPromptOverride = presetPrompt,
           onStreamingChunk = onStreamingChunk,
         )
       }
+
+      val (quotaAllowed, _) = prefs.tryConsumeFirebaseAiQuota(isProUser = isProUser)
+      if (!quotaAllowed) {
+        val quotaMsg = runCatching {
+          context.getString(R.string.ai_free_quota_exhausted, AppPreferences.FREE_FIREBASE_AI_DAILY_LIMIT)
+        }.getOrElse {
+          "Đã hết ${AppPreferences.FREE_FIREBASE_AI_DAILY_LIMIT} lượt Firebase AI miễn phí hôm nay. Thêm Gemini API Key (BYOK) để dùng không giới hạn."
+        }
+        return AiCompletionResponse(
+          success = false,
+          text = quotaMsg,
+          providerUsed = AiProvider.FIREBASE_AI,
+          isRetryableError = false,
+          httpCode = 429,
+        )
+      }
+
       var finalResp: AiCompletionResponse? = null
       firebaseAi.streamChat(
         modelName = cfg.selectedModel,
@@ -886,6 +1058,7 @@ class VuzRepository(private val context: Context) {
         userPrompt = userText,
         history = history,
         allowedTools = allowedTools,
+        systemPromptOverride = presetPrompt,
       ).collect { ev ->
         when (ev) {
           is FirebaseAiStreamEvent.Chunk -> onStreamingChunk?.invoke(ev.accumulated)
@@ -896,19 +1069,18 @@ class VuzRepository(private val context: Context) {
               providerUsed = AiProvider.FIREBASE_AI,
               promptTokens = (userText.length / 4).toLong().coerceAtLeast(1),
               completionTokens = (ev.finalText.length / 4).toLong().coerceAtLeast(1),
+              switchedFromModel = ev.switchedFromModel,
+              switchedToModel = if (ev.switchedFromModel != null) ev.modelUsed else null,
             )
           }
           is FirebaseAiStreamEvent.Error -> {
-            val isAppCheckOrAuth = ev.message.contains("App Check", ignoreCase = true) ||
-              ev.message.contains("403") ||
-              ev.message.contains("PERMISSION_DENIED", ignoreCase = true)
             finalResp = AiCompletionResponse(
               success = false,
               text = ev.message,
               providerUsed = AiProvider.FIREBASE_AI,
-              isAuthError = isAppCheckOrAuth,
-              isRetryableError = !isAppCheckOrAuth,
-              httpCode = if (isAppCheckOrAuth) 403 else 0,
+              isAuthError = ev.isAuthOrAppCheck,
+              isRetryableError = !ev.isAuthOrAppCheck && ev.httpCode != 400,
+              httpCode = ev.httpCode,
             )
           }
         }
@@ -919,7 +1091,7 @@ class VuzRepository(private val context: Context) {
     var response = runConfig(primary)
     var usedCfg = primary
 
-    // Brief retry once on transient non-Gemini provider errors (Gemini already does 3x backoff / 404 switch internally)
+    // Brief retry once on transient non-Gemini provider errors (Gemini/Firebase AI already handle internal retries/failover)
     if (!response.success &&
       response.isRetryableError &&
       !response.isAuthError &&
@@ -954,7 +1126,7 @@ class VuzRepository(private val context: Context) {
       }
     }
 
-    // Automatic fallback ONLY on retryable provider errors (429/5xx/network), NEVER on invalid auth key
+    // Automatic fallback ONLY on retryable provider errors (429/5xx/network), NEVER on invalid auth key or daily free limit
     if (!response.success && response.isRetryableError && !response.isAuthError && fallback != null) {
       val fbResp = runConfig(fallback)
       if (fbResp.success) {
@@ -968,12 +1140,14 @@ class VuzRepository(private val context: Context) {
 
     var switchedNotice: String? = null
     if (response.switchedToModel != null && response.switchedFromModel != null) {
-      usedCfg = usedCfg.copy(selectedModel = response.switchedToModel)
-      db.aiDao().upsertConfig(usedCfg.copy(encryptedApiKey = ""))
+      if (usedCfg.providerId != AiProvider.FIREBASE_AI.id) {
+        usedCfg = usedCfg.copy(selectedModel = response.switchedToModel)
+        db.aiDao().upsertConfig(usedCfg.copy(encryptedApiKey = ""))
+      }
       switchedNotice = if (lang == AppLanguage.VI) {
-        "Model '${response.switchedFromModel}' không còn khả dụng, đã tự chuyển sang '${response.switchedToModel}'."
+        "Model '${response.switchedFromModel}' tạm bận/không khả dụng, đã tự chuyển sang '${response.switchedToModel}'."
       } else {
-        "Model '${response.switchedFromModel}' unavailable, switched automatically to '${response.switchedToModel}'."
+        "Model '${response.switchedFromModel}' unavailable/busy, switched automatically to '${response.switchedToModel}'."
       }
       audit(session.username, "ai.model_autoswitch", usedCfg.providerId, "${response.switchedFromModel} -> ${response.switchedToModel}", "INFO")
     }
@@ -994,6 +1168,7 @@ class VuzRepository(private val context: Context) {
       db.aiDao().insertMessage(
         AiMessageEntity(
           userId = session.userId,
+          conversationId = activeConvId,
           role = "assistant",
           mode = mode.name,
           content = response.text,
@@ -1007,6 +1182,10 @@ class VuzRepository(private val context: Context) {
           switchedNotice = switchedNotice,
         )
       )
+      db.aiDao().touchConversation(activeConvId, System.currentTimeMillis())
+      if (response.success && !ownerKey.isNullOrBlank()) {
+        runCatching { syncAiConversationToNotesIfEnabled(ownerKey, activeConvId) }
+      }
     }
     return response
   }
@@ -1022,6 +1201,7 @@ class VuzRepository(private val context: Context) {
     db.aiDao().insertMessage(
       AiMessageEntity(
         userId = session.userId,
+        conversationId = message.conversationId.coerceAtLeast(1L),
         role = "assistant",
         mode = AiMode.AGENT.name,
         content = "[Tool Result: $toolId]\n${res.summary}\n${res.rawOutput.take(1200)}",

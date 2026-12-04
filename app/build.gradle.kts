@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.vuztool.kxmpzq"
     minSdk = 26
     targetSdk = 36
-    versionCode = 3
-    versionName = "3.0.0"
+    versionCode = 4
+    versionName = "1.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -42,6 +42,7 @@ android {
 
   buildTypes {
     release {
+      isDebuggable = false
       isCrunchPngs = false
       isMinifyEnabled = true
       isShrinkResources = true
@@ -65,6 +66,23 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  splits {
+    abi {
+      isEnable = true
+      reset()
+      include("armeabi-v7a", "arm64-v8a", "x86_64")
+      isUniversalApk = true
+    }
+  }
+  packaging {
+    resources {
+      excludes += listOf(
+        "META-INF/LICENSE*",
+        "META-INF/NOTICE*",
+        "DebugProbesKt.bin",
+      )
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

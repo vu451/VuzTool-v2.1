@@ -138,8 +138,20 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-  val aiMessages: StateFlow<List<AiMessageEntity>> = _session
-    .flatMapLatest { s -> repo.observeAiMessages(s?.userId ?: 0L) }
+  val aiConversations: StateFlow<List<AiConversationEntity>> = _session
+    .flatMapLatest { s -> repo.observeAiConversations(s?.userId ?: 0L) }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val aiPromptPresets: StateFlow<List<AiPromptPresetEntity>> = repo.observeAiPromptPresets()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val activeConversationId: StateFlow<Long> = settings
+    .map { it.selectedAiConversationId.coerceAtLeast(1L) }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1L)
+
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  val aiMessages: StateFlow<List<AiMessageEntity>> = activeConversationId
+    .flatMapLatest { convId -> repo.observeAiMessagesByConversation(convId) }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   init {
@@ -148,9 +160,11 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
       val restored = repo.restoreSession()
       _session.value = restored
       if (restored != null) {
+        repo.ensureConversationExists(restored.userId, settings.value.selectedAiConversationId)
         _licenseSummary.value = repo.evaluateLicense(restored.userId)
       } else {
         GoogleAuthHelper.attemptAutoSignIn(application)
+        repo.ensureConversationExists(0L, settings.value.selectedAiConversationId)
         _licenseSummary.value = repo.evaluateLicense(0L)
       }
       _isBooting.value = false
@@ -296,13 +310,98 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { repo.toggleFavoriteTool(toolId) }
   }
 
+  private fun currentPersonalOwnerKey(): String {
+    val fbUid = runCatching {
+      FirebaseApp.getInstance()
+      Firebase.auth.currentUser?.uid
+    }.getOrNull()
+    val localUser = _session.value?.username
+    return when {
+      !fbUid.isNullOrBlank() -> "cloud:$fbUid"
+      !localUser.isNullOrBlank() -> "local:$localUser"
+      else -> "guest"
+    }
+  }
+
+  fun setDynamicColorEnabled(enabled: Boolean) {
+    viewModelScope.launch { repo.prefs.setDynamicColorEnabled(enabled) }
+  }
+
+  fun setAiAdvancedMode(enabled: Boolean) {
+    viewModelScope.launch { repo.prefs.setAiAdvancedMode(enabled) }
+  }
+
+  fun setAiCloudSyncEnabled(enabled: Boolean) {
+    viewModelScope.launch { repo.prefs.setAiCloudSyncEnabled(enabled) }
+  }
+
+  fun selectAiConversation(convId: Long) {
+    viewModelScope.launch { repo.prefs.setSelectedAiConversationId(convId) }
+  }
+
+  fun createAiConversation(title: String = "", presetId: Long = 1L) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      val cleanTitle = title.trim().ifBlank {
+        if (settings.value.language == AppLanguage.VI) "Cuộc trò chuyện mới" else "New Chat"
+      }
+      repo.createAiConversation(cur.userId, cleanTitle, presetId)
+    }
+  }
+
+  fun renameAiConversation(convId: Long, title: String) {
+    viewModelScope.launch { repo.renameAiConversation(convId, title) }
+  }
+
+  fun togglePinAiConversation(conv: AiConversationEntity) {
+    viewModelScope.launch { repo.togglePinAiConversation(conv) }
+  }
+
+  fun selectAiConversationPreset(convId: Long, presetId: Long) {
+    viewModelScope.launch { repo.selectAiConversationPreset(convId, presetId) }
+  }
+
+  fun deleteAiConversation(convId: Long) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.deleteAiConversation(cur.userId, convId)
+    }
+  }
+
+  fun saveCustomPromptPreset(id: Long = 0L, nameVi: String, nameEn: String, systemPrompt: String) {
+    viewModelScope.launch {
+      runCatching {
+        val savedId = repo.saveCustomPromptPreset(id, nameVi, nameEn, systemPrompt)
+        repo.selectAiConversationPreset(activeConversationId.value, savedId)
+      }.onFailure { _statusBanner.value = it.message }
+    }
+  }
+
+  fun deleteCustomPromptPreset(id: Long) {
+    viewModelScope.launch { repo.deleteCustomPromptPreset(id) }
+  }
+
+  fun exportActiveAiMarkdown(onReady: (String) -> Unit) {
+    viewModelScope.launch {
+      onReady(repo.exportAiConversationMarkdown(activeConversationId.value))
+    }
+  }
+
   fun sendAiMessage(mode: AiMode, text: String) {
     val cur = effectiveWorkspaceSession()
     if (text.isBlank()) return
+    val convId = activeConversationId.value
+    val owner = currentPersonalOwnerKey()
     viewModelScope.launch {
       _aiSending.value = true
       _streamingAiText.value = null
-      repo.sendAiPrompt(cur, mode, text.trim()) { chunk ->
+      repo.sendAiPrompt(
+        session = cur,
+        mode = mode,
+        userText = text.trim(),
+        conversationId = convId,
+        ownerKey = owner,
+      ) { chunk ->
         _streamingAiText.value = chunk
       }
       _streamingAiText.value = null
@@ -312,10 +411,11 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
 
   fun retryAiMessage(failedMsg: AiMessageEntity) {
     val cur = effectiveWorkspaceSession()
+    val owner = currentPersonalOwnerKey()
     viewModelScope.launch {
       _aiSending.value = true
       _streamingAiText.value = null
-      repo.retryFailedAiMessage(cur, failedMsg) { chunk ->
+      repo.retryFailedAiMessage(cur, failedMsg, ownerKey = owner) { chunk ->
         _streamingAiText.value = chunk
       }
       _streamingAiText.value = null
@@ -358,8 +458,8 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun clearAiChat() {
-    val cur = effectiveWorkspaceSession()
-    viewModelScope.launch { repo.db.aiDao().clearMessages(cur.userId) }
+    val convId = activeConversationId.value
+    viewModelScope.launch { repo.clearAiConversationMessages(convId) }
   }
 
   fun saveAiProvider(

@@ -7,9 +7,12 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
 import com.example.data.model.AppLanguage
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.time.LocalDate
 
 private val Context.vuzPrefs by preferencesDataStore(name = "vuz_tool_prefs")
 
@@ -19,17 +22,23 @@ data class SystemSettingsState(
   val backendUrl: String = "http://127.0.0.1:8787",
   val bankName: String = "Vietcombank",
   val bankAccountNo: String = "1029384756",
-  val bankAccountHolder: String = "VUZ HUB ECOSYSTEM",
-  val offlineGraceHoursDefault: Int = 72,
-  val latestPublishedVersion: String = "3.0.0",
+  val bankAccountHolder: String = "KIM VU ECOSYSTEM",
+  val offlineGraceHoursDefault: Int = 168,
+  val latestPublishedVersion: String = BuildConfig.VERSION_NAME,
   val updateChannel: String = "Stable",
   val updatePaused: Boolean = false,
-  val updateReleaseNotes: String = "v3.0.0 — Dynamic Gemini Models, Tink Ed25519 & Security Hardening",
+  val updateReleaseNotes: String = "v${BuildConfig.VERSION_NAME} — Kim Vũ: AI Hub, Bảo mật & Tiện ích đa năng",
   val notificationsEnabled: Boolean = true,
   val onboardingCompleted: Boolean = false,
   val guestOfflineActive: Boolean = false,
   val dataSaverMode: Boolean = false,
   val autoSyncEnabled: Boolean = true,
+  val dynamicColorEnabled: Boolean = false,
+  val aiAdvancedMode: Boolean = false,
+  val aiCloudSyncEnabled: Boolean = false,
+  val aiFirebaseDailyCount: Int = 0,
+  val aiFirebaseDailyDate: String = "",
+  val selectedAiConversationId: Long = 1L,
   val monthlyBudgetVnd: Long = 5_000_000L,
   val lastCloudSyncAt: Long = 0L,
   val pinnedToolIdsCsv: String = "daily_qr_gen,daily_calc,net_public_ip,sys_device_info",
@@ -38,6 +47,10 @@ data class SystemSettingsState(
 )
 
 class AppPreferences(private val context: Context) {
+  companion object {
+    const val FREE_FIREBASE_AI_DAILY_LIMIT = 20
+  }
+
   private object Keys {
     val LANGUAGE = stringPreferencesKey("language")
     val SESSION_TOKEN = stringPreferencesKey("session_token")
@@ -55,6 +68,12 @@ class AppPreferences(private val context: Context) {
     val GUEST_OFFLINE = booleanPreferencesKey("guest_offline")
     val DATA_SAVER = booleanPreferencesKey("data_saver_mode")
     val AUTO_SYNC = booleanPreferencesKey("auto_sync_enabled")
+    val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color_enabled")
+    val AI_ADVANCED_MODE = booleanPreferencesKey("ai_advanced_mode")
+    val AI_CLOUD_SYNC = booleanPreferencesKey("ai_cloud_sync_enabled")
+    val AI_FB_DAILY_COUNT = intPreferencesKey("ai_fb_daily_count")
+    val AI_FB_DAILY_DATE = stringPreferencesKey("ai_fb_daily_date")
+    val SELECTED_AI_CONV_ID = longPreferencesKey("selected_ai_conv_id")
     val MONTHLY_BUDGET = longPreferencesKey("monthly_budget_vnd")
     val LAST_SYNC_AT = longPreferencesKey("last_cloud_sync_at")
     val PINNED_TOOLS = stringPreferencesKey("pinned_tool_ids")
@@ -64,23 +83,32 @@ class AppPreferences(private val context: Context) {
 
   val settingsFlow: Flow<SystemSettingsState> = context.vuzPrefs.data.map { p ->
     val langCode = p[Keys.LANGUAGE] ?: AppLanguage.VI.code
+    val today = LocalDate.now().toString()
+    val storedDate = p[Keys.AI_FB_DAILY_DATE] ?: ""
+    val storedCount = if (storedDate == today) (p[Keys.AI_FB_DAILY_COUNT] ?: 0) else 0
     SystemSettingsState(
       language = if (langCode == AppLanguage.EN.code) AppLanguage.EN else AppLanguage.VI,
       currentSessionToken = p[Keys.SESSION_TOKEN] ?: "",
       backendUrl = p[Keys.BACKEND_URL] ?: "http://127.0.0.1:8787",
       bankName = p[Keys.BANK_NAME] ?: "Vietcombank",
       bankAccountNo = p[Keys.BANK_ACC] ?: "1029384756",
-      bankAccountHolder = p[Keys.BANK_HOLDER] ?: "VUZ HUB ECOSYSTEM",
-      offlineGraceHoursDefault = p[Keys.OFFLINE_GRACE] ?: 72,
-      latestPublishedVersion = p[Keys.LATEST_VER] ?: "3.0.0",
+      bankAccountHolder = p[Keys.BANK_HOLDER] ?: "KIM VU ECOSYSTEM",
+      offlineGraceHoursDefault = p[Keys.OFFLINE_GRACE] ?: 168,
+      latestPublishedVersion = p[Keys.LATEST_VER] ?: BuildConfig.VERSION_NAME,
       updateChannel = p[Keys.UPDATE_CHANNEL] ?: "Stable",
       updatePaused = p[Keys.UPDATE_PAUSED] ?: false,
-      updateReleaseNotes = p[Keys.UPDATE_NOTES] ?: "v3.0.0 — Dynamic Gemini Models, Tink Ed25519 & Security Hardening",
+      updateReleaseNotes = p[Keys.UPDATE_NOTES] ?: "v${BuildConfig.VERSION_NAME} — Kim Vũ: AI Hub, Bảo mật & Tiện ích đa năng",
       notificationsEnabled = p[Keys.NOTIF_ENABLED] ?: true,
       onboardingCompleted = p[Keys.ONBOARDING_DONE] ?: false,
       guestOfflineActive = p[Keys.GUEST_OFFLINE] ?: false,
       dataSaverMode = p[Keys.DATA_SAVER] ?: false,
       autoSyncEnabled = p[Keys.AUTO_SYNC] ?: true,
+      dynamicColorEnabled = p[Keys.DYNAMIC_COLOR] ?: false,
+      aiAdvancedMode = p[Keys.AI_ADVANCED_MODE] ?: false,
+      aiCloudSyncEnabled = p[Keys.AI_CLOUD_SYNC] ?: false,
+      aiFirebaseDailyCount = storedCount,
+      aiFirebaseDailyDate = today,
+      selectedAiConversationId = p[Keys.SELECTED_AI_CONV_ID] ?: 1L,
       monthlyBudgetVnd = p[Keys.MONTHLY_BUDGET] ?: 5_000_000L,
       lastCloudSyncAt = p[Keys.LAST_SYNC_AT] ?: 0L,
       pinnedToolIdsCsv = p[Keys.PINNED_TOOLS] ?: "daily_qr_gen,daily_calc,net_public_ip,sys_device_info",
@@ -111,6 +139,59 @@ class AppPreferences(private val context: Context) {
 
   suspend fun setAutoSyncEnabled(enabled: Boolean) {
     context.vuzPrefs.edit { it[Keys.AUTO_SYNC] = enabled }
+  }
+
+  suspend fun setDynamicColorEnabled(enabled: Boolean) {
+    context.vuzPrefs.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+  }
+
+  suspend fun setAiAdvancedMode(enabled: Boolean) {
+    context.vuzPrefs.edit { it[Keys.AI_ADVANCED_MODE] = enabled }
+  }
+
+  suspend fun setAiCloudSyncEnabled(enabled: Boolean) {
+    context.vuzPrefs.edit { it[Keys.AI_CLOUD_SYNC] = enabled }
+  }
+
+  suspend fun setSelectedAiConversationId(convId: Long) {
+    context.vuzPrefs.edit { it[Keys.SELECTED_AI_CONV_ID] = convId.coerceAtLeast(1L) }
+  }
+
+  suspend fun getRemainingFreeFirebaseQuota(todayDate: String = LocalDate.now().toString()): Int {
+    val prefs = context.vuzPrefs.data.first()
+    val date = prefs[Keys.AI_FB_DAILY_DATE] ?: ""
+    val count = if (date == todayDate) (prefs[Keys.AI_FB_DAILY_COUNT] ?: 0) else 0
+    return (FREE_FIREBASE_AI_DAILY_LIMIT - count).coerceAtLeast(0)
+  }
+
+  /**
+   * Enforces 20 messages/day for Free users on Firebase AI (no BYOK key).
+   * Returns Pair(allowed, remainingAfter).
+   */
+  suspend fun tryConsumeFirebaseAiQuota(
+    isProUser: Boolean,
+    todayDate: String = LocalDate.now().toString(),
+  ): Pair<Boolean, Int> {
+    if (isProUser) return true to Int.MAX_VALUE
+    var allowed = false
+    var remaining = 0
+    context.vuzPrefs.edit { prefs ->
+      val prevDate = prefs[Keys.AI_FB_DAILY_DATE] ?: ""
+      val current = if (prevDate == todayDate) (prefs[Keys.AI_FB_DAILY_COUNT] ?: 0) else 0
+      if (current < FREE_FIREBASE_AI_DAILY_LIMIT) {
+        val next = current + 1
+        prefs[Keys.AI_FB_DAILY_DATE] = todayDate
+        prefs[Keys.AI_FB_DAILY_COUNT] = next
+        allowed = true
+        remaining = (FREE_FIREBASE_AI_DAILY_LIMIT - next).coerceAtLeast(0)
+      } else {
+        prefs[Keys.AI_FB_DAILY_DATE] = todayDate
+        prefs[Keys.AI_FB_DAILY_COUNT] = current
+        allowed = false
+        remaining = 0
+      }
+    }
+    return allowed to remaining
   }
 
   suspend fun setMonthlyBudgetVnd(amount: Long) {

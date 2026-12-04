@@ -41,6 +41,9 @@ fun SettingsScreen(
   hasLocalSession: Boolean,
   backendProbe: BackendProbeResult?,
   onToggleLanguage: () -> Unit,
+  onSetDynamicColor: (Boolean) -> Unit = {},
+  onSetAiAdvancedMode: (Boolean) -> Unit = {},
+  onSetAiCloudSync: (Boolean) -> Unit = {},
   onSetDataSaver: (Boolean) -> Unit,
   onSetAutoSync: (Boolean) -> Unit,
   onClearCache: () -> Unit,
@@ -78,6 +81,45 @@ fun SettingsScreen(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
           Text(VuzStrings.t(language, "Ngôn ngữ", "Language"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
           LanguageToggleButton(language = language, onToggle = onToggleLanguage)
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Text(VuzStrings.t(language, "Màu động (Material You)", "Dynamic Color (Material You)"), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+          Switch(
+            checked = settings.dynamicColorEnabled,
+            onCheckedChange = onSetDynamicColor,
+            modifier = Modifier.testTag("settings_dynamic_color_switch"),
+          )
+        }
+      }
+    }
+
+    item {
+      CyberCard(accentColor = NeonCyan.copy(alpha = 0.5f)) {
+        Text(VuzStrings.t(language, "AI Hub & Đồng bộ", "AI Hub & Sync"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(VuzStrings.t(language, "Chế độ AI Nâng cao", "AI Advanced Mode"), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+            Text(VuzStrings.t(language, "Bật tab Terminal & Agent gọi công cụ", "Show Terminal & Tool-calling Agent tabs"), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+          }
+          Switch(
+            checked = settings.aiAdvancedMode,
+            onCheckedChange = onSetAiAdvancedMode,
+            modifier = Modifier.testTag("settings_ai_advanced_switch"),
+          )
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(VuzStrings.t(language, "Đồng bộ lịch sử AI", "Sync AI History"), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+            Text(VuzStrings.t(language, "Sao lưu hội thoại AI sang Ghi chú Cloud", "Back up AI chats to Cloud-synced Notes"), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+          }
+          Switch(
+            checked = settings.aiCloudSyncEnabled,
+            onCheckedChange = onSetAiCloudSync,
+            modifier = Modifier.testTag("settings_ai_cloud_sync_switch"),
+          )
         }
       }
     }
@@ -118,7 +160,7 @@ fun SettingsScreen(
         Spacer(Modifier.height(10.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedButton(
-            onClick = { exportLauncher.launch("vuz_tool_export_${System.currentTimeMillis()}.json") },
+            onClick = { exportLauncher.launch("kim_vu_export_${System.currentTimeMillis()}.json") },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("export_personal_json_button"),
           ) {
             Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -198,8 +240,8 @@ fun SettingsScreen(
         Text(
           VuzStrings.t(
             language,
-            "Ghim bảng phím tắt Vuz Tool (AI Chat, QR, Code Studio, Mạng & LAN) ra màn hình chính Android.",
-            "Pin Vuz Tool quick shortcuts (AI Chat, QR, Code Studio, Network & LAN) to your Android Home screen.",
+            "Ghim bảng phím tắt Kim Vũ (AI Chat, QR, Code Studio, Mạng & LAN) ra màn hình chính Android.",
+            "Pin Kim Vũ quick shortcuts (AI Chat, QR, Code Studio, Network & LAN) to your Android Home screen.",
           ),
           style = MaterialTheme.typography.bodySmall,
           color = TextSecondary,
@@ -218,7 +260,7 @@ fun SettingsScreen(
 
     item {
       CyberCard(accentColor = SurfaceBorder) {
-        Text("Vuz Server (Termux)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Text("Kim Vũ Server (Termux)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         Spacer(Modifier.height(6.dp))
         OutlinedTextField(
           value = backendUrl,

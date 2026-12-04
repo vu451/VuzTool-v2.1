@@ -245,4 +245,50 @@ class GeminiModelAndAiClientTest {
     assertEquals(-1, err.httpCode)
     assertTrue(err.isRetryableError)
   }
+
+  @Test
+  fun geminiComplete_exposesRetryAfterSecOnLong429_and_forwardsSystemPromptOverride() = runBlocking {
+    server.enqueue(
+      MockResponse()
+        .setResponseCode(429)
+        .addHeader("Retry-After", "30")
+        .setBody("""{"error":{"message":"Quota exceeded"}}""")
+    )
+    server.enqueue(
+      MockResponse()
+        .setResponseCode(200)
+        .setBody("""{"candidates":[{"content":{"parts":[{"text":"Custom persona reply"}]}}]}""")
+    )
+
+    val repo = GeminiModelRepository(context = null, httpClient = okHttp)
+    val client = AiProviderClient(httpClient = okHttp, modelRepo = repo, backoffDelaysMs = listOf(10L))
+    val base = server.url("/v1beta").toString().trimEnd('/')
+    val cfg = AiKeyConfigEntity(
+      providerId = AiProvider.GEMINI.id,
+      encryptedApiKey = CryptoVault.encryptSecret("AIzaPersonaKey"),
+      keyMask = "AIza••••Key",
+      baseUrl = base,
+      selectedModel = "gemini-2.5-flash",
+      isDefault = true,
+    )
+
+    val rateErr = client.complete(cfg, AiMode.CHAT, AppLanguage.VI, "hi", emptyList(), emptyList())
+    assertFalse(rateErr.success)
+    assertEquals(429, rateErr.httpCode)
+    assertEquals(30, rateErr.retryAfterSec)
+    server.takeRequest()
+
+    val customOk = client.complete(
+      config = cfg,
+      mode = AiMode.CHAT,
+      language = AppLanguage.VI,
+      userMessage = "Xin chào",
+      history = emptyList(),
+      availableTools = emptyList(),
+      systemPromptOverride = "Ban la Chuyen gia SQL Kim Vu",
+    )
+    assertTrue(customOk.success)
+    val reqBody = server.takeRequest().body.readUtf8()
+    assertTrue(reqBody.contains("Ban la Chuyen gia SQL Kim Vu"))
+  }
 }

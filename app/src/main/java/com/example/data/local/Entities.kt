@@ -151,6 +151,27 @@ data class AiKeyConfigEntity(
   val testStatus: String = "",
 )
 
+@Entity(tableName = "ai_conversations")
+data class AiConversationEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val userId: Long,
+  val title: String,
+  val pinned: Boolean = false,
+  val presetId: Long = 1L,
+  val createdAt: Long = System.currentTimeMillis(),
+  val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "ai_prompt_presets")
+data class AiPromptPresetEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val nameVi: String,
+  val nameEn: String,
+  val systemPrompt: String,
+  val isCustom: Boolean = false,
+  val updatedAt: Long = System.currentTimeMillis(),
+)
+
 @Entity(tableName = "ai_messages")
 data class AiMessageEntity(
   @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -168,6 +189,7 @@ data class AiMessageEntity(
   val errorCode: Int = 0,
   val failedPrompt: String? = null,
   val switchedNotice: String? = null,
+  val conversationId: Long = 1L,
 )
 
 @Entity(tableName = "plugins")

@@ -512,7 +512,7 @@ fun DashboardScreen(
     // Animated Notification Banner
     item {
       AnimatedVisibility(
-        visible = unreadCount > 0 || (settings.latestPublishedVersion != "3.0.0" && !settings.updatePaused),
+        visible = unreadCount > 0 || (settings.latestPublishedVersion != com.example.BuildConfig.VERSION_NAME && !settings.updatePaused),
         enter = fadeIn() + expandVertically(),
         exit = fadeOut() + shrinkVertically(),
       ) {

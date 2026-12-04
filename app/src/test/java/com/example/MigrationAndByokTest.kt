@@ -8,6 +8,7 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.security.SecureByokStore
 import com.example.data.local.AiKeyConfigEntity
+import com.example.data.local.AppPreferences
 import com.example.data.local.VuzDatabase
 import com.example.security.CryptoVault
 import kotlinx.coroutines.runBlocking
@@ -106,5 +107,95 @@ class MigrationAndByokTest {
     assertEquals("", clearedCfg?.encryptedApiKey)
     assertEquals(rawKey, store.getDecryptedSecret("gemini"))
     assertTrue(store.hasSecret("gemini"))
+  }
+
+  @Test
+  fun roomMigration_3_to_4_preservesMessagesAndCreatesConversationsAndPresets() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    val dbName = "migration_test_v3_v4.db"
+    ctx.deleteDatabase(dbName)
+
+    val callback = object : SupportSQLiteOpenHelper.Callback(3) {
+      override fun onCreate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `ai_messages` (
+            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            `userId` INTEGER NOT NULL,
+            `role` TEXT NOT NULL,
+            `mode` TEXT NOT NULL,
+            `content` TEXT NOT NULL,
+            `providerUsed` TEXT NOT NULL,
+            `tokensUsed` INTEGER NOT NULL,
+            `proposedToolId` TEXT,
+            `proposedParamsJson` TEXT,
+            `toolExecuted` INTEGER NOT NULL,
+            `timestamp` INTEGER NOT NULL,
+            `isError` INTEGER NOT NULL DEFAULT 0,
+            `errorCode` INTEGER NOT NULL DEFAULT 0,
+            `failedPrompt` TEXT,
+            `switchedNotice` TEXT
+          )
+          """.trimIndent()
+        )
+        db.execSQL(
+          """
+          INSERT INTO `ai_messages` (`id`, `userId`, `role`, `mode`, `content`, `providerUsed`, `tokensUsed`, `toolExecuted`, `timestamp`, `isError`, `errorCode`)
+          VALUES (7, 1, 'user', 'CHAT', 'Hello Kim Vu', 'Gemini', 10, 0, 1733000000000, 0, 0)
+          """.trimIndent()
+        )
+      }
+
+      override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    }
+
+    val helper = FrameworkSQLiteOpenHelperFactory().create(
+      SupportSQLiteOpenHelper.Configuration.builder(ctx)
+        .name(dbName)
+        .callback(callback)
+        .build()
+    )
+
+    val db = helper.writableDatabase
+    VuzDatabase.MIGRATION_3_4.migrate(db)
+
+    db.query("SELECT id, content, conversationId FROM ai_messages WHERE id = 7").use { c ->
+      assertTrue(c.moveToFirst())
+      assertEquals(7L, c.getLong(0))
+      assertEquals("Hello Kim Vu", c.getString(1))
+      assertEquals(1L, c.getLong(2))
+    }
+    db.query("SELECT COUNT(*) FROM ai_conversations WHERE id = 1").use { c ->
+      assertTrue(c.moveToFirst())
+      assertEquals(1, c.getInt(0))
+    }
+    db.query("SELECT COUNT(*) FROM ai_prompt_presets").use { c ->
+      assertTrue(c.moveToFirst())
+      assertEquals(4, c.getInt(0))
+    }
+
+    helper.close()
+    ctx.deleteDatabase(dbName)
+  }
+
+  @Test
+  fun firebaseAiFreeDailyQuota_allows20AndBlocks21st_whileProUnlimited() = runBlocking {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    val prefs = AppPreferences(ctx)
+    val testDate = "2099-12-31"
+
+    repeat(AppPreferences.FREE_FIREBASE_AI_DAILY_LIMIT) { idx ->
+      val (allowed, remaining) = prefs.tryConsumeFirebaseAiQuota(isProUser = false, todayDate = testDate)
+      assertTrue("Expected message ${idx + 1} to be allowed", allowed)
+      assertEquals(AppPreferences.FREE_FIREBASE_AI_DAILY_LIMIT - (idx + 1), remaining)
+    }
+
+    val (blocked, remainAfter) = prefs.tryConsumeFirebaseAiQuota(isProUser = false, todayDate = testDate)
+    assertFalse(blocked)
+    assertEquals(0, remainAfter)
+
+    val (proAllowed, proRemaining) = prefs.tryConsumeFirebaseAiQuota(isProUser = true, todayDate = testDate)
+    assertTrue(proAllowed)
+    assertEquals(Int.MAX_VALUE, proRemaining)
   }
 }

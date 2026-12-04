@@ -165,6 +165,12 @@ interface AiDao {
   @Query("SELECT * FROM ai_messages WHERE userId = :userId ORDER BY timestamp ASC")
   fun observeMessages(userId: Long): Flow<List<AiMessageEntity>>
 
+  @Query("SELECT * FROM ai_messages WHERE conversationId = :conversationId ORDER BY timestamp ASC")
+  fun observeMessagesByConversation(conversationId: Long): Flow<List<AiMessageEntity>>
+
+  @Query("SELECT * FROM ai_messages WHERE conversationId = :conversationId ORDER BY timestamp ASC")
+  suspend fun getMessagesByConversationOnce(conversationId: Long): List<AiMessageEntity>
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertMessage(msg: AiMessageEntity): Long
 
@@ -176,6 +182,48 @@ interface AiDao {
 
   @Query("DELETE FROM ai_messages WHERE userId = :userId")
   suspend fun clearMessages(userId: Long)
+
+  @Query("DELETE FROM ai_messages WHERE conversationId = :conversationId")
+  suspend fun clearMessagesForConversation(conversationId: Long)
+
+  @Query("SELECT * FROM ai_conversations WHERE userId = :userId OR userId = 0 ORDER BY pinned DESC, updatedAt DESC")
+  fun observeConversations(userId: Long): Flow<List<AiConversationEntity>>
+
+  @Query("SELECT * FROM ai_conversations WHERE id = :id LIMIT 1")
+  suspend fun findConversation(id: Long): AiConversationEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertConversation(conv: AiConversationEntity): Long
+
+  @Query("UPDATE ai_conversations SET title = :title, updatedAt = :updatedAt WHERE id = :id")
+  suspend fun updateConversationTitle(id: Long, title: String, updatedAt: Long)
+
+  @Query("UPDATE ai_conversations SET pinned = :pinned, updatedAt = :updatedAt WHERE id = :id")
+  suspend fun setConversationPinned(id: Long, pinned: Boolean, updatedAt: Long)
+
+  @Query("UPDATE ai_conversations SET presetId = :presetId, updatedAt = :updatedAt WHERE id = :id")
+  suspend fun setConversationPreset(id: Long, presetId: Long, updatedAt: Long)
+
+  @Query("UPDATE ai_conversations SET updatedAt = :updatedAt WHERE id = :id")
+  suspend fun touchConversation(id: Long, updatedAt: Long)
+
+  @Query("DELETE FROM ai_conversations WHERE id = :id")
+  suspend fun deleteConversationById(id: Long)
+
+  @Query("SELECT * FROM ai_prompt_presets ORDER BY isCustom ASC, id ASC")
+  fun observePromptPresets(): Flow<List<AiPromptPresetEntity>>
+
+  @Query("SELECT * FROM ai_prompt_presets WHERE id = :id LIMIT 1")
+  suspend fun findPromptPreset(id: Long): AiPromptPresetEntity?
+
+  @Query("SELECT COUNT(*) FROM ai_prompt_presets")
+  suspend fun countPromptPresets(): Int
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertPromptPreset(preset: AiPromptPresetEntity): Long
+
+  @Query("DELETE FROM ai_prompt_presets WHERE id = :id AND isCustom = 1")
+  suspend fun deleteCustomPromptPreset(id: Long)
 }
 
 @Dao

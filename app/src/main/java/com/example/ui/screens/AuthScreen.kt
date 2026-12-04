@@ -148,7 +148,7 @@ fun AuthScreen(
       ) {
         Image(
           painter = painterResource(id = R.drawable.img_autonova_hero_1796306557017),
-          contentDescription = "Vuz Tool AI Automation",
+          contentDescription = "Kim Vũ AI Automation",
           contentScale = ContentScale.Crop,
           modifier = Modifier.fillMaxSize(),
         )

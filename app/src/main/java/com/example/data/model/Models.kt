@@ -60,7 +60,7 @@ enum class AiProvider(
   val defaultModel: String,
   val defaultBaseUrl: String,
 ) {
-  FIREBASE_AI("firebase_ai", "Firebase AI (Gemini)", "gemini-3.8-flash", "firebase-ai-logic"),
+  FIREBASE_AI("firebase_ai", "Firebase AI (Gemini)", "gemini-4-hydrogen", "firebase-ai-logic"),
   OPENAI("openai", "OpenAI", "gpt-4o-mini", "https://api.openai.com/v1"),
   GEMINI("gemini", "Google Gemini (BYOK)", "gemini-2.5-flash", "https://generativelanguage.googleapis.com/v1beta"),
   CLAUDE("claude", "Claude (Anthropic)", "claude-3-5-sonnet-latest", "https://api.anthropic.com/v1"),

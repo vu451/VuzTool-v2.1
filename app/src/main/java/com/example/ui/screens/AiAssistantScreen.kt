@@ -1,21 +1,25 @@
 package com.example.ui.screens
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
@@ -26,18 +30,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.core.ai.GeminiModelInfo
 import com.example.core.common.UiState
+import com.example.data.local.AiConversationEntity
 import com.example.data.local.AiKeyConfigEntity
 import com.example.data.local.AiMessageEntity
+import com.example.data.local.AiPromptPresetEntity
+import com.example.data.local.AppPreferences
 import com.example.data.model.AiMode
 import com.example.data.model.AiProvider
 import com.example.data.model.AppLanguage
-import com.example.data.model.RiskLevel
 import com.example.tools.AiCodeBridge
 import com.example.tools.AiRiskAssessment
 import com.example.tools.AiRiskGuard
@@ -46,12 +50,19 @@ import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonBadge
 import com.example.ui.components.RiskBadge
 import com.example.ui.theme.*
+import java.util.Locale
 
 @Composable
 fun AiAssistantScreen(
   language: AppLanguage,
   aiConfigs: List<AiKeyConfigEntity>,
   messages: List<AiMessageEntity>,
+  conversations: List<AiConversationEntity> = emptyList(),
+  activeConversationId: Long = 1L,
+  promptPresets: List<AiPromptPresetEntity> = emptyList(),
+  aiAdvancedMode: Boolean = false,
+  freeFirebaseDailyCount: Int = 0,
+  isProUser: Boolean = false,
   isSending: Boolean,
   streamingText: String?,
   isOnline: Boolean,
@@ -61,6 +72,16 @@ fun AiAssistantScreen(
   onRetryErrorMessage: (AiMessageEntity) -> Unit = {},
   onApproveAgentTool: (AiMessageEntity) -> Unit,
   onClearChat: () -> Unit,
+  onSelectConversation: (Long) -> Unit = {},
+  onCreateConversation: (String) -> Unit = {},
+  onRenameConversation: (Long, String) -> Unit = { _, _ -> },
+  onTogglePinConversation: (AiConversationEntity) -> Unit = {},
+  onDeleteConversation: (Long) -> Unit = {},
+  onSelectPreset: (Long, Long) -> Unit = { _, _ -> },
+  onSaveCustomPreset: (String, String, String) -> Unit = { _, _, _ -> },
+  onDeleteCustomPreset: (Long) -> Unit = {},
+  onExportMarkdown: ((String) -> Unit) -> Unit = {},
+  onSetAiAdvancedMode: (Boolean) -> Unit = {},
   onSaveProvider: (AiProvider, String?, String, String, Boolean, Boolean) -> Unit,
   onTestProvider: (String) -> Unit,
   geminiModelsState: UiState<List<GeminiModelInfo>> = UiState.Empty,
@@ -73,10 +94,46 @@ fun AiAssistantScreen(
   var mode by remember { mutableStateOf(AiMode.CHAT) }
   var input by remember { mutableStateOf("") }
   var showByokSheet by remember { mutableStateOf(false) }
+  var showConversationsDialog by remember { mutableStateOf(false) }
+  var showPresetDialog by remember { mutableStateOf(false) }
   var initialSheetProvider by remember { mutableStateOf(AiProvider.FIREBASE_AI) }
   var pendingRiskConfirm by remember { mutableStateOf<Pair<String, AiRiskAssessment>?>(null) }
   var twoStepChecked by remember { mutableStateOf(false) }
-  val liveRisk = remember(input) { AiRiskGuard.assess(input.ifBlank { "safe" }) }
+  var speakingMessageId by remember { mutableStateOf<Long?>(null) }
+  var ttsReady by remember { mutableStateOf(false) }
+
+  val ttsEngine = remember(context) {
+    var instance: TextToSpeech? = null
+    instance = TextToSpeech(context) { status ->
+      ttsReady = (status == TextToSpeech.SUCCESS)
+    }
+    instance
+  }
+  DisposableEffect(ttsEngine) {
+    onDispose {
+      runCatching {
+        ttsEngine.stop()
+        ttsEngine.shutdown()
+      }
+    }
+  }
+
+  val voiceLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.StartActivityForResult()
+  ) { result ->
+    if (result.resultCode == Activity.RESULT_OK) {
+      val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+      if (!spoken.isNullOrBlank()) {
+        input = if (input.isBlank()) spoken else "$input $spoken"
+      }
+    }
+  }
+
+  LaunchedEffect(aiAdvancedMode) {
+    if (!aiAdvancedMode && mode != AiMode.CHAT) {
+      mode = AiMode.CHAT
+    }
+  }
 
   LaunchedEffect(prefillPrompt) {
     if (!prefillPrompt.isNullOrBlank()) {
@@ -85,9 +142,12 @@ fun AiAssistantScreen(
     }
   }
 
+  val liveRisk = remember(input) { AiRiskGuard.assess(input.ifBlank { "safe" }) }
   val activeDefault = aiConfigs.firstOrNull { it.isDefault }
     ?: aiConfigs.firstOrNull { it.providerId == AiProvider.FIREBASE_AI.id }
   val primaryProvider = AiProvider.fromId(activeDefault?.providerId ?: AiProvider.FIREBASE_AI.id)
+  val activeConversation = conversations.firstOrNull { it.id == activeConversationId }
+  val activePresetId = activeConversation?.presetId ?: 1L
 
   val quickTemplates = listOf(
     VuzStrings.t(language, "Viết script Python:", "Write Python script:") to VuzStrings.t(language, "Viết Python", "Python Code"),
@@ -96,6 +156,17 @@ fun AiAssistantScreen(
     VuzStrings.t(language, "Giải thích ngắn gọn:", "Explain briefly:") to VuzStrings.t(language, "Giải thích", "Explain"),
     VuzStrings.t(language, "Lập kế hoạch 5 bước:", "5-step plan:") to VuzStrings.t(language, "Kế hoạch", "Plan"),
   )
+
+  fun shareText(title: String, body: String) {
+    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+      type = "text/plain"
+      putExtra(Intent.EXTRA_SUBJECT, title)
+      putExtra(Intent.EXTRA_TEXT, body)
+    }
+    runCatching {
+      context.startActivity(Intent.createChooser(sendIntent, title))
+    }
+  }
 
   Column(
     modifier = Modifier
@@ -110,11 +181,27 @@ fun AiAssistantScreen(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = primaryProvider.displayName,
-          style = MaterialTheme.typography.titleMedium,
-          color = TextPrimary,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = primaryProvider.displayName,
+            style = MaterialTheme.typography.titleMedium,
+            color = TextPrimary,
+            maxLines = 1,
+          )
+          val quotaBadge = when {
+            primaryProvider == AiProvider.LOCAL -> "Local ∞"
+            primaryProvider != AiProvider.FIREBASE_AI -> "BYOK ∞"
+            isProUser -> "Pro ∞"
+            else -> "Free ${(AppPreferences.FREE_FIREBASE_AI_DAILY_LIMIT - freeFirebaseDailyCount).coerceAtLeast(0)}/${AppPreferences.FREE_FIREBASE_AI_DAILY_LIMIT}"
+          }
+          val quotaColor = when {
+            primaryProvider != AiProvider.FIREBASE_AI || isProUser -> EmeraldSuccess
+            freeFirebaseDailyCount >= AppPreferences.FREE_FIREBASE_AI_DAILY_LIMIT -> RoseDanger
+            freeFirebaseDailyCount >= 17 -> AmberWarning
+            else -> NeonCyan
+          }
+          NeonBadge(text = quotaBadge, color = quotaColor)
+        }
         Text(
           text = buildString {
             append(activeDefault?.selectedModel ?: primaryProvider.defaultModel)
@@ -130,6 +217,7 @@ fun AiAssistantScreen(
           },
           style = MaterialTheme.typography.labelSmall,
           color = NeonCyan,
+          maxLines = 1,
         )
       }
       Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -154,25 +242,93 @@ fun AiAssistantScreen(
           Spacer(Modifier.width(4.dp))
           Text("AI", color = ElectricPurple)
         }
+        IconButton(
+          onClick = {
+            onExportMarkdown { md ->
+              shareText(activeConversation?.title ?: "Kim Vũ AI", md)
+            }
+          },
+          modifier = Modifier.size(48.dp).testTag("ai_export_markdown_button"),
+        ) {
+          Icon(Icons.Filled.Share, contentDescription = "Export Markdown", tint = TextSecondary)
+        }
         IconButton(onClick = onClearChat, modifier = Modifier.size(48.dp)) {
           Icon(Icons.Filled.DeleteSweep, contentDescription = "Clear chat", tint = TextSecondary)
         }
       }
     }
 
-    Spacer(Modifier.height(8.dp))
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-      AiMode.entries.forEachIndexed { idx, m ->
-        SegmentedButton(
-          selected = mode == m,
-          onClick = { mode = m },
-          shape = SegmentedButtonDefaults.itemShape(index = idx, count = AiMode.entries.size),
-          label = { Text(if (language == AppLanguage.VI) m.labelVi else m.labelEn) },
+    Spacer(Modifier.height(6.dp))
+    // Multi-conversation switcher + New Chat
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      OutlinedButton(
+        onClick = { showConversationsDialog = true },
+        modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("ai_conversations_button"),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+      ) {
+        Icon(Icons.Filled.Forum, contentDescription = null, modifier = Modifier.size(16.dp), tint = NeonCyan)
+        Spacer(Modifier.width(6.dp))
+        Text(
+          text = activeConversation?.title ?: "Kim Vũ Chat",
+          maxLines = 1,
+          color = TextPrimary,
+          modifier = Modifier.weight(1f, fill = false),
         )
+        Spacer(Modifier.width(4.dp))
+        Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = TextSecondary)
+      }
+      FilledTonalIconButton(
+        onClick = { onCreateConversation(VuzStrings.t(language, "Cuộc trò chuyện mới", "New Chat")) },
+        modifier = Modifier.size(42.dp).testTag("ai_quick_new_chat_button"),
+      ) {
+        Icon(Icons.Filled.AddComment, contentDescription = "New chat", tint = NeonCyan)
       }
     }
 
-    Spacer(Modifier.height(6.dp))
+    if (aiAdvancedMode) {
+      Spacer(Modifier.height(6.dp))
+      SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().testTag("ai_mode_segmented_row")) {
+        AiMode.entries.forEachIndexed { idx, m ->
+          SegmentedButton(
+            selected = mode == m,
+            onClick = { mode = m },
+            shape = SegmentedButtonDefaults.itemShape(index = idx, count = AiMode.entries.size),
+            label = { Text(if (language == AppLanguage.VI) m.labelVi else m.labelEn) },
+          )
+        }
+      }
+    }
+
+    if (promptPresets.isNotEmpty()) {
+      Spacer(Modifier.height(4.dp))
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        items(promptPresets, key = { it.id }) { preset ->
+          FilterChip(
+            selected = activePresetId == preset.id,
+            onClick = { onSelectPreset(activeConversationId, preset.id) },
+            label = {
+              Text(
+                if (language == AppLanguage.VI) preset.nameVi else preset.nameEn,
+                style = MaterialTheme.typography.labelSmall,
+              )
+            },
+          )
+        }
+        item {
+          AssistChip(
+            onClick = { showPresetDialog = true },
+            leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(14.dp)) },
+            label = { Text(VuzStrings.t(language, "Preset", "Preset"), style = MaterialTheme.typography.labelSmall) },
+          )
+        }
+      }
+    }
+
+    Spacer(Modifier.height(4.dp))
     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
       items(quickTemplates) { (promptPrefix, chipLabel) ->
         AssistChip(
@@ -182,7 +338,7 @@ fun AiAssistantScreen(
       }
     }
 
-    Spacer(Modifier.height(6.dp))
+    Spacer(Modifier.height(4.dp))
     LazyColumn(
       modifier = Modifier.weight(1f),
       verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -192,11 +348,19 @@ fun AiAssistantScreen(
         item {
           CyberCard(accentColor = SurfaceBorder) {
             Text(
-              text = VuzStrings.t(
-                language,
-                "Hỏi đáp, tóm tắt, lập kế hoạch hoặc chạy công cụ qua Agent.",
-                "Ask questions, summarize, plan, or run tools via Agent.",
-              ),
+              text = if (aiAdvancedMode) {
+                VuzStrings.t(
+                  language,
+                  "Hỏi đáp, tóm tắt, viết code, hoặc dùng Terminal / Agent ở chế độ Nâng cao.",
+                  "Ask questions, summarize, write code, or run tools via Advanced Terminal / Agent.",
+                )
+              } else {
+                VuzStrings.t(
+                  language,
+                  "Xin chào! Hãy hỏi bất cứ điều gì hoặc chọn một vai trò ở trên. Bật Nâng cao trong mục AI để dùng Terminal & Agent.",
+                  "Hello! Ask anything or pick a role preset above. Enable Advanced Mode in AI settings for Terminal & Agent.",
+                )
+              },
               style = MaterialTheme.typography.bodySmall,
               color = TextSecondary,
             )
@@ -247,10 +411,59 @@ fun AiAssistantScreen(
                   text = if (isUser) "YOU" else msg.providerUsed.ifBlank { "AI" },
                   color = if (isUser) ElectricPurple else NeonCyan,
                 )
-                if (msg.tokensUsed > 0) {
-                  Text("${msg.tokensUsed} tok", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                  if (msg.tokensUsed > 0) {
+                    Text("${msg.tokensUsed} tok", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    Spacer(Modifier.width(4.dp))
+                  }
+                  if (!isUser) {
+                    val isSpeaking = speakingMessageId == msg.id
+                    IconButton(
+                      onClick = {
+                        if (isSpeaking) {
+                          ttsEngine.stop()
+                          speakingMessageId = null
+                        } else if (ttsReady) {
+                          ttsEngine.language = if (language == AppLanguage.VI) Locale.forLanguageTag("vi-VN") else Locale.US
+                          ttsEngine.speak(msg.content.take(3500), TextToSpeech.QUEUE_FLUSH, null, "msg_${msg.id}")
+                          speakingMessageId = msg.id
+                        } else {
+                          Toast.makeText(
+                            context,
+                            VuzStrings.t(language, "Thiết bị chưa bật TTS đọc giọng nói.", "Text-to-Speech unavailable."),
+                            Toast.LENGTH_SHORT,
+                          ).show()
+                        }
+                      },
+                      modifier = Modifier.size(32.dp),
+                    ) {
+                      Icon(
+                        imageVector = if (isSpeaking) Icons.Filled.StopCircle else Icons.Filled.VolumeUp,
+                        contentDescription = "Read aloud",
+                        tint = if (isSpeaking) NeonCyan else TextMuted,
+                        modifier = Modifier.size(16.dp),
+                      )
+                    }
+                    IconButton(
+                      onClick = { shareText("Kim Vũ AI", msg.content) },
+                      modifier = Modifier.size(32.dp),
+                    ) {
+                      Icon(Icons.Filled.Share, contentDescription = "Share reply", tint = TextMuted, modifier = Modifier.size(16.dp))
+                    }
+                  }
+                  IconButton(
+                    onClick = {
+                      val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                      cm.setPrimaryClip(ClipData.newPlainText("ai_msg", msg.content))
+                      Toast.makeText(context, VuzStrings.t(language, "Đã sao chép", "Copied"), Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.size(32.dp),
+                  ) {
+                    Icon(Icons.Filled.ContentCopy, contentDescription = "Copy message", tint = TextMuted, modifier = Modifier.size(16.dp))
+                  }
                 }
               }
+
               msg.switchedNotice?.let { notice ->
                 Spacer(Modifier.height(6.dp))
                 Surface(
@@ -269,6 +482,7 @@ fun AiAssistantScreen(
                   }
                 }
               }
+
               Spacer(Modifier.height(6.dp))
               Text(
                 text = msg.content,
@@ -434,6 +648,23 @@ fun AiAssistantScreen(
         value = input,
         onValueChange = { input = it },
         placeholder = { Text(VuzStrings.t(language, "Nhập câu hỏi...", "Message...")) },
+        trailingIcon = {
+          IconButton(
+            onClick = {
+              val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (language == AppLanguage.VI) "vi-VN" else "en-US")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, VuzStrings.t(language, "Nói câu hỏi cho Kim Vũ...", "Speak to Kim Vũ..."))
+              }
+              runCatching { voiceLauncher.launch(speechIntent) }.onFailure {
+                Toast.makeText(context, context.getString(R.string.ai_voice_unavailable), Toast.LENGTH_SHORT).show()
+              }
+            },
+            modifier = Modifier.testTag("ai_voice_input_button"),
+          ) {
+            Icon(Icons.Filled.Mic, contentDescription = "Voice input", tint = NeonCyan)
+          }
+        },
         maxLines = 3,
         modifier = Modifier.weight(1f).testTag("ai_chat_input"),
       )
@@ -459,75 +690,42 @@ fun AiAssistantScreen(
   }
 
   pendingRiskConfirm?.let { (promptMsg, assessment) ->
-    AlertDialog(
-      onDismissRequest = { pendingRiskConfirm = null },
-      containerColor = SurfaceDark,
-      title = {
-        Text(
-          text = if (assessment.blocked) {
-            VuzStrings.t(language, "Bị chặn bởi AI Risk Guard", "Blocked by AI Risk Guard")
-          } else {
-            VuzStrings.t(language, "Xác nhận rủi ro (${assessment.level.labelVi})", "Confirm Risk (${assessment.level.labelEn})")
-          },
-          color = if (assessment.blocked || assessment.level == RiskLevel.HIGH) RoseDanger else AmberWarning,
-        )
+    AiRiskConfirmDialog(
+      language = language,
+      promptMsg = promptMsg,
+      assessment = assessment,
+      twoStepChecked = twoStepChecked,
+      onTwoStepChange = { twoStepChecked = it },
+      onConfirm = {
+        input = ""
+        pendingRiskConfirm = null
+        onSendMessage(mode, promptMsg)
       },
-      text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text(
-            text = if (language == AppLanguage.VI) assessment.reasonVi else assessment.reasonEn,
-            style = MaterialTheme.typography.bodySmall,
-            color = TextPrimary,
-          )
-          Surface(
-            color = ObsidianBg,
-            shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, SurfaceBorder),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Text(
-              text = promptMsg,
-              style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-              color = NeonCyan,
-              modifier = Modifier.padding(8.dp),
-            )
-          }
-          Text(
-            text = "~${assessment.estimatedTokens} tokens • Est. $${"%.6f".format(assessment.estimatedUsd)}",
-            style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary,
-          )
-          if (!assessment.blocked && assessment.requiresTwoStepConfirmation) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Checkbox(checked = twoStepChecked, onCheckedChange = { twoStepChecked = it })
-              Text(
-                text = VuzStrings.t(language, "Tôi hiểu tác động hệ thống và xác nhận bước 2", "I understand system impact (2-step confirm)"),
-                style = MaterialTheme.typography.labelSmall,
-                color = AmberWarning,
-              )
-            }
-          }
-        }
-      },
-      confirmButton = {
-        if (!assessment.blocked) {
-          Button(
-            onClick = {
-              input = ""
-              pendingRiskConfirm = null
-              onSendMessage(mode, promptMsg)
-            },
-            enabled = !assessment.requiresTwoStepConfirmation || twoStepChecked,
-          ) {
-            Text(VuzStrings.t(language, "Tiếp tục", "Proceed"))
-          }
-        }
-      },
-      dismissButton = {
-        TextButton(onClick = { pendingRiskConfirm = null }) {
-          Text(VuzStrings.t(language, "Đóng", "Cancel"))
-        }
-      },
+      onDismiss = { pendingRiskConfirm = null },
+    )
+  }
+
+  if (showConversationsDialog) {
+    AiConversationsDialog(
+      language = language,
+      conversations = conversations,
+      activeConversationId = activeConversationId,
+      onSelect = onSelectConversation,
+      onCreate = onCreateConversation,
+      onRename = onRenameConversation,
+      onTogglePin = onTogglePinConversation,
+      onDelete = onDeleteConversation,
+      onDismiss = { showConversationsDialog = false },
+    )
+  }
+
+  if (showPresetDialog) {
+    CustomPromptPresetDialog(
+      language = language,
+      presets = promptPresets,
+      onSavePreset = onSaveCustomPreset,
+      onDeletePreset = onDeleteCustomPreset,
+      onDismiss = { showPresetDialog = false },
     )
   }
 
@@ -536,6 +734,8 @@ fun AiAssistantScreen(
       language = language,
       configs = aiConfigs,
       initialProvider = initialSheetProvider,
+      aiAdvancedMode = aiAdvancedMode,
+      onSetAiAdvancedMode = onSetAiAdvancedMode,
       geminiModelsState = geminiModelsState,
       onFetchGeminiModels = onFetchGeminiModels,
       onSuggestDefaultGeminiModel = onSuggestDefaultGeminiModel,
@@ -544,359 +744,4 @@ fun AiAssistantScreen(
       onTest = onTestProvider,
     )
   }
-}
-
-@Composable
-private fun AiErrorCard(
-  language: AppLanguage,
-  msg: AiMessageEntity,
-  isSending: Boolean,
-  onRetry: () -> Unit,
-  onSwitchModel: () -> Unit,
-  onCheckKey: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  Surface(
-    modifier = modifier.fillMaxWidth().testTag("ai_error_card"),
-    color = RoseDanger.copy(alpha = 0.10f),
-    shape = RoundedCornerShape(14.dp),
-    border = BorderStroke(1.dp, RoseDanger.copy(alpha = 0.55f)),
-  ) {
-    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = RoseDanger, modifier = Modifier.size(18.dp))
-          Text(
-            text = msg.providerUsed.ifBlank { "AI Error" },
-            style = MaterialTheme.typography.labelMedium,
-            color = RoseDanger,
-            fontWeight = FontWeight.Bold,
-          )
-        }
-        val codeLabel = when {
-          msg.errorCode == -1 -> "OFFLINE"
-          msg.errorCode > 0 -> "HTTP ${msg.errorCode}"
-          else -> "ERROR"
-        }
-        NeonBadge(text = codeLabel, color = RoseDanger)
-      }
-
-      Text(
-        text = msg.content,
-        style = MaterialTheme.typography.bodySmall,
-        color = TextPrimary,
-      )
-
-      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (!msg.failedPrompt.isNullOrBlank()) {
-          Button(
-            onClick = onRetry,
-            enabled = !isSending,
-            colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = ObsidianBg),
-            contentPadding = PaddingValues(horizontal = 8.dp),
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ai_error_retry_button"),
-          ) {
-            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
-            Text(VuzStrings.t(language, "Thử lại", "Retry"), maxLines = 1, style = MaterialTheme.typography.labelSmall)
-          }
-        }
-        OutlinedButton(
-          onClick = onSwitchModel,
-          contentPadding = PaddingValues(horizontal = 8.dp),
-          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ai_error_switch_model_button"),
-        ) {
-          Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(4.dp))
-          Text(VuzStrings.t(language, "Đổi model", "Model"), maxLines = 1, style = MaterialTheme.typography.labelSmall)
-        }
-        OutlinedButton(
-          onClick = onCheckKey,
-          contentPadding = PaddingValues(horizontal = 8.dp),
-          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ai_error_check_key_button"),
-        ) {
-          Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(4.dp))
-          Text(VuzStrings.t(language, "Kiểm tra key", "Key"), maxLines = 1, style = MaterialTheme.typography.labelSmall)
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun ByokSettingsDialog(
-  language: AppLanguage,
-  configs: List<AiKeyConfigEntity>,
-  initialProvider: AiProvider = AiProvider.FIREBASE_AI,
-  geminiModelsState: UiState<List<GeminiModelInfo>>,
-  onFetchGeminiModels: (rawKey: String?, baseUrl: String?, forceRefresh: Boolean) -> Unit,
-  onSuggestDefaultGeminiModel: (List<GeminiModelInfo>) -> String?,
-  onDismiss: () -> Unit,
-  onSave: (AiProvider, String?, String, String, Boolean, Boolean) -> Unit,
-  onTest: (String) -> Unit,
-) {
-  var selectedProvider by remember(initialProvider) { mutableStateOf(initialProvider) }
-  val cfg = configs.firstOrNull { it.providerId == selectedProvider.id }
-
-  var newApiKey by remember(selectedProvider) { mutableStateOf("") }
-  var model by remember(selectedProvider, cfg) { mutableStateOf(cfg?.selectedModel ?: selectedProvider.defaultModel) }
-  var baseUrl by remember(selectedProvider, cfg) { mutableStateOf(cfg?.baseUrl ?: selectedProvider.defaultBaseUrl) }
-  var setDefault by remember(selectedProvider, cfg) { mutableStateOf(cfg?.isDefault ?: false) }
-  var setFallback by remember(selectedProvider, cfg) { mutableStateOf(cfg?.isFallback ?: false) }
-  var showKey by remember { mutableStateOf(false) }
-
-  LaunchedEffect(selectedProvider) {
-    if (selectedProvider == AiProvider.GEMINI && (!cfg?.keyMask.isNullOrBlank() || newApiKey.isNotBlank())) {
-      onFetchGeminiModels(newApiKey.takeIf { it.isNotBlank() }, baseUrl, false)
-    }
-  }
-
-  LaunchedEffect(geminiModelsState, selectedProvider) {
-    if (selectedProvider == AiProvider.GEMINI && geminiModelsState is UiState.Content) {
-      val list = geminiModelsState.data
-      if (list.isNotEmpty() && list.none { it.id == model.trim() }) {
-        onSuggestDefaultGeminiModel(list)?.let { suggested ->
-          model = suggested
-        }
-      }
-    }
-  }
-
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    containerColor = SurfaceDark,
-    title = { Text(VuzStrings.t(language, "Nhà cung cấp AI", "AI Provider"), color = TextPrimary) },
-    text = {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .heightIn(max = 480.dp)
-          .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          AiProvider.entries.chunked(2).forEach { pair ->
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              pair.forEach { p ->
-                val pCfg = configs.firstOrNull { it.providerId == p.id }
-                FilterChip(
-                  selected = selectedProvider == p,
-                  onClick = { selectedProvider = p },
-                  label = {
-                    val mark = if (pCfg?.isDefault == true) "★ " else ""
-                    Text("$mark${p.displayName}", maxLines = 1)
-                  },
-                  modifier = Modifier.weight(1f),
-                )
-              }
-            }
-          }
-        }
-
-        if (selectedProvider != AiProvider.LOCAL && selectedProvider != AiProvider.FIREBASE_AI) {
-          OutlinedTextField(
-            value = newApiKey,
-            onValueChange = {
-              newApiKey = it
-              if (it.isNotBlank() && !setDefault) {
-                setDefault = true
-                setFallback = false
-              }
-            },
-            label = {
-              val maskNote = cfg?.keyMask?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
-              Text(VuzStrings.t(language, "API Key (Keystore)$maskNote", "API Key$maskNote"))
-            },
-            supportingText = if (selectedProvider == AiProvider.GEMINI) {
-              { Text("aistudio.google.com/apikey", style = MaterialTheme.typography.labelSmall, color = NeonCyan) }
-            } else null,
-            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-              IconButton(onClick = { showKey = !showKey }) {
-                Icon(if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, contentDescription = "Toggle key")
-              }
-            },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("byok_api_key_input"),
-          )
-        }
-
-        if (selectedProvider == AiProvider.GEMINI) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              text = VuzStrings.t(language, "Model động từ Google API", "Live Gemini Models"),
-              style = MaterialTheme.typography.labelMedium,
-              color = NeonCyan,
-            )
-            OutlinedButton(
-              onClick = { onFetchGeminiModels(newApiKey.takeIf { it.isNotBlank() }, baseUrl, true) },
-              contentPadding = PaddingValues(horizontal = 10.dp),
-              modifier = Modifier.heightIn(min = 40.dp).testTag("fetch_gemini_models_button"),
-            ) {
-              Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(Modifier.width(4.dp))
-              Text(VuzStrings.t(language, "Tải danh sách model", "Fetch Models"), style = MaterialTheme.typography.labelSmall)
-            }
-          }
-
-          when (geminiModelsState) {
-            UiState.Loading -> {
-              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = NeonCyan)
-                Text(VuzStrings.t(language, "Đang tải từ v1beta/models...", "Fetching v1beta/models..."), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-              }
-            }
-            is UiState.Error -> {
-              Text(geminiModelsState.message, style = MaterialTheme.typography.labelSmall, color = RoseDanger)
-            }
-            UiState.Empty -> {
-              Text(
-                VuzStrings.t(
-                  language,
-                  "Nhập Gemini API Key rồi nhấn 'Tải danh sách model' để lấy danh sách khả dụng thực tế.",
-                  "Enter your Gemini API Key and tap Fetch Models to load live available models.",
-                ),
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-              )
-            }
-            is UiState.Content -> {
-              Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-              ) {
-                geminiModelsState.data.forEach { gm ->
-                  FilterChip(
-                    selected = model == gm.id,
-                    onClick = { model = gm.id },
-                    label = { Text(gm.id, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
-                  )
-                }
-              }
-            }
-          }
-        }
-
-        OutlinedTextField(
-          value = model,
-          onValueChange = { model = it },
-          label = { Text(VuzStrings.t(language, "Model ID (nhập tay hoặc chọn ở trên)", "Model ID (manual override)")) },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth().testTag("byok_model_id_input"),
-        )
-
-        val presets = when (selectedProvider) {
-          AiProvider.FIREBASE_AI -> listOf("gemini-3.8-flash", "gemini-3.5-flash-lite")
-          AiProvider.GEMINI -> emptyList()
-          AiProvider.OPENAI -> listOf("gpt-4o-mini", "gpt-4o")
-          AiProvider.CLAUDE -> listOf("claude-3-5-sonnet-latest", "claude-3-5-haiku-latest")
-          AiProvider.DEEPSEEK -> listOf("deepseek-chat", "deepseek-reasoner")
-          AiProvider.CUSTOM_OPENAI -> listOf("gpt-4o-mini", "llama-3.3-70b-versatile")
-          AiProvider.LOCAL -> listOf("llama3.2", "qwen2.5-coder")
-        }
-        if (presets.isNotEmpty()) {
-          Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            presets.forEach { preset ->
-              FilterChip(
-                selected = model == preset,
-                onClick = { model = preset },
-                label = { Text(preset, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
-              )
-            }
-          }
-        }
-
-        if (selectedProvider == AiProvider.CUSTOM_OPENAI || selectedProvider == AiProvider.LOCAL) {
-          OutlinedTextField(
-            value = baseUrl,
-            onValueChange = { baseUrl = it },
-            label = { Text("Base URL") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Checkbox(
-            checked = setDefault,
-            onCheckedChange = {
-              setDefault = it
-              if (it) setFallback = false
-            },
-          )
-          Text(VuzStrings.t(language, "Mặc định", "Default"), color = TextPrimary)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Checkbox(
-            checked = setFallback,
-            onCheckedChange = {
-              setFallback = it
-              if (it) setDefault = false
-            },
-          )
-          Text(VuzStrings.t(language, "Dự phòng", "Fallback"), color = TextPrimary)
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          OutlinedButton(
-            onClick = { onTest(selectedProvider.id) },
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-          ) {
-            Text(VuzStrings.t(language, "Kiểm tra", "Test"))
-          }
-          if (selectedProvider != AiProvider.LOCAL && selectedProvider != AiProvider.FIREBASE_AI && !cfg?.keyMask.isNullOrBlank()) {
-            OutlinedButton(
-              onClick = {
-                onSave(selectedProvider, "", model, baseUrl, setDefault, setFallback)
-                newApiKey = ""
-              },
-              colors = ButtonDefaults.outlinedButtonColors(contentColor = RoseDanger),
-              modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-              Text(VuzStrings.t(language, "Xóa Key", "Delete"))
-            }
-          }
-        }
-      }
-    },
-    confirmButton = {
-      Button(
-        onClick = {
-          onSave(
-            selectedProvider,
-            if (newApiKey.isBlank()) null else newApiKey,
-            model,
-            baseUrl,
-            setDefault,
-            setFallback,
-          )
-          newApiKey = ""
-          onDismiss()
-        },
-        modifier = Modifier.heightIn(min = 48.dp).testTag("byok_save_button"),
-      ) {
-        Text(VuzStrings.t(language, "Lưu", "Save"))
-      }
-    },
-    dismissButton = {
-      TextButton(
-        onClick = onDismiss,
-        modifier = Modifier.heightIn(min = 48.dp),
-      ) {
-        Text(VuzStrings.t(language, "Đóng", "Close"))
-      }
-    },
-  )
 }

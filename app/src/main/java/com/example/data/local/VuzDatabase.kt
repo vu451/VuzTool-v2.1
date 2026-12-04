@@ -22,6 +22,8 @@ import com.example.data.model.ToolCategory
     ToolConfigEntity::class,
     ToolHistoryEntity::class,
     AiKeyConfigEntity::class,
+    AiConversationEntity::class,
+    AiPromptPresetEntity::class,
     AiMessageEntity::class,
     PluginEntity::class,
     NotificationEntity::class,
@@ -30,7 +32,7 @@ import com.example.data.model.ToolCategory
     PersonalTodoEntity::class,
     PersonalExpenseEntity::class,
   ],
-  version = 3,
+  version = 4,
   exportSchema = true,
 )
 abstract class VuzDatabase : RoomDatabase() {
@@ -118,13 +120,55 @@ abstract class VuzDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_3_4 = object : Migration(3, 4) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `ai_conversations` (
+            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            `userId` INTEGER NOT NULL,
+            `title` TEXT NOT NULL,
+            `pinned` INTEGER NOT NULL,
+            `presetId` INTEGER NOT NULL,
+            `createdAt` INTEGER NOT NULL,
+            `updatedAt` INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `ai_prompt_presets` (
+            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            `nameVi` TEXT NOT NULL,
+            `nameEn` TEXT NOT NULL,
+            `systemPrompt` TEXT NOT NULL,
+            `isCustom` INTEGER NOT NULL,
+            `updatedAt` INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+        val now = System.currentTimeMillis()
+        db.execSQL(
+          "INSERT OR IGNORE INTO `ai_conversations` (`id`, `userId`, `title`, `pinned`, `presetId`, `createdAt`, `updatedAt`) VALUES (1, 0, 'Cuộc trò chuyện chính', 0, 1, $now, $now)"
+        )
+        db.execSQL(
+          "INSERT OR IGNORE INTO `ai_prompt_presets` (`id`, `nameVi`, `nameEn`, `systemPrompt`, `isCustom`, `updatedAt`) VALUES " +
+            "(1, 'Mặc định', 'General', 'Bạn là trợ lý Kim Vũ AI thông minh, trả lời rõ ràng, chính xác và thực tế.', 0, $now)," +
+            "(2, 'Lập trình', 'Coding', 'Bạn là kỹ sư phần mềm chuyên Android/Kotlin/Python/Web. Viết code sạch, có giải thích ngắn và ví dụ chạy được.', 0, $now)," +
+            "(3, 'Dịch thuật', 'Translate', 'Dịch tự nhiên, chuẩn ngữ cảnh giữa Tiếng Việt và Tiếng Anh, giữ nguyên thuật ngữ kỹ thuật quan trọng.', 0, $now)," +
+            "(4, 'Tóm tắt & Giải thích', 'Summarize', 'Tóm tắt ý chính bằng gạch đầu dòng súc tích và giải thích dễ hiểu cho người mới.', 0, $now)"
+        )
+        db.execSQL("ALTER TABLE `ai_messages` ADD COLUMN `conversationId` INTEGER NOT NULL DEFAULT 1")
+      }
+    }
+
     fun getInstance(context: Context): VuzDatabase {
       return instance ?: synchronized(this) {
         instance ?: Room.databaseBuilder(
           context.applicationContext,
           VuzDatabase::class.java,
           "vuz_tool_core.db",
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
           .build()
           .also { instance = it }
       }
@@ -226,6 +270,64 @@ abstract class VuzDatabase : RoomDatabase() {
         }
       }
 
+      if (aiDao.countPromptPresets() == 0) {
+        val now = System.currentTimeMillis()
+        aiDao.upsertPromptPreset(
+          AiPromptPresetEntity(
+            id = 1L,
+            nameVi = "Mặc định",
+            nameEn = "General",
+            systemPrompt = "Bạn là trợ lý Kim Vũ AI thông minh, trả lời rõ ràng, chính xác và thực tế.",
+            isCustom = false,
+            updatedAt = now,
+          )
+        )
+        aiDao.upsertPromptPreset(
+          AiPromptPresetEntity(
+            id = 2L,
+            nameVi = "Lập trình",
+            nameEn = "Coding",
+            systemPrompt = "Bạn là kỹ sư phần mềm chuyên Android/Kotlin/Python/Web. Viết code sạch, có giải thích ngắn và ví dụ chạy được.",
+            isCustom = false,
+            updatedAt = now,
+          )
+        )
+        aiDao.upsertPromptPreset(
+          AiPromptPresetEntity(
+            id = 3L,
+            nameVi = "Dịch thuật",
+            nameEn = "Translate",
+            systemPrompt = "Dịch tự nhiên, chuẩn ngữ cảnh giữa Tiếng Việt và Tiếng Anh, giữ nguyên thuật ngữ kỹ thuật quan trọng.",
+            isCustom = false,
+            updatedAt = now,
+          )
+        )
+        aiDao.upsertPromptPreset(
+          AiPromptPresetEntity(
+            id = 4L,
+            nameVi = "Tóm tắt & Giải thích",
+            nameEn = "Summarize",
+            systemPrompt = "Tóm tắt ý chính bằng gạch đầu dòng súc tích và giải thích dễ hiểu cho người mới.",
+            isCustom = false,
+            updatedAt = now,
+          )
+        )
+      }
+      if (aiDao.findConversation(1L) == null) {
+        val now = System.currentTimeMillis()
+        aiDao.insertConversation(
+          AiConversationEntity(
+            id = 1L,
+            userId = 0L,
+            title = "Cuộc trò chuyện chính",
+            pinned = false,
+            presetId = 1L,
+            createdAt = now,
+            updatedAt = now,
+          )
+        )
+      }
+
       val paymentDao = db.paymentDao()
       val sysDao = db.systemDao()
       val toolDao = db.toolDao()
@@ -233,7 +335,7 @@ abstract class VuzDatabase : RoomDatabase() {
         toolDao.upsertConfig(ToolConfigEntity(toolId = "_seed_v1", isEnabled = true))
         paymentDao.upsertCampaign(
           CampaignEntity(
-            name = "Chiến dịch Cộng đồng Vuz Hub (Nhận Trial 3 ngày)",
+            name = "Chiến dịch Cộng đồng Kim Vũ (Nhận Trial 3 ngày)",
             targetUrl = "https://github.com",
             stepsCount = 2,
             rewardPlanCode = PlanType.TRIAL.code,
@@ -242,14 +344,15 @@ abstract class VuzDatabase : RoomDatabase() {
             isActive = true,
           )
         )
+        val ver = com.example.BuildConfig.VERSION_NAME
         sysDao.insertNotification(
           NotificationEntity(
-            titleVi = "Chào mừng đến với Vuz Tool v3.0",
-            titleEn = "Welcome to Vuz Tool v3.0",
-            bodyVi = "74 công cụ, Gemini model động, Kho Plugin khai báo, Quét LAN, Bot Telegram/Webhook & Widget màn hình chính đã sẵn sàng.",
-            bodyEn = "74 tools, dynamic Gemini models, Declarative Plugin Store, LAN scanner, Telegram/Webhook bot & Home Widget are ready.",
+            titleVi = "Chào mừng đến với Kim Vũ v$ver",
+            titleEn = "Welcome to Kim Vũ v$ver",
+            bodyVi = "AI Hub, Công cụ hằng ngày, Dev Studio, Quét LAN & Widget màn hình chính đã sẵn sàng.",
+            bodyEn = "AI Hub, Daily utilities, Dev Studio, LAN scanner & Home Widget are ready.",
             kind = "UPDATE",
-            versionTag = "3.0.0",
+            versionTag = ver,
           )
         )
       }

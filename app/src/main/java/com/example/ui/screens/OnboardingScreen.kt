@@ -63,9 +63,9 @@ fun OnboardingScreen(
 ) {
   val pages = listOf(
     OnboardingPage(
-      badge = "DAILY + 73 TOOLS",
-      titleVi = "Tiện ích & 73 công cụ",
-      titleEn = "Daily & 73 Pro Tools",
+      badge = "DAILY + 74 TOOLS",
+      titleVi = "Tiện ích & 74 công cụ",
+      titleEn = "Daily & 74 Pro Tools",
       descVi = "Ghi chú, việc làm, chi tiêu, đèn pin, chia bill và QR trong một ứng dụng.",
       descEn = "Notes, to-dos, budget, flashlight, bill splitter, and QR in one workspace.",
       highlightsVi = listOf("Kho ghi chú AES-GCM", "Ngân sách, Lịch & Nhắc việc", "Quét QR, Đèn pin & Máy tính"),
@@ -152,7 +152,7 @@ fun OnboardingScreen(
         if (pageIndex == 0) {
           Image(
             painter = painterResource(id = R.drawable.img_autonova_hero_1796306557017),
-            contentDescription = "Vuz Tool AI Illustration",
+            contentDescription = "Kim Vũ AI Illustration",
             contentScale = ContentScale.Crop,
             modifier = Modifier
               .fillMaxWidth()

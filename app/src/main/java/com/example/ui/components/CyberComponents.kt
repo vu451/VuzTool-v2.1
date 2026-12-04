@@ -50,7 +50,7 @@ fun VuzLogoHeader(
   ) {
     Image(
       painter = painterResource(id = R.drawable.vuz_gear_v_emblem_1796297154308),
-      contentDescription = "Vuz Tool Gear+V Logo",
+      contentDescription = "Kim Vũ Emblem",
       contentScale = ContentScale.Crop,
       modifier = Modifier
         .size(38.dp)
@@ -60,12 +60,12 @@ fun VuzLogoHeader(
     Column {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-          text = "VUZ TOOL",
+          text = "KIM VŨ",
           style = MaterialTheme.typography.titleMedium,
           color = TextPrimary,
           fontWeight = FontWeight.Bold,
         )
-        NeonBadge(text = "v3.0", color = NeonCyan)
+        NeonBadge(text = "v${com.example.BuildConfig.VERSION_NAME}", color = NeonCyan)
       }
       if (!subtitle.isNullOrBlank()) {
         Text(
@@ -506,7 +506,7 @@ fun GearVAnimatedEmblem(modifier: Modifier = Modifier) {
   ) {
     Image(
       painter = painterResource(id = R.drawable.vuz_gear_v_emblem_1796297154308),
-      contentDescription = "Vuz Tool Gear+V Emblem",
+      contentDescription = "Kim Vũ Gear+V Emblem",
       contentScale = ContentScale.Crop,
       modifier = Modifier.fillMaxSize(),
     )

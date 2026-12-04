@@ -70,15 +70,19 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    VuzStrings.init(this)
     configureAppCheck(this, intent)
     ReminderNotifier.ensureChannel(this)
     val bridgePayload = PrivilegeAndTermuxBridge.parseBridgeDeepLink(intent?.data)
     widgetDestState.value = intent?.getStringExtra(VuzQuickWidgetProvider.EXTRA_VUZ_DEST)
     enableEdgeToEdge()
     setContent {
-      VuzToolTheme {
+      val rootVm: VuzViewModel = viewModel()
+      val rootSettings by rootVm.settings.collectAsStateWithLifecycle()
+      VuzToolTheme(dynamicColor = rootSettings.dynamicColorEnabled) {
         val pendingWidgetDest by widgetDestState.collectAsStateWithLifecycle()
         VuzToolApp(
+          vm = rootVm,
           initialBridgePayload = bridgePayload,
           widgetDestination = pendingWidgetDest,
           onConsumeWidgetDestination = { widgetDestState.value = null },
@@ -140,6 +144,9 @@ fun VuzToolApp(
   val userHistory by vm.userToolHistory.collectAsStateWithLifecycle()
   val userPayments by vm.userPayments.collectAsStateWithLifecycle()
   val userLicenseHistory by vm.userLicenseHistory.collectAsStateWithLifecycle()
+  val aiConversations by vm.aiConversations.collectAsStateWithLifecycle()
+  val aiPromptPresets by vm.aiPromptPresets.collectAsStateWithLifecycle()
+  val activeConversationId by vm.activeConversationId.collectAsStateWithLifecycle()
   val aiMessages by vm.aiMessages.collectAsStateWithLifecycle()
   val aiSending by vm.aiSending.collectAsStateWithLifecycle()
   val streamingAiText by vm.streamingAiText.collectAsStateWithLifecycle()
@@ -325,13 +332,13 @@ fun VuzToolApp(
 
     fun destLabel(d: MainDestination): String = when (d) {
       MainDestination.HOME -> VuzStrings.navHome(language)
-      MainDestination.PERSONAL -> VuzStrings.t(language, "Hằng ngày", "Daily")
+      MainDestination.PERSONAL -> VuzStrings.navDaily(language)
       MainDestination.TOOLS -> VuzStrings.navTools(language)
       MainDestination.AI -> VuzStrings.navAi(language)
-      MainDestination.PROFILE -> VuzStrings.t(language, "Tài khoản", "Profile")
-      MainDestination.DEV_STUDIO -> VuzStrings.t(language, "Dev Studio & Quyền", "Dev Studio & Power")
-      MainDestination.CATEGORIES -> VuzStrings.t(language, "Danh mục", "Categories")
-      MainDestination.ONLINE -> VuzStrings.t(language, "Trực tuyến", "Online")
+      MainDestination.PROFILE -> VuzStrings.navProfile(language)
+      MainDestination.DEV_STUDIO -> VuzStrings.navDevStudio(language)
+      MainDestination.CATEGORIES -> VuzStrings.navCategories(language)
+      MainDestination.ONLINE -> VuzStrings.navOnline(language)
       MainDestination.LICENSES -> VuzStrings.navLicenses(language)
       MainDestination.ADMIN -> VuzStrings.navAdmin(language)
       MainDestination.SETTINGS -> VuzStrings.navSettings(language)
@@ -558,6 +565,12 @@ fun VuzToolApp(
                   language = language,
                   aiConfigs = aiConfigs,
                   messages = aiMessages,
+                  conversations = aiConversations,
+                  activeConversationId = activeConversationId,
+                  promptPresets = aiPromptPresets,
+                  aiAdvancedMode = settings.aiAdvancedMode,
+                  freeFirebaseDailyCount = settings.aiFirebaseDailyCount,
+                  isProUser = (license?.planCode != PlanType.FREE.code && license?.isActive == true) || activeSession.role != UserRole.USER,
                   isSending = aiSending,
                   streamingText = streamingAiText,
                   isOnline = networkStatus.isOnline,
@@ -567,6 +580,16 @@ fun VuzToolApp(
                   onRetryErrorMessage = vm::retryAiMessage,
                   onApproveAgentTool = vm::approveAgentTool,
                   onClearChat = vm::clearAiChat,
+                  onSelectConversation = vm::selectAiConversation,
+                  onCreateConversation = { title -> vm.createAiConversation(title) },
+                  onRenameConversation = vm::renameAiConversation,
+                  onTogglePinConversation = vm::togglePinAiConversation,
+                  onDeleteConversation = vm::deleteAiConversation,
+                  onSelectPreset = vm::selectAiConversationPreset,
+                  onSaveCustomPreset = { nVi, nEn, sys -> vm.saveCustomPromptPreset(0L, nVi, nEn, sys) },
+                  onDeleteCustomPreset = vm::deleteCustomPromptPreset,
+                  onExportMarkdown = vm::exportActiveAiMarkdown,
+                  onSetAiAdvancedMode = vm::setAiAdvancedMode,
                   onSaveProvider = vm::saveAiProvider,
                   onTestProvider = vm::testAiProvider,
                   geminiModelsState = geminiModelsState,
@@ -698,6 +721,9 @@ fun VuzToolApp(
                   hasLocalSession = session != null,
                   backendProbe = backendProbe,
                   onToggleLanguage = vm::toggleLanguage,
+                  onSetDynamicColor = vm::setDynamicColorEnabled,
+                  onSetAiAdvancedMode = vm::setAiAdvancedMode,
+                  onSetAiCloudSync = vm::setAiCloudSyncEnabled,
                   onSetDataSaver = syncVm::setDataSaverMode,
                   onSetAutoSync = syncVm::setAutoSyncEnabled,
                   onClearCache = syncVm::clearAppCache,
@@ -798,7 +824,7 @@ fun VuzToolApp(
       containerColor = SurfaceDark,
       title = {
         Text(
-          VuzStrings.t(language, "Hướng Dẫn Sử Dụng Vuz Tool", "Vuz Tool User Guide"),
+          VuzStrings.t(language, "Hướng Dẫn Sử Dụng Kim Vũ", "Kim Vũ User Guide"),
           color = NeonCyan,
         )
       },
@@ -813,8 +839,8 @@ fun VuzToolApp(
           Text(
             VuzStrings.t(
               language,
-              "• Hằng ngày: Ghi chú (có khóa AES-GCM), Việc làm & Lịch nhắc, Thu/chi, Máy tính, Đổi đơn vị, Bấm giờ, QR.\n• Đồng bộ Cloud: Dữ liệu lưu máy trước; đăng nhập Google hoặc Email tại Tài khoản để đồng bộ Firestore.\n• Trợ lý AI: Dùng Firebase AI khi có mạng, Local Engine khi ngoại tuyến hoặc nhập khóa BYOK (bảo vệ 5 cấp Risk Guard).\n• Menu trái: Mở Dev Studio & Kiểm tra Phần cứng, Trung tâm Online, Danh mục 73 công cụ và Cài đặt sao lưu.",
-              "• Daily: Notes (AES-GCM lock), To-dos & Calendar, Budget, Calc, Units, Timer, QR.\n• Cloud Sync: Offline-first storage; link Google or Email in Profile for Firestore sync.\n• AI Hub: Firebase AI online, Local Engine offline, or custom BYOK keys (5-level Risk Guard).\n• Drawer Menu: Access Dev Studio & Hardware Diag, Online Center, 73 Pro Tools, and Backup Settings.",
+              "• Hằng ngày: Ghi chú (có khóa AES-GCM), Việc làm & Lịch nhắc, Thu/chi, Máy tính, Đổi đơn vị, Bấm giờ, QR.\n• Đồng bộ Cloud: Dữ liệu lưu máy trước; đăng nhập Google hoặc Email tại Tài khoản để đồng bộ Firestore.\n• Trợ lý AI: Dùng Firebase AI khi có mạng (Free 20 lượt/ngày), Local/Ollama hoặc nhập khóa BYOK (bảo vệ 5 cấp Risk Guard).\n• Menu trái: Mở Dev Studio & Kiểm tra Phần cứng, Trung tâm Online, Danh mục 74 công cụ và Cài đặt sao lưu.",
+              "• Daily: Notes (AES-GCM lock), To-dos & Calendar, Budget, Calc, Units, Timer, QR.\n• Cloud Sync: Offline-first storage; link Google or Email in Profile for Firestore sync.\n• AI Hub: Firebase AI online (Free 20/day), Local/Ollama, or unlimited BYOK keys (5-level Risk Guard).\n• Drawer Menu: Access Dev Studio & Hardware Diag, Online Center, 74 Pro Tools, and Backup Settings.",
             ),
             style = MaterialTheme.typography.bodySmall,
             color = TextPrimary,

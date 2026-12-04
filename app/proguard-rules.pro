@@ -1,4 +1,4 @@
-# ProGuard / R8 hardening rules for Vuz Tool v2.1.0
+# ProGuard / R8 hardening rules for Kim Vũ v1.0.0
 -keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
 -renamesourcefileattribute SourceFile
 
@@ -6,7 +6,8 @@
 -keep class com.example.data.model.** { *; }
 -keep class com.example.data.local.** { *; }
 -keep class com.example.data.remote.** { *; }
--keep class com.example.security.CryptoVault$** { *; }
+-keep class com.example.core.** { *; }
+-keep class com.example.security.** { *; }
 -keepclassmembers class * {
     @com.squareup.moshi.Json *;
     @com.squareup.moshi.JsonClass *;
@@ -17,11 +18,20 @@
 -keep @androidx.room.Entity class *
 -dontwarn androidx.room.paging.**
 
+# Preserve Tink & Cryptography
+-keep class com.google.crypto.tink.** { *; }
+-dontwarn com.google.crypto.tink.**
+
 # Preserve Shizuku Binder IPC
 -keep class rikka.shizuku.** { *; }
 -keep class moe.shizuku.** { *; }
 
-# Keep Firebase / Credentials
+# Keep Firebase, Firebase AI Logic, App Check & Credentials
+-keep class com.google.firebase.** { *; }
 -keepclassmembers class com.google.firebase.** { *; }
+-keep class com.google.firebase.ai.** { *; }
+-keep class com.google.firebase.appcheck.** { *; }
+-dontwarn com.google.firebase.**
+-dontwarn kotlinx.coroutines.**
 -dontwarn okhttp3.**
 -dontwarn retrofit2.**
