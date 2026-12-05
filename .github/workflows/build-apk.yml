@@ -56,6 +56,7 @@ jobs:
 
           REL_B64="${KEYSTORE_BASE64:-$RELEASE_KEYSTORE_BASE64}"
           if [ -n "$REL_B64" ]; then
+            echo "Release secret lengths -> KEYSTORE_BASE64:${#REL_B64}, STORE_PASSWORD:${#STORE_PASSWORD}, KEY_PASSWORD:${#KEY_PASSWORD}"
             python3 .github/scripts/decode_keystore.py
 
             if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
@@ -63,8 +64,14 @@ jobs:
               exit 1
             fi
 
-            if ! keytool -list -keystore my-upload-key.jks -alias upload -storepass "$STORE_PASSWORD" >/dev/null 2>&1; then
-              echo "::error::my-upload-key.jks could not be opened with alias 'upload' and STORE_PASSWORD. Verify keystore, alias ('upload'), and STORE_PASSWORD."
+            if ! KEYTOOL_OUT=$(keytool -list -keystore my-upload-key.jks -storepass:env STORE_PASSWORD 2>&1); then
+              echo "::error::Could not open my-upload-key.jks with STORE_PASSWORD. Details: $KEYTOOL_OUT"
+              exit 1
+            fi
+
+            if ! printf '%s\n' "$KEYTOOL_OUT" | grep -qiE '^upload,'; then
+              echo "::error::Keystore opened successfully, but alias 'upload' was not found. Recreate keystore with '-alias upload'. Available entries:"
+              printf '%s\n' "$KEYTOOL_OUT"
               exit 1
             fi
 
