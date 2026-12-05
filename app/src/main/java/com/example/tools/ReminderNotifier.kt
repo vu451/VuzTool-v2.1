@@ -54,7 +54,11 @@ object ReminderNotifier {
   }
 
   fun postLocalAlert(context: Context, id: Int, title: String, body: String) {
-    if (!hasNotificationPermission(context)) return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    ) {
+      return
+    }
     ensureChannel(context)
     val notif = NotificationCompat.Builder(context, CHANNEL_ID)
       .setSmallIcon(R.mipmap.ic_launcher)
@@ -62,8 +66,10 @@ object ReminderNotifier {
       .setContentText(body)
       .setAutoCancel(true)
       .build()
-    runCatching {
+    try {
       NotificationManagerCompat.from(context).notify(id, notif)
+    } catch (_: SecurityException) {
+      // Ignore if notification permission is revoked concurrently
     }
   }
 
