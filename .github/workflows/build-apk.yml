@@ -31,13 +31,15 @@ jobs:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -f debug.keystore.base64 ]; then
             echo "Using repository debug.keystore.base64"
             base64 -d debug.keystore.base64 > debug.keystore
           elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             echo "Using DEBUG_KEYSTORE_BASE64 GitHub secret"
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > debug.keystore
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n\t ' | base64 -d > debug.keystore
           elif [ ! -f debug.keystore ]; then
             echo "Generating temporary debug.keystore"
             keytool -genkeypair -v \
@@ -54,9 +56,20 @@ jobs:
 
           REL_B64="${KEYSTORE_BASE64:-$RELEASE_KEYSTORE_BASE64}"
           if [ -n "$REL_B64" ]; then
-            printf '%s' "$REL_B64" | tr -d '\r\n ' | base64 -d > my-upload-key.jks
+            python3 .github/scripts/decode_keystore.py
+
+            if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
+              echo "::error::STORE_PASSWORD or KEY_PASSWORD GitHub Secret is missing while KEYSTORE_BASE64 is set."
+              exit 1
+            fi
+
+            if ! keytool -list -keystore my-upload-key.jks -alias upload -storepass "$STORE_PASSWORD" >/dev/null 2>&1; then
+              echo "::error::my-upload-key.jks could not be opened with alias 'upload' and STORE_PASSWORD. Verify keystore, alias ('upload'), and STORE_PASSWORD."
+              exit 1
+            fi
+
             echo "HAS_RELEASE_KEYSTORE=true" >> "$GITHUB_ENV"
-            echo "Decoded release keystore my-upload-key.jks"
+            echo "Verified release keystore my-upload-key.jks (alias: upload)"
           else
             echo "HAS_RELEASE_KEYSTORE=false" >> "$GITHUB_ENV"
             echo "NOTICE: KEYSTORE_BASE64 not set; Release APK step will fall back to Debug APK."
