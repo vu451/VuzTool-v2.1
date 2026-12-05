@@ -310,6 +310,65 @@ class VuzUnifiedBackendSecurityTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_gate2_and_gate3_momo_pricing_2device_and_signed_catalog(self) -> None:
+        _, sa = self._call("POST", "/api/auth/login", {"username": "vuz_root", "password": "SuperAdmin#2026", "device_id": "SA"})
+        sa_token = sa["access_token"]
+        _, u1 = self._call("POST", "/api/auth/register", {"username": "kimvu_user", "password": "UserPass#2026", "device_id": "DEV-A"})
+        u_token = u1["access_token"]
+
+        # Web Admin updates MONTHLY price
+        st, upd = self._call("POST", "/api/admin/plans", {"code": "MONTHLY", "price_vnd": 89000, "duration_days": 30}, token=sa_token)
+        self.assertEqual(st, 200)
+        _, plans_res = self._call("GET", "/api/plans")
+        monthly = [p for p in plans_res["plans"] if p["code"] == "MONTHLY"][0]
+        self.assertEqual(monthly["price_vnd"], 89000)
+
+        # User records Momo payment -> PENDING -> Super Admin approves
+        st, momo = self._call("POST", "/api/payments/request", {"plan_code": "MONTHLY", "method": "MOMO"}, token=u_token)
+        self.assertEqual(st, 201)
+        self.assertTrue(momo["transfer_ref"].startswith("MOMO-"))
+        self.assertEqual(momo["amount_vnd"], 89000)
+
+        # 2-device cap enforcement: DEV-A (1), DEV-B (2) ok, DEV-C (3) rejected -> reset -> DEV-C ok
+        st, tr2 = self._call("POST", "/api/license/transfer", {"device_id": "DEV-B"}, token=u_token)
+        self.assertEqual(st, 200)
+        st, tr3 = self._call("POST", "/api/license/transfer", {"device_id": "DEV-C"}, token=u_token)
+        self.assertEqual(st, 403)
+        st, rst = self._call("POST", f"/api/admin/users/{u1['user']['id']}/reset-devices", {}, token=sa_token)
+        self.assertEqual(st, 200)
+        st, tr3_ok = self._call("POST", "/api/license/transfer", {"device_id": "DEV-C"}, token=u_token)
+        self.assertEqual(st, 200)
+
+        # Signed plugin publish + Ed25519 catalog + kill switch revoke
+        st, pub = self._call(
+            "POST",
+            "/api/admin/plugins/publish",
+            {"id": "webapp_demo", "name": "Demo WebApp", "plugin_type": "WEBAPP", "download_url": "https://example.com"},
+            token=sa_token,
+        )
+        self.assertEqual(st, 201)
+        st, cat = self._call("GET", "/api/plugins/catalog")
+        self.assertEqual(st, 200)
+        ok_sig, payload = self.app.keyring.verify_license_envelope({"payload_b64": cat["payload_b64"], "signature_ed25519_b64": cat["signature_b64"]})
+        self.assertTrue(ok_sig)
+        self.assertTrue(any(p["id"] == "webapp_demo" for p in payload["plugins"]))
+
+        st, rev = self._call("POST", "/api/admin/plugins/webapp_demo/revoke", {"revoked": True}, token=sa_token)
+        self.assertEqual(st, 200)
+        _, cat2 = self._call("GET", "/api/plugins/catalog")
+        self.assertIn("webapp_demo", cat2["catalog"]["revoked_ids"])
+
+        # OTA min_version_code
+        st, ota = self._call(
+            "POST",
+            "/api/admin/ota/publish",
+            {"channel": "Stable", "version": "1.2.0", "min_version_code": 10},
+            token=sa_token,
+        )
+        self.assertEqual(st, 200)
+        _, ota_get = self._call("GET", "/api/ota/latest?channel=Stable")
+        self.assertEqual(ota_get["release"]["min_version_code"], 10)
+
 
 if __name__ == "__main__":
     unittest.main()

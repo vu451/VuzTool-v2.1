@@ -39,6 +39,9 @@ class VuzRepository(private val context: Context) {
   val personalRepo: PersonalSyncRepository = PersonalSyncRepository(context, db, prefs)
 
   val deviceId: String by lazy { CryptoVault.computeDeviceId(context) }
+  val deviceHash: String by lazy { CryptoVault.sha256Hex(deviceId) }
+
+  @Volatile private var proEntitlementCache: Triple<Long, Boolean, Long>? = null // (userId, isPro, cachedAtMs)
 
   private val reservedUsernames = setOf("root", "system", "administrator", "null", "undefined")
   private val usernameRegex = Regex("^[A-Za-z0-9_.]{3,32}$")
@@ -325,7 +328,35 @@ class VuzRepository(private val context: Context) {
     return Result.success(Unit)
   }
 
-  // ==================== LICENSING & DEVICE BINDING ====================
+  // ==================== LICENSING & DEVICE BINDING (MAX 2 DEVICES, 7D OFFLINE) ====================
+  private fun parseBoundHashes(csv: String, legacyDeviceId: String): List<String> {
+    val parsed = csv.split(",").map { it.trim() }.filter { it.isNotBlank() }.distinct().take(2)
+    if (parsed.isNotEmpty()) return parsed
+    return if (legacyDeviceId.isNotBlank() && legacyDeviceId != "UNBOUND") listOf(CryptoVault.sha256Hex(legacyDeviceId)) else emptyList()
+  }
+
+  /**
+   * Short-TTL (<60s) verified Pro check backing Pro tools & features.
+   * Re-verifies license HMAC, expiry, 2-device hash list, 7-day offline grace, and clock rollback.
+   */
+  suspend fun isProFeatureUnlocked(userId: Long): Boolean {
+    val now = System.currentTimeMillis()
+    val cached = proEntitlementCache
+    if (cached != null && cached.first == userId && now - cached.third < 60_000L) {
+      return cached.second
+    }
+    val summary = evaluateLicense(userId)
+    val unlocked = summary.isActive &&
+      summary.planCode != PlanType.FREE.code &&
+      !summary.anomalyDetected &&
+      CryptoVault.verifyLicensePayload(
+        "pro-cache|$userId|${summary.planCode}|$deviceHash|${summary.expiresAt ?: 0L}|${summary.offlineGraceUntil}",
+        summary.verificationDigest,
+      )
+    proEntitlementCache = Triple(userId, unlocked, now)
+    return unlocked
+  }
+
   suspend fun evaluateLicense(userId: Long): LicenseStatusSummary {
     val lic = db.licenseDao().getActiveLicenseForUser(userId)
     val freePlan = db.licenseDao().findPlan(PlanType.FREE.code)
@@ -344,6 +375,8 @@ class VuzRepository(private val context: Context) {
         maxTransfers = 1,
         anomalyDetected = false,
         allowedCategories = parseCategories(freePlan?.allowedCategoriesCsv),
+        boundDeviceHashes = emptyList(),
+        maxDevices = 2,
       )
     }
 
@@ -354,12 +387,18 @@ class VuzRepository(private val context: Context) {
     if (!clockRollback) {
       prefs.recordMonotonicClock(now)
     }
-    val payload = licensePayload(lic.userId, lic.planCode, lic.deviceId, lic.expiresAt, lic.offlineGraceUntil)
-    val signatureValid = CryptoVault.verifyLicensePayload(payload, lic.signatureHmac)
+    val payload = licensePayload(lic.userId, lic.planCode, lic.deviceId, lic.expiresAt, lic.offlineGraceUntil, lic.boundDeviceHashesCsv)
+    val legacyPayload = legacyLicensePayload(lic.userId, lic.planCode, lic.deviceId, lic.expiresAt, lic.offlineGraceUntil)
+    val signatureValid = CryptoVault.verifyLicensePayload(payload, lic.signatureHmac) ||
+      CryptoVault.verifyLicensePayload(legacyPayload, lic.signatureHmac)
     val notExpired = lic.expiresAt == null || lic.expiresAt > now
-    val graceValid = now <= lic.offlineGraceUntil
-    val sameDevice = lic.deviceId == deviceId
-    val anomaly = !signatureValid || !sameDevice || lic.anomalyFlag || clockRollback
+    val graceCeil = lic.activatedAt + Ed25519Verifier.MAX_OFFLINE_GRACE_MS + 60_000L
+    val boundedGraceUntil = if (lic.planCode == PlanType.FREE.code) lic.offlineGraceUntil else minOf(lic.offlineGraceUntil, maxOf(graceCeil, lic.lastVerifiedAt + Ed25519Verifier.MAX_OFFLINE_GRACE_MS))
+    val graceValid = now <= boundedGraceUntil
+    val boundHashes = parseBoundHashes(lic.boundDeviceHashesCsv, lic.deviceId)
+    val sameDevice = lic.deviceId == deviceId || deviceHash in boundHashes
+    val withinDeviceCap = boundHashes.size <= Ed25519Verifier.MAX_DEVICES_PER_LICENSE
+    val anomaly = !signatureValid || !sameDevice || !withinDeviceCap || lic.anomalyFlag || clockRollback
 
     if ((!signatureValid || clockRollback) && !lic.anomalyFlag) {
       db.licenseDao().updateLicense(lic.copy(anomalyFlag = true))
@@ -372,21 +411,55 @@ class VuzRepository(private val context: Context) {
       )
     }
 
-    val effectiveActive = !lic.isRevoked && signatureValid && notExpired && graceValid && sameDevice && !clockRollback
+    val effectiveActive = !lic.isRevoked && signatureValid && notExpired && graceValid && sameDevice && withinDeviceCap && !clockRollback
+
+    // Auto-downgrade paid plan to Free upon expiration or offline grace expiration without deleting user data
+    if (!effectiveActive && lic.planCode != PlanType.FREE.code && (!notExpired || !graceValid || clockRollback)) {
+      db.licenseDao().revokeActiveForUser(userId)
+      grantLicenseInternal(userId, PlanType.FREE.code, "auto_downgrade")
+      audit("system", "license.auto_downgrade", "user:$userId", "Downgraded ${lic.planCode} -> FREE (expired=$notExpired, grace=$graceValid)", "INFO")
+      proEntitlementCache = Triple(userId, false, now)
+      return LicenseStatusSummary(
+        planCode = PlanType.FREE.code,
+        planNameVi = freePlan?.nameVi ?: "Miễn phí",
+        planNameEn = freePlan?.nameEn ?: "Free",
+        isActive = true,
+        isOfflineGraceValid = true,
+        deviceBound = true,
+        deviceId = deviceId,
+        expiresAt = null,
+        offlineGraceUntil = Long.MAX_VALUE,
+        transferCount = lic.transferCount,
+        maxTransfers = 2,
+        anomalyDetected = clockRollback,
+        allowedCategories = parseCategories(freePlan?.allowedCategoriesCsv),
+        boundDeviceHashes = listOf(deviceHash),
+        maxDevices = 2,
+      )
+    }
+
+    val effectivePlan = if (effectiveActive) lic.planCode else PlanType.FREE.code
+    val digest = if (effectiveActive && effectivePlan != PlanType.FREE.code) {
+      CryptoVault.signLicensePayload("pro-cache|$userId|$effectivePlan|$deviceHash|${lic.expiresAt ?: 0L}|${lic.offlineGraceUntil}")
+    } else ""
+
     return LicenseStatusSummary(
-      planCode = lic.planCode,
-      planNameVi = plan?.nameVi ?: lic.planCode,
-      planNameEn = plan?.nameEn ?: lic.planCode,
+      planCode = effectivePlan,
+      planNameVi = if (effectiveActive) (plan?.nameVi ?: lic.planCode) else (freePlan?.nameVi ?: "Miễn phí"),
+      planNameEn = if (effectiveActive) (plan?.nameEn ?: lic.planCode) else (freePlan?.nameEn ?: "Free"),
       isActive = effectiveActive,
       isOfflineGraceValid = graceValid && !clockRollback,
-      deviceBound = true,
+      deviceBound = sameDevice,
       deviceId = lic.deviceId,
-      expiresAt = lic.expiresAt,
+      expiresAt = if (effectiveActive) lic.expiresAt else null,
       offlineGraceUntil = lic.offlineGraceUntil,
       transferCount = lic.transferCount,
-      maxTransfers = plan?.maxDeviceTransfers ?: 3,
+      maxTransfers = (plan?.maxDeviceTransfers ?: 2).coerceAtMost(2),
       anomalyDetected = anomaly,
       allowedCategories = if (effectiveActive) parseCategories(plan?.allowedCategoriesCsv) else parseCategories(freePlan?.allowedCategoriesCsv),
+      boundDeviceHashes = boundHashes,
+      maxDevices = Ed25519Verifier.MAX_DEVICES_PER_LICENSE,
+      verificationDigest = digest,
     )
   }
 
@@ -402,6 +475,7 @@ class VuzRepository(private val context: Context) {
       signatureB64 = signatureB64,
       publicKeyHex = publicKeyHex,
       maxSeenClockMs = maxSeen,
+      currentDeviceHash = deviceHash,
       nowMs = now,
     )
     if (result.valid) {
@@ -415,36 +489,41 @@ class VuzRepository(private val context: Context) {
   suspend fun transferLicenseToThisDevice(session: AuthSessionState): Result<Unit> {
     val lic = db.licenseDao().getActiveLicenseForUser(session.userId)
       ?: return Result.failure(IllegalArgumentException("Không có giấy phép để chuyển thiết bị."))
-    val plan = db.licenseDao().findPlan(lic.planCode)
-    val maxTransfers = plan?.maxDeviceTransfers ?: 3
-    if (lic.deviceId == deviceId) return Result.success(Unit)
-    if (lic.transferCount >= maxTransfers) {
-      audit(session.username, "license.transfer_limit", lic.planCode, "Exceeded $maxTransfers transfers", "ALERT")
-      return Result.failure(IllegalStateException("Vượt giới hạn chuyển thiết bị ($maxTransfers lần). Liên hệ Admin để đặt lại."))
+    val bound = parseBoundHashes(lic.boundDeviceHashesCsv, lic.deviceId).toMutableList()
+    if (deviceHash in bound || lic.deviceId == deviceId) return Result.success(Unit)
+    val maxDevices = Ed25519Verifier.MAX_DEVICES_PER_LICENSE
+    if (bound.size >= maxDevices) {
+      audit(session.username, "license.device_limit", lic.planCode, "Exceeded $maxDevices bound devices", "ALERT")
+      return Result.failure(IllegalStateException("Đã đạt giới hạn $maxDevices thiết bị cho giấy phép này. Liên hệ Web Admin để đặt lại."))
     }
-    val graceHours = plan?.offlineGraceHours ?: prefs.settingsFlow.first().offlineGraceHoursDefault
+    bound.add(deviceHash)
+    val nextCsv = bound.joinToString(",")
+    val plan = db.licenseDao().findPlan(lic.planCode)
+    val graceHours = (plan?.offlineGraceHours ?: 168).coerceAtMost(168)
     val graceUntil = System.currentTimeMillis() + graceHours * 3_600_000L
-    val payload = licensePayload(lic.userId, lic.planCode, deviceId, lic.expiresAt, graceUntil)
+    val payload = licensePayload(lic.userId, lic.planCode, deviceId, lic.expiresAt, graceUntil, nextCsv)
     db.licenseDao().updateLicense(
       lic.copy(
         deviceId = deviceId,
-        transferCount = lic.transferCount + 1,
+        boundDeviceHashesCsv = nextCsv,
+        transferCount = bound.size,
         offlineGraceUntil = graceUntil,
         lastVerifiedAt = System.currentTimeMillis(),
         signatureHmac = CryptoVault.signLicensePayload(payload),
         anomalyFlag = false,
       )
     )
-    audit(session.username, "license.device_transfer", lic.planCode, "Bound to $deviceId", "INFO")
+    proEntitlementCache = null
+    audit(session.username, "license.device_bind", lic.planCode, "Bound device (${bound.size}/$maxDevices)", "INFO")
     return Result.success(Unit)
   }
 
   suspend fun refreshOfflineGrace(session: AuthSessionState): Result<Unit> {
     val lic = db.licenseDao().getActiveLicenseForUser(session.userId) ?: return Result.success(Unit)
     val plan = db.licenseDao().findPlan(lic.planCode)
-    val graceHours = plan?.offlineGraceHours ?: prefs.settingsFlow.first().offlineGraceHoursDefault
+    val graceHours = (plan?.offlineGraceHours ?: 168).coerceAtMost(168)
     val graceUntil = System.currentTimeMillis() + graceHours * 3_600_000L
-    val payload = licensePayload(lic.userId, lic.planCode, lic.deviceId, lic.expiresAt, graceUntil)
+    val payload = licensePayload(lic.userId, lic.planCode, lic.deviceId, lic.expiresAt, graceUntil, lic.boundDeviceHashesCsv)
     db.licenseDao().updateLicense(
       lic.copy(
         lastVerifiedAt = System.currentTimeMillis(),
@@ -452,6 +531,7 @@ class VuzRepository(private val context: Context) {
         signatureHmac = CryptoVault.signLicensePayload(payload),
       )
     )
+    proEntitlementCache = null
     return Result.success(Unit)
   }
 
@@ -459,16 +539,18 @@ class VuzRepository(private val context: Context) {
     if (!hasPerm(actor, AdminPermission.LICENSES_MANAGE)) return denied(actor, "license.reset_device")
     val lic = db.licenseDao().getActiveLicenseForUser(targetUserId)
       ?: return Result.failure(IllegalArgumentException("Người dùng chưa có giấy phép."))
-    val payload = licensePayload(lic.userId, lic.planCode, deviceId, lic.expiresAt, lic.offlineGraceUntil)
+    val payload = licensePayload(lic.userId, lic.planCode, deviceId, lic.expiresAt, lic.offlineGraceUntil, deviceHash)
     db.licenseDao().updateLicense(
       lic.copy(
         deviceId = deviceId,
-        transferCount = 0,
+        boundDeviceHashesCsv = deviceHash,
+        transferCount = 1,
         anomalyFlag = false,
         signatureHmac = CryptoVault.signLicensePayload(payload),
       )
     )
-    audit(actor.username, "license.reset_device", "user:$targetUserId", "Reset transfer count & binding", "INFO")
+    proEntitlementCache = null
+    audit(actor.username, "license.reset_device", "user:$targetUserId", "Reset transfer count & 2-device binding", "INFO")
     return Result.success(Unit)
   }
 
@@ -539,22 +621,36 @@ class VuzRepository(private val context: Context) {
     return Result.success("Kích hoạt thành công gói ${code.planCode}!")
   }
 
-  suspend fun submitBankTransferRequest(session: AuthSessionState, planCode: String): Result<PaymentRequestEntity> {
+  suspend fun submitBankTransferRequest(session: AuthSessionState, planCode: String): Result<PaymentRequestEntity> =
+    submitPaymentRequest(session, planCode, "BANK_TRANSFER")
+
+  suspend fun submitPaymentRequest(
+    session: AuthSessionState,
+    planCode: String,
+    method: String = "BANK_TRANSFER",
+  ): Result<PaymentRequestEntity> {
     val plan = db.licenseDao().findPlan(planCode)
       ?: return Result.failure(IllegalArgumentException("Gói không tồn tại."))
-    val ref = "VUZ-${session.username.uppercase().take(6)}-${CryptoVault.generateToken(3).uppercase().take(5)}"
+    val normMethod = if (method.uppercase() == "MOMO") "MOMO" else "BANK_TRANSFER"
+    val prefix = if (normMethod == "MOMO") "MOMO" else "VUZ"
+    val ref = "$prefix-${session.username.uppercase().take(6)}-${CryptoVault.generateToken(3).uppercase().take(5)}"
+    val note = if (normMethod == "MOMO") {
+      "Ghi nhận thanh toán Momo — chờ Admin đối chiếu trên Web Admin."
+    } else {
+      "Chuyển khoản VietQR — chờ Admin đối chiếu sao kê trên Web Admin."
+    }
     val req = PaymentRequestEntity(
       userId = session.userId,
       username = session.username,
       planCode = plan.code,
       amountVnd = plan.priceVnd,
-      method = "BANK_TRANSFER",
+      method = normMethod,
       transferRef = ref,
       status = "PENDING",
-      note = "Chờ đối chiếu sao kê (không nhận ảnh chụp).",
+      note = note,
     )
     val id = db.paymentDao().insertPayment(req)
-    audit(session.username, "payment.request", ref, "Plan=${plan.code}, Amount=${plan.priceVnd}", "INFO")
+    audit(session.username, "payment.request", ref, "Method=$normMethod, Plan=${plan.code}, Amount=${plan.priceVnd}", "INFO")
     return Result.success(req.copy(id = id))
   }
 
@@ -623,6 +719,9 @@ class VuzRepository(private val context: Context) {
       return ToolExecutionResult(toolId, false, "Công cụ đã bị quản trị viên tạm tắt.")
     }
     val lic = evaluateLicense(session.userId)
+    if (def.minTier != PlanType.FREE && !isProFeatureUnlocked(session.userId) && session.role == UserRole.USER) {
+      return ToolExecutionResult(toolId, false, "Công cụ thuộc gói Kim Vũ Pro (${def.minTier.code}). Nâng cấp Pro để mở khóa.")
+    }
     if (def.category !in lic.allowedCategories && session.role == UserRole.USER) {
       return ToolExecutionResult(toolId, false, "Gói hiện tại (${lic.planCode}) không bao gồm nhóm ${def.category.labelVi}.")
     }
@@ -720,6 +819,52 @@ class VuzRepository(private val context: Context) {
     )
     audit(actor.username, "plugin.store_install", pack.id, "SHA256=${sha.take(12)}", "INFO")
     return Result.success(Unit)
+  }
+
+  suspend fun installSignedCatalogPlugin(
+    actor: AuthSessionState,
+    item: com.example.tools.SignedCatalogPlugin,
+  ): Result<PluginEntity> {
+    if (item.id.isBlank()) return Result.failure(IllegalArgumentException("Plugin ID không hợp lệ."))
+    val existing = db.systemDao().findPlugin(item.id)
+    val entity = com.example.tools.SignedPluginManager.toPluginEntity(item, existing)
+    db.systemDao().upsertPlugin(entity)
+    if (item.pluginType == com.example.tools.VuzPluginType.THEME) {
+      prefs.setSelectedThemePackId(item.themePackId)
+    }
+    audit(actor.username, "plugin.signed_install", item.id, "Type=${item.pluginType.code}, v=${item.version}", "INFO")
+    return Result.success(entity)
+  }
+
+  suspend fun rollbackPlugin(actor: AuthSessionState, plugin: PluginEntity): Result<Unit> {
+    if (plugin.previousVersion.isBlank() || plugin.previousWorkflowJson.isBlank()) {
+      return Result.failure(IllegalStateException("Chưa có phiên bản trước đó để khôi phục (rollback)."))
+    }
+    val restoredSha = CryptoVault.sha256Hex(plugin.previousWorkflowJson)
+    db.systemDao().upsertPlugin(
+      plugin.copy(
+        version = plugin.previousVersion,
+        workflowJson = plugin.previousWorkflowJson,
+        sha256 = restoredSha,
+        previousVersion = "",
+        previousWorkflowJson = "",
+        status = "ROLLED_BACK",
+        isRevoked = false,
+      )
+    )
+    audit(actor.username, "plugin.rollback", plugin.id, "Restored v${plugin.previousVersion}", "INFO")
+    return Result.success(Unit)
+  }
+
+  suspend fun applyPluginKillSwitch(revokedIds: Set<String>) {
+    if (revokedIds.isEmpty()) return
+    val current = db.systemDao().observePlugins().first()
+    current.filter { it.id in revokedIds && !it.isRevoked }.forEach { p ->
+      db.systemDao().upsertPlugin(
+        p.copy(isRevoked = true, isEnabled = false, isTrusted = false, status = "REVOKED")
+      )
+      audit("system", "plugin.kill_switch", p.id, "Revoked by signed catalog", "ALERT")
+    }
   }
 
   suspend fun deletePlugin(actor: AuthSessionState, pluginId: String) {
@@ -1280,6 +1425,64 @@ class VuzRepository(private val context: Context) {
     return Result.success("Khôi phục thành công $restored cấu hình gói từ bản sao lưu mã hóa.")
   }
 
+  // ==================== POMODORO & ENCRYPTED VAULT ====================
+  fun observePomodoroSessions(ownerKey: String): Flow<List<PomodoroSessionEntity>> =
+    db.pomodoroDao().observeAll(ownerKey)
+
+  suspend fun savePomodoroSession(ownerKey: String, label: String, focusMinutes: Int, breakMinutes: Int) {
+    db.pomodoroDao().insert(
+      PomodoroSessionEntity(
+        id = "pomo_${System.currentTimeMillis()}_${CryptoVault.generateToken(3)}",
+        ownerKey = ownerKey,
+        label = label.trim().ifBlank { "Focus" },
+        focusMinutes = focusMinutes.coerceIn(1, 180),
+        breakMinutes = breakMinutes.coerceIn(1, 60),
+      )
+    )
+  }
+
+  fun observeVaultEntries(ownerKey: String): Flow<List<VaultEntryEntity>> =
+    db.vaultDao().observeForOwner(ownerKey)
+
+  suspend fun saveVaultEntry(
+    ownerKey: String,
+    existingId: String?,
+    title: String,
+    username: String,
+    rawSecret: String,
+    category: String,
+    note: String,
+    isProUser: Boolean,
+  ): Result<Unit> {
+    if (existingId.isNullOrBlank() && !isProUser && db.vaultDao().countForOwner(ownerKey) >= 5) {
+      return Result.failure(IllegalStateException("Gói Free giới hạn tối đa 5 mục Két mật khẩu. Nâng cấp Pro để lưu không giới hạn."))
+    }
+    require(title.isNotBlank() && rawSecret.isNotBlank()) { "Tiêu đề và mật khẩu không được trống." }
+    val id = existingId ?: "vault_${System.currentTimeMillis()}_${CryptoVault.generateToken(4)}"
+    val enc = CryptoVault.encryptSecret(rawSecret)
+    db.vaultDao().upsert(
+      VaultEntryEntity(
+        id = id,
+        ownerKey = ownerKey,
+        title = title.trim(),
+        username = username.trim(),
+        encryptedSecret = enc,
+        category = category.uppercase().ifBlank { "APP" },
+        note = note.trim(),
+        updatedAt = System.currentTimeMillis(),
+      )
+    )
+    audit("vault", "vault.save", title.trim(), "AES-256-GCM encrypted entry", "INFO")
+    return Result.success(Unit)
+  }
+
+  fun decryptVaultSecret(entry: VaultEntryEntity): String = CryptoVault.decryptSecret(entry.encryptedSecret)
+
+  suspend fun deleteVaultEntry(id: String) {
+    db.vaultDao().delete(id)
+    audit("vault", "vault.delete", id.take(16), "Deleted vault entry", "INFO")
+  }
+
   // ==================== INTERNAL HELPERS ====================
   private suspend fun grantLicenseInternal(
     userId: Long,
@@ -1292,24 +1495,28 @@ class VuzRepository(private val context: Context) {
     val now = System.currentTimeMillis()
     val days = overrideDays ?: plan.durationDays
 
-    // Cumulative duration if extending same/paid plan
     val baseStart = if (current != null && current.expiresAt != null && current.expiresAt > now && current.planCode == plan.code) {
       current.expiresAt
     } else {
       now
     }
     val expiresAt = if (days <= 0) null else baseStart + days * 86_400_000L
-    val graceUntil = now + plan.offlineGraceHours * 3_600_000L
+    val graceHours = plan.offlineGraceHours.coerceIn(1, 168)
+    val graceUntil = now + graceHours * 3_600_000L
 
     db.licenseDao().revokeActiveForUser(userId)
     val targetDevice = current?.deviceId ?: deviceId
-    val payload = licensePayload(userId, plan.code, targetDevice, expiresAt, graceUntil)
+    val existingHashes = current?.let { parseBoundHashes(it.boundDeviceHashesCsv, it.deviceId) }.orEmpty()
+    val mergedHashes = (existingHashes + deviceHash).distinct().take(Ed25519Verifier.MAX_DEVICES_PER_LICENSE)
+    val hashesCsv = mergedHashes.joinToString(",")
+    val payload = licensePayload(userId, plan.code, targetDevice, expiresAt, graceUntil, hashesCsv)
     db.licenseDao().insertLicense(
       UserLicenseEntity(
         userId = userId,
         planCode = plan.code,
         deviceId = targetDevice,
-        transferCount = current?.transferCount ?: 0,
+        boundDeviceHashesCsv = hashesCsv,
+        transferCount = mergedHashes.size,
         activatedAt = now,
         expiresAt = expiresAt,
         lastVerifiedAt = now,
@@ -1317,10 +1524,20 @@ class VuzRepository(private val context: Context) {
         signatureHmac = CryptoVault.signLicensePayload(payload),
       )
     )
-    audit(actor, "license.grant", "user:$userId", "Plan=${plan.code}, Days=$days", "INFO")
+    proEntitlementCache = null
+    audit(actor, "license.grant", "user:$userId", "Plan=${plan.code}, Days=$days, Devices=${mergedHashes.size}/2", "INFO")
   }
 
   private fun licensePayload(
+    userId: Long,
+    planCode: String,
+    devId: String,
+    expiresAt: Long?,
+    graceUntil: Long,
+    hashesCsv: String = "",
+  ): String = "$userId|$planCode|$devId|${expiresAt ?: 0L}|$graceUntil|$hashesCsv"
+
+  private fun legacyLicensePayload(
     userId: Long,
     planCode: String,
     devId: String,

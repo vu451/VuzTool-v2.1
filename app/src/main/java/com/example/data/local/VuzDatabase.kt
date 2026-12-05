@@ -31,8 +31,10 @@ import com.example.data.model.ToolCategory
     PersonalNoteEntity::class,
     PersonalTodoEntity::class,
     PersonalExpenseEntity::class,
+    PomodoroSessionEntity::class,
+    VaultEntryEntity::class,
   ],
-  version = 4,
+  version = 5,
   exportSchema = true,
 )
 abstract class VuzDatabase : RoomDatabase() {
@@ -44,6 +46,8 @@ abstract class VuzDatabase : RoomDatabase() {
   abstract fun aiDao(): AiDao
   abstract fun systemDao(): SystemDao
   abstract fun personalDao(): PersonalDao
+  abstract fun pomodoroDao(): PomodoroDao
+  abstract fun vaultDao(): VaultDao
 
   companion object {
     @Volatile private var instance: VuzDatabase? = null
@@ -162,13 +166,54 @@ abstract class VuzDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_4_5 = object : Migration(4, 5) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `user_licenses` ADD COLUMN `boundDeviceHashesCsv` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `plugins` ADD COLUMN `pluginType` TEXT NOT NULL DEFAULT 'DECLARATIVE'")
+        db.execSQL("ALTER TABLE `plugins` ADD COLUMN `status` TEXT NOT NULL DEFAULT 'INSTALLED'")
+        db.execSQL("ALTER TABLE `plugins` ADD COLUMN `previousVersion` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `plugins` ADD COLUMN `previousWorkflowJson` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `plugins` ADD COLUMN `signerCertSha256` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `plugins` ADD COLUMN `permissionsCsv` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `plugins` ADD COLUMN `downloadUrl` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `plugins` ADD COLUMN `accentHex` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `plugins` ADD COLUMN `isRevoked` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `pomodoro_sessions` (
+            `id` TEXT NOT NULL PRIMARY KEY,
+            `ownerKey` TEXT NOT NULL,
+            `label` TEXT NOT NULL,
+            `focusMinutes` INTEGER NOT NULL,
+            `breakMinutes` INTEGER NOT NULL,
+            `completedAt` INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `vault_entries` (
+            `id` TEXT NOT NULL PRIMARY KEY,
+            `ownerKey` TEXT NOT NULL,
+            `title` TEXT NOT NULL,
+            `username` TEXT NOT NULL,
+            `encryptedSecret` TEXT NOT NULL,
+            `category` TEXT NOT NULL,
+            `note` TEXT NOT NULL,
+            `updatedAt` INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+      }
+    }
+
     fun getInstance(context: Context): VuzDatabase {
       return instance ?: synchronized(this) {
         instance ?: Room.databaseBuilder(
           context.applicationContext,
           VuzDatabase::class.java,
           "vuz_tool_core.db",
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
           .build()
           .also { instance = it }
       }
@@ -195,8 +240,9 @@ abstract class VuzDatabase : RoomDatabase() {
             durationDays = 0,
             allowedCategoriesCsv = freeCats,
             maxDeviceTransfers = 1,
-            offlineGraceHours = 24,
-            promoText = "Cơ bản • 5 nhóm công cụ",
+            offlineGraceHours = 168,
+            promoText = "Cơ bản • Hạn mức Free hàng ngày",
+            isActive = true,
           )
         )
         licenseDao.upsertPlan(
@@ -207,9 +253,10 @@ abstract class VuzDatabase : RoomDatabase() {
             priceVnd = 0,
             durationDays = 7,
             allowedCategoriesCsv = allCats,
-            maxDeviceTransfers = 1,
-            offlineGraceHours = 48,
-            promoText = "Mở toàn bộ 67 công cụ • 1 lần/tài khoản",
+            maxDeviceTransfers = 2,
+            offlineGraceHours = 168,
+            promoText = "Lưu trữ nội bộ",
+            isActive = false,
           )
         )
         licenseDao.upsertPlan(
@@ -220,9 +267,10 @@ abstract class VuzDatabase : RoomDatabase() {
             priceVnd = 79_000,
             durationDays = 30,
             allowedCategoriesCsv = allCats,
-            maxDeviceTransfers = 3,
-            offlineGraceHours = 72,
-            promoText = "Phổ biến • AI Agent & Bảo mật",
+            maxDeviceTransfers = 2,
+            offlineGraceHours = 168,
+            promoText = "Mở khóa toàn bộ • 2 thiết bị • Offline 7 ngày",
+            isActive = true,
           )
         )
         licenseDao.upsertPlan(
@@ -233,22 +281,24 @@ abstract class VuzDatabase : RoomDatabase() {
             priceVnd = 690_000,
             durationDays = 365,
             allowedCategoriesCsv = allCats,
-            maxDeviceTransfers = 5,
+            maxDeviceTransfers = 2,
             offlineGraceHours = 168,
-            promoText = "Tiết kiệm 27%",
+            promoText = "Tiết kiệm 27% • 2 thiết bị • Offline 7 ngày",
+            isActive = true,
           )
         )
         licenseDao.upsertPlan(
           LicensePlanEntity(
             code = PlanType.LIFETIME.code,
-            nameVi = "Trọn đời",
-            nameEn = "Lifetime",
+            nameVi = "Trọn đời (Legacy)",
+            nameEn = "Lifetime (Legacy)",
             priceVnd = 1_990_000,
             durationDays = 0,
             allowedCategoriesCsv = allCats,
-            maxDeviceTransfers = 10,
-            offlineGraceHours = 720,
-            promoText = "Toàn quyền vĩnh viễn",
+            maxDeviceTransfers = 2,
+            offlineGraceHours = 168,
+            promoText = "Gói cũ",
+            isActive = false,
           )
         )
       }

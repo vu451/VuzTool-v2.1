@@ -59,6 +59,8 @@ fun SettingsScreen(
   var updateCheckMessage by remember { mutableStateOf<String?>(null) }
   var showDeleteConfirm by remember { mutableStateOf(false) }
   var showFirebaseGuide by remember { mutableStateOf(false) }
+  var showLegalDialog by remember { mutableStateOf(false) }
+  var legalInitialTab by remember { mutableStateOf(LegalTab.TERMS) }
 
   val exportLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/json")
@@ -259,6 +261,43 @@ fun SettingsScreen(
     }
 
     item {
+      CyberCard(accentColor = NeonCyan.copy(alpha = 0.45f)) {
+        Text(VuzStrings.t(language, "Pháp lý & Hỗ trợ ($KIM_VU_SUPPORT_EMAIL)", "Legal & Support ($KIM_VU_SUPPORT_EMAIL)"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Spacer(Modifier.height(4.dp))
+        Text(
+          VuzStrings.t(
+            language,
+            "Điều khoản sử dụng, Chính sách quyền riêng tư, Hoàn tiền và liên hệ hỗ trợ trực tiếp.",
+            "Terms of Use, Privacy Policy, Refund Policy, and direct email support.",
+          ),
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary,
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedButton(
+            onClick = { legalInitialTab = LegalTab.TERMS; showLegalDialog = true },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_legal_terms_button"),
+          ) {
+            Text(VuzStrings.t(language, "Điều khoản", "Terms"), maxLines = 1)
+          }
+          OutlinedButton(
+            onClick = { legalInitialTab = LegalTab.PRIVACY; showLegalDialog = true },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+          ) {
+            Text(VuzStrings.t(language, "Riêng tư", "Privacy"), maxLines = 1)
+          }
+          FilledTonalButton(
+            onClick = { legalInitialTab = LegalTab.SUPPORT; showLegalDialog = true },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_legal_support_button"),
+          ) {
+            Text(VuzStrings.t(language, "Hỗ trợ", "Support"), maxLines = 1)
+          }
+        }
+      }
+    }
+
+    item {
       CyberCard(accentColor = SurfaceBorder) {
         Text("Kim Vũ Server (Termux)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         Spacer(Modifier.height(6.dp))
@@ -362,6 +401,14 @@ fun SettingsScreen(
       confirmButton = {
         Button(onClick = { showFirebaseGuide = false }) { Text(VuzStrings.t(language, "Đóng", "Close")) }
       },
+    )
+  }
+
+  if (showLegalDialog) {
+    LegalAndSupportDialog(
+      language = language,
+      initialTab = legalInitialTab,
+      onDismiss = { showLegalDialog = false },
     )
   }
 }

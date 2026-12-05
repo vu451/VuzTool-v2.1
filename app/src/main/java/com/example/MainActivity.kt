@@ -6,10 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -32,8 +32,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.BuildConfig
 import com.example.data.model.*
 import com.example.security.configureAppCheck
 import com.example.tools.PrivilegeAndTermuxBridge
@@ -62,10 +64,9 @@ private enum class MainDestination(val route: String, val icon: ImageVector, val
   ONLINE("online_center", Icons.Filled.Public, false),
   SETTINGS("settings", Icons.Filled.Settings, false),
   LICENSES("licenses", Icons.Filled.VerifiedUser, false),
-  ADMIN("admin", Icons.Filled.AdminPanelSettings, false),
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
   private val widgetDestState = MutableStateFlow<String?>(null)
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -79,7 +80,10 @@ class MainActivity : ComponentActivity() {
     setContent {
       val rootVm: VuzViewModel = viewModel()
       val rootSettings by rootVm.settings.collectAsStateWithLifecycle()
-      VuzToolTheme(dynamicColor = rootSettings.dynamicColorEnabled) {
+      VuzToolTheme(
+        dynamicColor = rootSettings.dynamicColorEnabled,
+        themePackId = rootSettings.selectedThemePackId,
+      ) {
         val pendingWidgetDest by widgetDestState.collectAsStateWithLifecycle()
         VuzToolApp(
           vm = rootVm,
@@ -158,13 +162,13 @@ fun VuzToolApp(
   val botSummary by vm.botSummary.collectAsStateWithLifecycle()
   val botActionStatus by vm.botActionStatus.collectAsStateWithLifecycle()
   val botBusy by vm.botBusy.collectAsStateWithLifecycle()
-
-  val allUsers by vm.allUsers.collectAsStateWithLifecycle()
-  val activeSessions by vm.activeSessions.collectAsStateWithLifecycle()
-  val allPayments by vm.allPayments.collectAsStateWithLifecycle()
-  val allCodes by vm.allCodes.collectAsStateWithLifecycle()
-  val auditLogs by vm.auditLogs.collectAsStateWithLifecycle()
-  val allToolHistory by vm.allToolHistory.collectAsStateWithLifecycle()
+  val pomodoroSessions by vm.pomodoroSessions.collectAsStateWithLifecycle()
+  val vaultEntries by vm.vaultEntries.collectAsStateWithLifecycle()
+  val signedCatalog by vm.signedCatalog.collectAsStateWithLifecycle()
+  val catalogSyncing by vm.catalogSyncing.collectAsStateWithLifecycle()
+  val activeDownloadPluginId by vm.activeDownloadPluginId.collectAsStateWithLifecycle()
+  val activeDownloadProgress by vm.activeDownloadProgress.collectAsStateWithLifecycle()
+  val otaDownloadProgress by vm.otaDownloadProgress.collectAsStateWithLifecycle()
 
   LaunchedEffect(session?.username) {
     syncVm.bindLocalUsername(session?.username)
@@ -308,9 +312,10 @@ fun VuzToolApp(
       sessionToken = "workspace",
       deviceId = vm.repo.deviceId,
     )
+    val isProUser = (license?.planCode != PlanType.FREE.code && license?.isActive == true) || activeSession.role != UserRole.USER
 
     val barDestinations = remember { MainDestination.entries.filter { it.showInBar } }
-    val drawerDestinations = remember(session?.role) {
+    val drawerDestinations = remember(session?.username) {
       buildList {
         add(MainDestination.HOME)
         add(MainDestination.PERSONAL)
@@ -322,9 +327,6 @@ fun VuzToolApp(
         add(MainDestination.PROFILE)
         if (session != null) {
           add(MainDestination.LICENSES)
-          if (session!!.role != UserRole.USER) {
-            add(MainDestination.ADMIN)
-          }
         }
         add(MainDestination.SETTINGS)
       }
@@ -340,7 +342,6 @@ fun VuzToolApp(
       MainDestination.CATEGORIES -> VuzStrings.navCategories(language)
       MainDestination.ONLINE -> VuzStrings.navOnline(language)
       MainDestination.LICENSES -> VuzStrings.navLicenses(language)
-      MainDestination.ADMIN -> VuzStrings.navAdmin(language)
       MainDestination.SETTINGS -> VuzStrings.navSettings(language)
     }
 
@@ -499,6 +500,8 @@ fun VuzToolApp(
                 MainDestination.DEV_STUDIO -> DevStudioAndEcosystemScreen(
                   language = language,
                   onShowBanner = vm::postBanner,
+                  isProUser = isProUser,
+                  onNavigateLicenses = { currentDest = MainDestination.LICENSES },
                   initialTab = pendingStudioTab,
                   prefillCode = pendingStudioCode,
                   prefillCodeLang = pendingStudioLang,
@@ -525,6 +528,9 @@ fun VuzToolApp(
                   expenses = expenses,
                   initialTab = personalTab,
                   initialUtility = personalUtility,
+                  isProUser = isProUser,
+                  pomodoroSessions = pomodoroSessions,
+                  vaultEntries = vaultEntries,
                   onSaveNote = syncVm::saveNote,
                   decodeNote = syncVm::decodeNote,
                   onToggleNotePin = syncVm::toggleNotePin,
@@ -538,6 +544,11 @@ fun VuzToolApp(
                   onSetMonthlyBudget = syncVm::setMonthlyBudget,
                   onSaveClipboardSnippet = syncVm::saveClipboardSnippet,
                   onClearClipboardHistory = syncVm::clearClipboardHistory,
+                  onRecordPomodoro = vm::recordPomodoroSession,
+                  onSaveVaultEntry = vm::saveVaultEntry,
+                  decryptVaultSecret = vm::decryptVaultSecret,
+                  onDeleteVaultEntry = vm::deleteVaultEntry,
+                  onNavigateLicenses = { currentDest = MainDestination.LICENSES },
                   onShowBanner = vm::postBanner,
                 )
 
@@ -549,6 +560,12 @@ fun VuzToolApp(
                   runState = toolRunState,
                   selectedToolToOpen = pendingToolOpen,
                   initialCategory = pendingToolCategory,
+                  isProUser = isProUser,
+                  selectedThemePackId = settings.selectedThemePackId,
+                  signedCatalog = signedCatalog,
+                  catalogSyncing = catalogSyncing,
+                  activeDownloadPluginId = activeDownloadPluginId,
+                  activeDownloadProgress = activeDownloadProgress,
                   onConsumeInitialCategory = { pendingToolCategory = null },
                   onClearSelectedTool = { pendingToolOpen = null },
                   onRunTool = vm::runTool,
@@ -559,6 +576,13 @@ fun VuzToolApp(
                   onTogglePluginTrust = vm::togglePluginTrust,
                   onRunPlugin = vm::runPlugin,
                   onDeletePlugin = vm::deletePlugin,
+                  onSyncCatalog = vm::syncSignedPluginCatalog,
+                  onInstallSignedPlugin = vm::installSignedCatalogPlugin,
+                  onCancelPluginDownload = vm::cancelActivePluginDownload,
+                  onApplyThemePack = vm::setSelectedThemePack,
+                  onRollbackPlugin = vm::rollbackPlugin,
+                  onNavigateLicenses = { currentDest = MainDestination.LICENSES },
+                  onShowBanner = vm::postBanner,
                 )
 
                 MainDestination.AI -> AiAssistantScreen(
@@ -570,7 +594,7 @@ fun VuzToolApp(
                   promptPresets = aiPromptPresets,
                   aiAdvancedMode = settings.aiAdvancedMode,
                   freeFirebaseDailyCount = settings.aiFirebaseDailyCount,
-                  isProUser = (license?.planCode != PlanType.FREE.code && license?.isActive == true) || activeSession.role != UserRole.USER,
+                  isProUser = isProUser,
                   isSending = aiSending,
                   streamingText = streamingAiText,
                   isOnline = networkStatus.isOnline,
@@ -675,39 +699,11 @@ fun VuzToolApp(
                   payments = userPayments,
                   licenseHistory = userLicenseHistory,
                   onRedeemCode = vm::redeemCode,
-                  onRequestBankTransfer = vm::requestBankTransfer,
+                  onRequestPayment = vm::requestPayment,
                   onClaimCampaign = vm::claimCampaign,
                   onRefreshLicense = vm::refreshLicense,
                   onTransferDevice = vm::transferDevice,
-                )
-
-                MainDestination.ADMIN -> AdminCenterScreen(
-                  session = activeSession,
-                  language = language,
-                  settings = settings,
-                  users = allUsers,
-                  sessions = activeSessions,
-                  payments = allPayments,
-                  codes = allCodes,
-                  plans = plans,
-                  toolConfigs = toolConfigs,
-                  auditLogs = auditLogs,
-                  allHistory = allToolHistory,
-                  backendProbe = backendProbe,
-                  onCreateAdmin = vm::createAdmin,
-                  onToggleUserLock = vm::toggleUserLock,
-                  onResetDevice = vm::resetDeviceBinding,
-                  onGrantPlan = vm::grantUserPlan,
-                  onResolvePayment = vm::resolvePayment,
-                  onGenerateCode = vm::generateCode,
-                  onUpdatePlan = vm::updatePlan,
-                  onToggleToolEnabled = vm::toggleToolEnabled,
-                  onPublishUpdate = vm::publishUpdate,
-                  onBroadcastNotif = vm::broadcastNotification,
-                  onRevokeSession = vm::revokeSession,
-                  onProbeBackend = vm::probeBackend,
-                  onExportBackup = vm::exportBackup,
-                  onRestoreBackup = vm::restoreBackup,
+                  onShowBanner = vm::postBanner,
                 )
 
                 MainDestination.SETTINGS -> SettingsScreen(
@@ -839,8 +835,26 @@ fun VuzToolApp(
           Text(
             VuzStrings.t(
               language,
-              "• Hằng ngày: Ghi chú (có khóa AES-GCM), Việc làm & Lịch nhắc, Thu/chi, Máy tính, Đổi đơn vị, Bấm giờ, QR.\n• Đồng bộ Cloud: Dữ liệu lưu máy trước; đăng nhập Google hoặc Email tại Tài khoản để đồng bộ Firestore.\n• Trợ lý AI: Dùng Firebase AI khi có mạng (Free 20 lượt/ngày), Local/Ollama hoặc nhập khóa BYOK (bảo vệ 5 cấp Risk Guard).\n• Menu trái: Mở Dev Studio & Kiểm tra Phần cứng, Trung tâm Online, Danh mục 74 công cụ và Cài đặt sao lưu.",
-              "• Daily: Notes (AES-GCM lock), To-dos & Calendar, Budget, Calc, Units, Timer, QR.\n• Cloud Sync: Offline-first storage; link Google or Email in Profile for Firestore sync.\n• AI Hub: Firebase AI online (Free 20/day), Local/Ollama, or unlimited BYOK keys (5-level Risk Guard).\n• Drawer Menu: Access Dev Studio & Hardware Diag, Online Center, 74 Pro Tools, and Backup Settings.",
+              """
+              • Hằng ngày & Pro: Pomodoro tập trung, Két mật khẩu AES-256-GCM (Free tối đa 5 mục / Pro không giới hạn), JSON/Base64/JWT, Ghi chú, Việc làm, Thu/chi, Máy tính, QR.
+              • Plugin đã ký Ed25519: Kích hoạt WebApp Sandbox, Theme động, APK tiện ích (Termux, Shizuku, Obtainium) với kiểm tra SHA-256 & chứng chỉ ký. Cài file APK ngoài luôn qua PackageInstaller hệ thống.
+              • Gói Pro & Thiết bị: Tối đa 2 thiết bị băm SHA-256, hạn dùng offline 7 ngày, đối chiếu VietQR / Momo / Mã kích hoạt qua Web Admin. Hỗ trợ: lykimvu5@gmail.com.
+              • Hướng dẫn cài APK từ GitHub (Sideload & Play Protect):
+                1) Tải APK từ GitHub Releases chính thức (kiểm tra khớp SHA256SUMS.txt).
+                2) Vào Cài đặt → Cài đặt ứng dụng không xác định → bật cho Trình duyệt hoặc Kim Vũ.
+                3) Trên Android 13+, vào Thông tin ứng dụng → menu 3 chấm góc trên → 'Cho phép cài đặt bị hạn chế' (Allow restricted settings) nếu hệ thống chặn quyền.
+                4) Nếu Play Protect cảnh báo ứng dụng ngoài CH Play: nhấn 'Chi tiết khác' → 'Vẫn cài đặt' (Install anyway).
+              """.trimIndent(),
+              """
+              • Daily & Pro Utilities: Pomodoro Timer, AES-256-GCM Password Vault (5 entries Free / Unlimited Pro), JSON/Base64/JWT Workbench, Notes, To-dos, Budget, Calc, QR.
+              • Ed25519 Signed Plugins: Sandboxed WebApps, Dynamic Themes, and Verified Utility APKs (Termux, Shizuku, Obtainium) with pinned SHA-256 & cert verification. Local APK picking always uses Android PackageInstaller.
+              • Pro License & Devices: Up to 2 SHA-256 hashed devices, 7-day offline grace, VietQR / Momo / Activation Code via external Web Admin. Support: lykimvu5@gmail.com.
+              • GitHub Sideload & Play Protect Guide:
+                1) Download APK from official GitHub Releases and verify SHA256SUMS.txt.
+                2) Enable 'Install unknown apps' for your browser or Kim Vũ in Android Settings.
+                3) On Android 13+, open App Info → top-right 3-dot menu → 'Allow restricted settings' if needed.
+                4) If Play Protect warns about non-Play APK, tap 'More details' → 'Install anyway'.
+              """.trimIndent(),
             ),
             style = MaterialTheme.typography.bodySmall,
             color = TextPrimary,
@@ -857,13 +871,22 @@ fun VuzToolApp(
 
   if (updateDialogVisible && availableUpdate?.hasUpdate == true) {
     val upd = availableUpdate!!
+    val isForced = BuildConfig.VERSION_CODE < upd.minVersionCode
     AlertDialog(
-      onDismissRequest = vm::dismissUpdateDialog,
+      onDismissRequest = { if (!isForced) vm.dismissUpdateDialog() },
+      properties = DialogProperties(
+        dismissOnBackPress = !isForced,
+        dismissOnClickOutside = !isForced,
+      ),
       containerColor = SurfaceDark,
       title = {
         Text(
-          VuzStrings.t(language, "Có bản cập nhật mới v${upd.latestVersion}", "Update Available: v${upd.latestVersion}"),
-          color = NeonCyan,
+          text = if (isForced) {
+            VuzStrings.t(language, "Bắt buộc cập nhật v${upd.latestVersion}", "Mandatory Update: v${upd.latestVersion}")
+          } else {
+            VuzStrings.t(language, "Có bản cập nhật mới v${upd.latestVersion}", "Update Available: v${upd.latestVersion}")
+          },
+          color = if (isForced) AmberWarning else NeonCyan,
         )
       },
       text = {
@@ -871,26 +894,50 @@ fun VuzToolApp(
           Text(
             VuzStrings.t(
               language,
-              "Hiện tại: v${upd.currentVersion} → Mới nhất: v${upd.latestVersion} (${upd.source})",
-              "Current: v${upd.currentVersion} → Latest: v${upd.latestVersion} (${upd.source})",
+              "Hiện tại: v${upd.currentVersion} (code ${BuildConfig.VERSION_CODE}) → Mới nhất: v${upd.latestVersion} (${upd.source})",
+              "Current: v${upd.currentVersion} (code ${BuildConfig.VERSION_CODE}) → Latest: v${upd.latestVersion} (${upd.source})",
             ),
             style = MaterialTheme.typography.labelMedium,
             color = EmeraldSuccess,
           )
+          if (isForced) {
+            Text(
+              VuzStrings.t(
+                language,
+                "Phiên bản hiện tại thấp hơn mức tối thiểu (${upd.minVersionCode}). Vui lòng cập nhật để tiếp tục sử dụng đầy đủ tính năng.",
+                "Current versionCode is below required minimum (${upd.minVersionCode}). Please update to continue.",
+              ),
+              style = MaterialTheme.typography.bodySmall,
+              color = AmberWarning,
+            )
+          }
           if (upd.releaseNotes.isNotBlank()) {
             Text(
               text = upd.releaseNotes,
               style = MaterialTheme.typography.bodySmall,
               color = TextPrimary,
-              modifier = Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState()),
+              modifier = Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
             )
           }
           if (upd.sha256.isNotBlank()) {
             Text(
-              text = "SHA-256: ${upd.sha256.take(24)}...",
+              text = "SHA-256: ${upd.sha256.take(28)}...",
               style = MaterialTheme.typography.labelSmall,
               color = TextSecondary,
             )
+          }
+          otaDownloadProgress?.let { pct ->
+            LinearProgressIndicator(
+              progress = { pct / 100f },
+              modifier = Modifier.fillMaxWidth(),
+              color = NeonCyan,
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+              Text(VuzStrings.t(language, "Đang tải APK & kiểm tra chữ ký: $pct%", "Downloading & verifying APK: $pct%"), style = MaterialTheme.typography.labelSmall, color = NeonCyan)
+              TextButton(onClick = vm::cancelOtaDownload) {
+                Text(VuzStrings.t(language, "Hủy", "Cancel"), color = RoseDanger)
+              }
+            }
           }
         }
       },
@@ -899,22 +946,39 @@ fun VuzToolApp(
           onClick = {
             if (upd.sha256.isNotBlank()) {
               val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-              cm.setPrimaryClip(ClipData.newPlainText("vuz_apk_sha256", upd.sha256))
+              cm.setPrimaryClip(ClipData.newPlainText("kimvu_apk_sha256", upd.sha256))
             }
-            val openUrl = upd.downloadUrl.ifBlank { upd.releasePageUrl }
-            runCatching {
-              context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(openUrl)))
+            if (upd.downloadUrl.endsWith(".apk", ignoreCase = true) && upd.downloadUrl.startsWith("https://")) {
+              vm.startOtaDownloadAndInstall(upd)
+            } else {
+              runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.releasePageUrl)))
+              }
+              if (!isForced) vm.dismissUpdateDialog()
             }
-            vm.dismissUpdateDialog()
           },
+          enabled = otaDownloadProgress == null,
           modifier = Modifier.testTag("in_app_update_now_button"),
         ) {
-          Text(VuzStrings.t(language, "Cập nhật ngay", "Update Now"))
+          Text(VuzStrings.t(language, "Tải & Cài đặt ngay", "Download & Install"))
         }
       },
       dismissButton = {
-        TextButton(onClick = vm::dismissUpdateDialog) {
-          Text(VuzStrings.t(language, "Để sau", "Later"))
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+          TextButton(
+            onClick = {
+              runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.releasePageUrl)))
+              }
+            }
+          ) {
+            Text("GitHub")
+          }
+          if (!isForced) {
+            TextButton(onClick = vm::dismissUpdateDialog) {
+              Text(VuzStrings.t(language, "Để sau", "Later"))
+            }
+          }
         }
       },
     )

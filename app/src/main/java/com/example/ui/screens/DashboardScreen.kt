@@ -124,6 +124,15 @@ fun DashboardScreen(
 
   val shortcuts = remember(onOpenPersonalTab, onOpenOnlineCenter, onOpenDevStudio, onNavigateAi) {
     listOf(
+      QuickShortcut("DAILY", "Pomodoro", "Pomodoro", Icons.Filled.AvTimer, NeonCyan) {
+        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.POMODORO)
+      },
+      QuickShortcut("DAILY", "Két MK", "Vault", Icons.Filled.Key, ElectricPurple) {
+        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.VAULT)
+      },
+      QuickShortcut("DEV", "JSON/JWT", "JSON/JWT", Icons.Filled.DataObject, EmeraldSuccess) {
+        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.DEV_WORKBENCH)
+      },
       QuickShortcut("DAILY", "Đèn & Bill", "Torch & Bill", Icons.Filled.FlashlightOn, NeonCyan) {
         onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.EVERYDAY)
       },
@@ -573,7 +582,7 @@ fun DashboardScreen(
       }
     }
 
-    // Pinned Tools (Updated count 73!)
+    // Pinned Tools (Updated count 74!)
     item {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -586,7 +595,7 @@ fun DashboardScreen(
           color = TextPrimary,
         )
         TextButton(onClick = onNavigateTools) {
-          Text(VuzStrings.t(language, "Tất cả (73)", "All (73)"), color = NeonCyan)
+          Text(VuzStrings.t(language, "Tất cả (${ToolDefinitions.allTools.size})", "All (${ToolDefinitions.allTools.size})"), color = NeonCyan)
         }
       }
       LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -302,6 +302,15 @@ fun CategoriesScreen(
   onOpenToolCategory: (ToolCategory) -> Unit,
 ) {
   val dailyItems = listOf(
+    CategoryTileData("Pomodoro Tập trung", "Pomodoro Focus", "Chu kỳ 25/5 & lịch sử", "25/5 timer & cycle log", Icons.Filled.AvTimer) {
+      onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.POMODORO)
+    },
+    CategoryTileData("Két mật khẩu AES", "Password Vault", "Mã hóa AES-256-GCM cục bộ", "Local AES-256-GCM vault", Icons.Filled.Key) {
+      onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.VAULT)
+    },
+    CategoryTileData("JSON / Base64 / JWT", "JSON / Base64 / JWT", "Format, Encode & Decode JWT", "Format, Encode & Decode JWT", Icons.Filled.DataObject) {
+      onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.DEV_WORKBENCH)
+    },
     CategoryTileData("Ghi chú & Kho AES", "Notes & Vault", "Ghi chú nhanh & mã hóa khóa", "Quick notes & encrypted vault", Icons.Filled.EditNote) {
       onOpenPersonalTab(PersonalTab.NOTES, DailyUtilityTool.CALCULATOR)
     },
@@ -362,7 +371,7 @@ fun CategoriesScreen(
     item {
       Spacer(Modifier.height(4.dp))
       Text(
-        text = VuzStrings.t(language, "Nhóm Công cụ (67)", "Tool Categories (67)"),
+        text = VuzStrings.t(language, "Nhóm Công cụ (${ToolDefinitions.allTools.size})", "Tool Categories (${ToolDefinitions.allTools.size})"),
         style = MaterialTheme.typography.titleMedium,
         color = ElectricPurple,
       )

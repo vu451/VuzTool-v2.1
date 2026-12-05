@@ -58,7 +58,7 @@ object ToolDefinitions {
       descriptionVi = "Kiểm tra các cổng TCP mở trên hệ thống thuộc quyền sở hữu hoặc được ủy quyền.",
       descriptionEn = "Probe open TCP ports on owned or authorized target hosts.",
       risk = RiskLevel.MEDIUM,
-      minTier = PlanType.TRIAL,
+      minTier = PlanType.MONTHLY,
       requiresNetwork = true,
       params = listOf(
         ToolParamSpec("host", "Máy chủ được phép", "Authorized Host", "1.1.1.1", "host/ip"),
@@ -160,7 +160,7 @@ object ToolDefinitions {
       descriptionVi = "Tạo Magic Packet 102 byte và gửi UDP broadcast tới máy trong mạng LAN.",
       descriptionEn = "Build 102-byte Magic Packet and dispatch UDP broadcast on local LAN.",
       risk = RiskLevel.MEDIUM,
-      minTier = PlanType.TRIAL,
+      minTier = PlanType.MONTHLY,
       requiresNetwork = true,
       params = listOf(
         ToolParamSpec("mac", "MAC thiết bị đích", "Target MAC", "AA:BB:CC:DD:EE:FF", "AA:BB:CC:DD:EE:FF"),
@@ -175,6 +175,7 @@ object ToolDefinitions {
       descriptionVi = "Tự nhận diện dải IP Wi-Fi/LAN (/24) và quét thiết bị đang hoạt động cùng các cổng dịch vụ phổ biến.",
       descriptionEn = "Auto-detect local /24 subnet and discover active LAN hosts with common open ports.",
       risk = RiskLevel.LOW,
+      minTier = PlanType.MONTHLY,
       requiresNetwork = true,
       params = listOf(
         ToolParamSpec("subnet", "Dải /24 (để trống = tự nhận)", "Subnet /24 (blank = auto)", "", "192.168.1"),
@@ -225,7 +226,7 @@ object ToolDefinitions {
       descriptionVi = "Giải mã Header/Payload JWT, kiểm tra alg=none và thời hạn exp/nbf.",
       descriptionEn = "Decode JWT header/payload, flag alg=none, and check expiration claims.",
       risk = RiskLevel.SAFE,
-      minTier = PlanType.TRIAL,
+      minTier = PlanType.MONTHLY,
       params = listOf(ToolParamSpec("token", "Chuỗi JWT", "JWT Token", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ2dXoiLCJleHAiOjE5OTk5OTk5OTl9.sig", "eyJ...")),
     ),
     ToolDefinition(
@@ -236,7 +237,7 @@ object ToolDefinitions {
       descriptionVi = "Chấm điểm thụ động CSP, HSTS, X-Frame-Options, XCTO và Referrer-Policy.",
       descriptionEn = "Passive security audit of CSP, HSTS, X-Frame-Options, and Referrer-Policy.",
       risk = RiskLevel.LOW,
-      minTier = PlanType.TRIAL,
+      minTier = PlanType.MONTHLY,
       requiresNetwork = true,
       params = listOf(ToolParamSpec("url", "URL trang web được phép", "Authorized URL", "https://example.com", "https://...")),
     ),
@@ -248,7 +249,7 @@ object ToolDefinitions {
       descriptionVi = "Kiểm tra phiên bản TLS đàm phán (TLS 1.2/1.3) và bộ mã hóa đang dùng.",
       descriptionEn = "Inspect negotiated TLS protocol version and active cipher suite.",
       risk = RiskLevel.LOW,
-      minTier = PlanType.TRIAL,
+      minTier = PlanType.MONTHLY,
       requiresNetwork = true,
       params = listOf(ToolParamSpec("host", "Tên miền HTTPS", "HTTPS Host", "cloudflare.com", "example.com")),
     ),
@@ -273,7 +274,7 @@ object ToolDefinitions {
       descriptionVi = "Tính mã xác thực 6 chữ số theo chuẩn RFC 6238 từ khóa Base32.",
       descriptionEn = "Generate 6-digit RFC 6238 TOTP code from a Base32 secret.",
       risk = RiskLevel.SAFE,
-      minTier = PlanType.TRIAL,
+      minTier = PlanType.MONTHLY,
       aiCallable = false,
       params = listOf(ToolParamSpec("secret", "Khóa Base32", "Base32 Secret", "JBSWY3DPEHPK3PXP", "JBSWY3DP...", isSecret = true)),
     ),
@@ -285,7 +286,7 @@ object ToolDefinitions {
       descriptionVi = "Quét nội dung cấu hình/mã nguồn để phát hiện API key, Private Key hoặc JWT.",
       descriptionEn = "Scan pasted config or code for leaked API keys, tokens, or private keys.",
       risk = RiskLevel.SAFE,
-      minTier = PlanType.TRIAL,
+      minTier = PlanType.MONTHLY,
       params = listOf(ToolParamSpec("text", "Văn bản / Config cần quét", "Text / Config to scan", "GEMINI_KEY=test_sample_only", "Paste config...")),
     ),
     ToolDefinition(
@@ -412,7 +413,7 @@ object ToolDefinitions {
       descriptionVi = "Gửi đoạn mã tới AI Provider đang cấu hình để phân tích logic và rủi ro.",
       descriptionEn = "Analyze code snippet logic and security notes via configured AI provider.",
       risk = RiskLevel.LOW,
-      minTier = PlanType.TRIAL,
+      minTier = PlanType.MONTHLY,
       requiresNetwork = true,
       params = listOf(ToolParamSpec("code", "Mã nguồn", "Code Snippet", "fun verify(x: Int) = x > 0", "Paste code...")),
     ),
@@ -424,7 +425,7 @@ object ToolDefinitions {
       descriptionVi = "Chẩn đoán nguyên nhân gốc và đề xuất sửa lỗi từ stacktrace/log.",
       descriptionEn = "Diagnose root cause and remediation steps from stacktraces or logs.",
       risk = RiskLevel.LOW,
-      minTier = PlanType.TRIAL,
+      minTier = PlanType.MONTHLY,
       requiresNetwork = true,
       params = listOf(ToolParamSpec("log", "Nội dung Log", "Log Output", "HTTP 429 Too Many Requests from provider", "Paste log...")),
     ),
@@ -573,6 +574,7 @@ object ToolDefinitions {
       descriptionVi = "Gửi yêu cầu GET/POST/PUT/DELETE kèm Header/JSON và đo độ trễ phản hồi.",
       descriptionEn = "Dispatch GET/POST/PUT/DELETE requests with custom headers/JSON and inspect latency.",
       risk = RiskLevel.LOW,
+      minTier = PlanType.MONTHLY,
       requiresNetwork = true,
       params = listOf(
         ToolParamSpec("method", "Phương thức", "Method", "GET", "GET", options = listOf("GET", "POST", "PUT", "DELETE")),
@@ -589,6 +591,7 @@ object ToolDefinitions {
       descriptionVi = "Đọc các dòng log gần nhất từ Logcat Android và lọc theo mức V/D/I/W/E.",
       descriptionEn = "Read recent Android Logcat entries filtered by V/D/I/W/E severity.",
       risk = RiskLevel.LOW,
+      minTier = PlanType.MONTHLY,
       params = listOf(
         ToolParamSpec("level", "Mức lọc (V/D/I/W/E)", "Log Level", "I", "I", options = listOf("V", "D", "I", "W", "E")),
       ),
@@ -735,6 +738,7 @@ object ToolDefinitions {
       descriptionVi = "Liệt kê các ứng dụng người dùng, Target/Min SDK, quyền và vân tay chứng chỉ SHA-256.",
       descriptionEn = "Inspect installed user apps, Target/Min SDK, permission counts, and signing SHA-256.",
       risk = RiskLevel.SAFE,
+      minTier = PlanType.MONTHLY,
     ),
 
     // ==================== 8. PRIVACY & SECURITY VAULT (7) ====================
@@ -757,7 +761,7 @@ object ToolDefinitions {
       descriptionVi = "Mã hóa văn bản bằng mật khẩu cá nhân (PBKDF2 + AES-GCM).",
       descriptionEn = "Encrypt sensitive notes using passphrase (PBKDF2 + AES-256-GCM).",
       risk = RiskLevel.SAFE,
-      minTier = PlanType.TRIAL,
+      minTier = PlanType.MONTHLY,
       aiCallable = false,
       params = listOf(
         ToolParamSpec("text", "Văn bản gốc", "Plaintext", "Dữ liệu bảo mật", "Plaintext..."),
@@ -772,7 +776,7 @@ object ToolDefinitions {
       descriptionVi = "Giải mã gói dữ liệu đã mã hóa bởi Vuz Tool.",
       descriptionEn = "Decrypt payload previously encrypted by Vuz Tool AES-256-GCM.",
       risk = RiskLevel.SAFE,
-      minTier = PlanType.TRIAL,
+      minTier = PlanType.MONTHLY,
       aiCallable = false,
       params = listOf(
         ToolParamSpec("cipher", "Chuỗi JSON mã hóa", "Encrypted JSON", "", "{...}"),
@@ -825,6 +829,7 @@ object ToolDefinitions {
       descriptionVi = "Kiểm tra trạng thái dịch vụ Local DNS VPN (AdGuard/Cloudflare) và lớp phủ HUD.",
       descriptionEn = "Check status of Non-Root Local DNS VPN changer and Floating Telemetry HUD.",
       risk = RiskLevel.SAFE,
+      minTier = PlanType.MONTHLY,
     ),
   )
 

@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -25,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -33,12 +33,11 @@ import com.example.data.local.PluginEntity
 import com.example.data.local.ToolConfigEntity
 import com.example.data.local.ToolHistoryEntity
 import com.example.data.model.*
-import com.example.tools.PluginStoreCatalog
-import com.example.tools.PluginStorePack
-import com.example.tools.ToolDefinitions
+import com.example.tools.*
 import com.example.ui.ToolRunUiState
 import com.example.ui.components.*
 import com.example.ui.theme.*
+import org.json.JSONObject
 
 private enum class ToolCenterTab { TOOLS, PLUGINS, HISTORY, PERMISSIONS }
 
@@ -52,6 +51,12 @@ fun ToolCenterScreen(
   runState: ToolRunUiState,
   selectedToolToOpen: ToolDefinition?,
   initialCategory: ToolCategory? = null,
+  isProUser: Boolean = false,
+  selectedThemePackId: String = "default_obsidian",
+  signedCatalog: VerifiedPluginCatalog = SignedPluginManager.loadBuiltInVerifiedCatalog(),
+  catalogSyncing: Boolean = false,
+  activeDownloadPluginId: String? = null,
+  activeDownloadProgress: Int? = null,
   onConsumeInitialCategory: () -> Unit = {},
   onClearSelectedTool: () -> Unit,
   onRunTool: (String, Map<String, String>) -> Unit,
@@ -62,6 +67,13 @@ fun ToolCenterScreen(
   onTogglePluginTrust: (PluginEntity) -> Unit,
   onRunPlugin: (PluginEntity, String) -> Unit,
   onDeletePlugin: (PluginEntity) -> Unit = {},
+  onSyncCatalog: (String?) -> Unit = {},
+  onInstallSignedPlugin: (SignedCatalogPlugin) -> Unit = {},
+  onCancelPluginDownload: () -> Unit = {},
+  onApplyThemePack: (String) -> Unit = {},
+  onRollbackPlugin: (PluginEntity) -> Unit = {},
+  onNavigateLicenses: () -> Unit = {},
+  onShowBanner: (String) -> Unit = {},
 ) {
   var subTab by remember { mutableStateOf(ToolCenterTab.TOOLS) }
   var searchQuery by remember { mutableStateOf("") }
@@ -69,9 +81,15 @@ fun ToolCenterScreen(
   var onlyFavorites by remember { mutableStateOf(false) }
 
   var activeTool by remember { mutableStateOf<ToolDefinition?>(null) }
+  var proLockPromptTool by remember { mutableStateOf<ToolDefinition?>(null) }
+
   LaunchedEffect(selectedToolToOpen) {
     if (selectedToolToOpen != null) {
-      activeTool = selectedToolToOpen
+      if (selectedToolToOpen.minTier != PlanType.FREE && !isProUser) {
+        proLockPromptTool = selectedToolToOpen
+      } else {
+        activeTool = selectedToolToOpen
+      }
       onClearSelectedTool()
     }
   }
@@ -176,12 +194,17 @@ fun ToolCenterScreen(
             val cfg = configMap[tool.id]
             val enabled = cfg?.isEnabled ?: true
             val isFav = cfg?.isFavorite ?: false
+            val isLocked = tool.minTier != PlanType.FREE && !isProUser
             CyberCard(
               modifier = Modifier.clickable(enabled = enabled) {
-                onClearResult()
-                activeTool = tool
+                if (isLocked) {
+                  proLockPromptTool = tool
+                } else {
+                  onClearResult()
+                  activeTool = tool
+                }
               },
-              accentColor = if (!enabled) TextMuted else SurfaceBorder,
+              accentColor = if (!enabled) TextMuted else if (isLocked) ElectricPurple else SurfaceBorder,
             ) {
               Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -195,7 +218,10 @@ fun ToolCenterScreen(
                   )
                   RiskBadge(risk = tool.risk, lang = language)
                   if (tool.minTier != PlanType.FREE) {
-                    NeonBadge(text = tool.minTier.code, color = ElectricPurple)
+                    NeonBadge(
+                      text = if (isLocked) "PRO 🔒" else "PRO",
+                      color = ElectricPurple,
+                    )
                   }
                   if (!enabled) {
                     NeonBadge(text = "DISABLED", color = RoseDanger)
@@ -246,11 +272,22 @@ fun ToolCenterScreen(
           language = language,
           plugins = plugins,
           runState = runState,
+          selectedThemePackId = selectedThemePackId,
+          signedCatalog = signedCatalog,
+          catalogSyncing = catalogSyncing,
+          activeDownloadPluginId = activeDownloadPluginId,
+          activeDownloadProgress = activeDownloadProgress,
           onInstallPlugin = onInstallPlugin,
           onInstallPack = onInstallPluginPack,
           onToggleTrust = onTogglePluginTrust,
           onRunPlugin = onRunPlugin,
           onDeletePlugin = onDeletePlugin,
+          onSyncCatalog = onSyncCatalog,
+          onInstallSignedPlugin = onInstallSignedPlugin,
+          onCancelPluginDownload = onCancelPluginDownload,
+          onApplyThemePack = onApplyThemePack,
+          onRollbackPlugin = onRollbackPlugin,
+          onShowBanner = onShowBanner,
         )
       }
 
@@ -294,6 +331,40 @@ fun ToolCenterScreen(
       runState = runState,
       onDismiss = { activeTool = null; onClearResult() },
       onRun = { params -> onRunTool(tool.id, params) },
+    )
+  }
+
+  proLockPromptTool?.let { locked ->
+    AlertDialog(
+      onDismissRequest = { proLockPromptTool = null },
+      containerColor = SurfaceDark,
+      title = {
+        Text(VuzStrings.t(language, "Tính năng gói Kim Vũ Pro", "Kim Vũ Pro Feature"), color = ElectricPurple)
+      },
+      text = {
+        Text(
+          VuzStrings.t(
+            language,
+            "Công cụ '${locked.nameVi}' thuộc gói Kim Vũ Pro. Nâng cấp theo tháng hoặc năm để mở khóa toàn bộ công cụ nâng cao (tối đa 2 thiết bị, dùng offline 7 ngày).",
+            "'${locked.nameEn}' requires Kim Vu Pro. Upgrade monthly or yearly to unlock all Pro tools (up to 2 devices, 7-day offline grace).",
+          ),
+          style = MaterialTheme.typography.bodySmall,
+          color = TextPrimary,
+        )
+      },
+      confirmButton = {
+        Button(onClick = {
+          proLockPromptTool = null
+          onNavigateLicenses()
+        }) {
+          Text(VuzStrings.t(language, "Xem gói Pro", "View Pro Plans"))
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { proLockPromptTool = null }) {
+          Text(VuzStrings.t(language, "Đóng", "Close"))
+        }
+      },
     )
   }
 }
@@ -444,68 +515,207 @@ private fun PluginManagerView(
   language: AppLanguage,
   plugins: List<PluginEntity>,
   runState: ToolRunUiState,
+  selectedThemePackId: String,
+  signedCatalog: VerifiedPluginCatalog,
+  catalogSyncing: Boolean,
+  activeDownloadPluginId: String?,
+  activeDownloadProgress: Int?,
   onInstallPlugin: (String, String, String, String) -> Unit,
   onInstallPack: (PluginStorePack) -> Unit,
   onToggleTrust: (PluginEntity) -> Unit,
   onRunPlugin: (PluginEntity, String) -> Unit,
   onDeletePlugin: (PluginEntity) -> Unit,
+  onSyncCatalog: (String?) -> Unit,
+  onInstallSignedPlugin: (SignedCatalogPlugin) -> Unit,
+  onCancelPluginDownload: () -> Unit,
+  onApplyThemePack: (String) -> Unit,
+  onRollbackPlugin: (PluginEntity) -> Unit,
+  onShowBanner: (String) -> Unit,
 ) {
+  val context = LocalContext.current
   var showAdd by remember { mutableStateOf(false) }
-  var selectedStoreCategory by remember { mutableStateOf("ALL") }
+  var showShizukuGuide by remember { mutableStateOf(false) }
+  var selectedTypeFilter by remember { mutableStateOf("ALL") }
   var pluginId by remember { mutableStateOf("hello_status_probe") }
   var pluginName by remember { mutableStateOf("HTTPS Status Checker") }
   var pluginDesc by remember { mutableStateOf("Declarative HTTPS probe plugin (Play-safe, zero DCL)") }
   var workflowJson by remember { mutableStateOf("{\"action\":\"http_get_status\",\"url\":\"https://{{input}}\"}") }
   val pluginInputs = remember { mutableStateMapOf<String, String>() }
+  var pendingWebApp by remember { mutableStateOf<Pair<String, String>?>(null) }
+  var pendingPermConfirm by remember { mutableStateOf<SignedCatalogPlugin?>(null) }
+
+  var shizukuState by remember { mutableStateOf(ApkInstallManager.inspectShizukuState(context)) }
+  val receiverStatus by ApkInstallManager.installStatus.collectAsState()
+  LaunchedEffect(receiverStatus) {
+    receiverStatus?.let { msg ->
+      onShowBanner(msg)
+      ApkInstallManager.updateInstallStatus(null)
+    }
+  }
+
+  val localApkPicker = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocument()
+  ) { uri ->
+    if (uri != null) {
+      val (_, msg) = ApkInstallManager.installUserPickedApk(context, uri)
+      onShowBanner(msg)
+    }
+  }
+
   val installedIds = remember(plugins) { plugins.map { it.id }.toSet() }
-  val storeCategories = remember { listOf("ALL", "Developer", "Security", "Network", "Webhook") }
-  val visiblePacks = remember(selectedStoreCategory) {
-    if (selectedStoreCategory == "ALL") PluginStoreCatalog.packs
-    else PluginStoreCatalog.packs.filter { it.category == selectedStoreCategory }
+  val typeFilters = remember {
+    listOf(
+      "ALL" to "Tất cả",
+      "WEBAPP" to "WebApp",
+      "THEME" to "Theme",
+      "APK" to "APK Tiện ích",
+      "DECLARATIVE" to "JSON Packs",
+      "SCRIPT" to "Script (Cổng sau)",
+    )
+  }
+
+  val visibleSignedItems = remember(signedCatalog, selectedTypeFilter) {
+    if (selectedTypeFilter == "ALL") signedCatalog.plugins
+    else signedCatalog.plugins.filter { it.pluginType.code == selectedTypeFilter }
+  }
+  val visibleDeclarativePacks = remember(selectedTypeFilter) {
+    if (selectedTypeFilter == "ALL" || selectedTypeFilter == "DECLARATIVE") PluginStoreCatalog.packs
+    else emptyList()
   }
 
   LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+    // 1. Signed Catalog Header + Local APK Picker + Shizuku Status
     item {
-      CyberCard(accentColor = ElectricPurple) {
+      CyberCard(accentColor = NeonCyan) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
           Text(
-            text = VuzStrings.t(language, "Kho Plugin Khai Báo (Play-Safe)", "Declarative Plugin Store (Play-Safe)"),
+            text = VuzStrings.t(language, "Kho Plugin Ký Ed25519", "Ed25519 Signed Plugin Store"),
             style = MaterialTheme.typography.titleMedium,
             color = TextPrimary,
           )
-          NeonBadge("SHA-256", NeonCyan)
+          NeonBadge(
+            if (signedCatalog.signatureVerified) "ED25519 OK" else "UNVERIFIED",
+            if (signedCatalog.signatureVerified) EmeraldSuccess else RoseDanger,
+          )
         }
         Spacer(Modifier.height(4.dp))
         Text(
           text = VuzStrings.t(
             language,
-            "Cài các gói mini-app & pipeline JSON an toàn (không nạp mã .dex/.so ngoài). Tự động kiểm tra toàn vẹn SHA-256 trước khi chạy.",
-            "Install safe declarative JSON utility packs (zero external .dex/.so loading). SHA-256 verified before execution.",
+            "v1 kích hoạt WebApp Sandbox, Theme đổi màu trực tiếp, APK tiện ích sạch (Termux/Shizuku/Obtainium) & 6 gói JSON. Script sẽ mở ở cổng sau.",
+            "v1 activates Sandboxed WebApps, live Themes, verified clean APKs (Termux/Shizuku/Obtainium), and 6 JSON packs. Script runner unlocks next gate.",
           ),
           style = MaterialTheme.typography.bodySmall,
           color = TextSecondary,
         )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+          NeonBadge(
+            text = if (shizukuState.permissionGranted) "Shizuku: READY"
+            else if (shizukuState.binderAlive) "Shizuku: BIND OK"
+            else "Installer: System",
+            color = if (shizukuState.permissionGranted) EmeraldSuccess else AmberWarning,
+          )
+          Text(signedCatalog.source, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+        }
         Spacer(Modifier.height(10.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          items(storeCategories) { cat ->
-            FilterChip(
-              selected = selectedStoreCategory == cat,
-              onClick = { selectedStoreCategory = cat },
-              label = { Text(if (cat == "ALL") VuzStrings.t(language, "Tất cả", "All") else cat, style = MaterialTheme.typography.labelSmall) },
-            )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Button(
+            onClick = { onSyncCatalog(null) },
+            enabled = !catalogSyncing,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("sync_signed_catalog_button"),
+          ) {
+            Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(if (catalogSyncing) "..." else VuzStrings.t(language, "Đồng bộ GitHub/Server", "Sync Catalog"), maxLines = 1)
+          }
+          OutlinedButton(
+            onClick = { showShizukuGuide = !showShizukuGuide },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+          ) {
+            Text(VuzStrings.t(language, "Shizuku & Gỡ lỗi", "Shizuku Guide"), maxLines = 1)
           }
         }
         Spacer(Modifier.height(8.dp))
         OutlinedButton(
-          onClick = { showAdd = !showAdd },
-          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("toggle_custom_plugin_button"),
+          onClick = { localApkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("pick_local_apk_button"),
         ) {
-          Icon(Icons.Filled.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
+          Icon(Icons.Filled.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp), tint = NeonCyan)
           Spacer(Modifier.width(8.dp))
-          Text(VuzStrings.t(language, "Tạo Plugin JSON tùy chỉnh", "Create Custom JSON Plugin"))
+          Text(
+            VuzStrings.t(language, "Chọn file APK trên máy (Xác nhận hệ thống)", "Pick Local APK (System Installer)"),
+            maxLines = 1,
+          )
         }
-        if (showAdd) {
-          Spacer(Modifier.height(10.dp))
+        if (showShizukuGuide) {
+          Spacer(Modifier.height(8.dp))
+          Surface(color = ObsidianBg, shape = MaterialTheme.shapes.small) {
+            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              ApkInstallManager.wirelessDebuggingSteps(language).forEach { step ->
+                Text(step, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+              }
+              Spacer(Modifier.height(4.dp))
+              OutlinedButton(
+                onClick = {
+                  PrivilegeAndTermuxBridge.requestShizukuPermission()
+                  shizukuState = ApkInstallManager.inspectShizukuState(context)
+                },
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Text(VuzStrings.t(language, "Yêu cầu quyền Shizuku", "Request Shizuku Permission"))
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Live Theme Switcher Bar
+    item {
+      CyberCard(accentColor = ElectricPurple) {
+        Text(
+          VuzStrings.t(language, "Giao diện Kim Vũ (Đổi trực tiếp)", "Kim Vu Live Themes"),
+          style = MaterialTheme.typography.titleSmall,
+          color = TextPrimary,
+          fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(8.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          items(VuzThemeRegistry.presets, key = { it.id }) { preset ->
+            FilterChip(
+              selected = selectedThemePackId == preset.id,
+              onClick = { onApplyThemePack(preset.id) },
+              label = { Text(if (language == AppLanguage.VI) preset.nameVi else preset.nameEn) },
+            )
+          }
+        }
+      }
+    }
+
+    // 3. Filter chips + custom plugin creator
+    item {
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(typeFilters) { (code, label) ->
+          FilterChip(
+            selected = selectedTypeFilter == code,
+            onClick = { selectedTypeFilter = code },
+            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+          )
+        }
+      }
+      Spacer(Modifier.height(6.dp))
+      OutlinedButton(
+        onClick = { showAdd = !showAdd },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("toggle_custom_plugin_button"),
+      ) {
+        Icon(Icons.Filled.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(VuzStrings.t(language, "Tạo Plugin JSON tùy chỉnh", "Create Custom JSON Plugin"))
+      }
+      if (showAdd) {
+        Spacer(Modifier.height(10.dp))
+        CyberCard(accentColor = SurfaceBorder) {
           OutlinedTextField(value = pluginId, onValueChange = { pluginId = it }, label = { Text("Plugin ID") }, modifier = Modifier.fillMaxWidth())
           Spacer(Modifier.height(6.dp))
           OutlinedTextField(value = pluginName, onValueChange = { pluginName = it }, label = { Text("Name") }, modifier = Modifier.fillMaxWidth())
@@ -524,49 +734,127 @@ private fun PluginManagerView(
       }
     }
 
-    // Store Catalog Section
-    item {
-      Text(
-        text = VuzStrings.t(language, "Gói Tiện Ích Đề Xuất (${visiblePacks.size})", "Featured Store Packs (${visiblePacks.size})"),
-        style = MaterialTheme.typography.titleSmall,
-        color = NeonCyan,
-      )
-    }
-
-    items(visiblePacks, key = { "store_${it.id}" }) { pack ->
-      val isInstalled = pack.id in installedIds
-      CyberCard(accentColor = if (isInstalled) EmeraldSuccess.copy(alpha = 0.4f) else SurfaceBorder) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            NeonBadge(pack.category, ElectricPurple)
-            NeonBadge("v${pack.version}", NeonCyan)
+    // 4. Verified Signed Catalog Items (WebApp, Theme, APK Utility, Next-Gate Script)
+    if (visibleSignedItems.isNotEmpty()) {
+      item {
+        Text(
+          text = VuzStrings.t(language, "Danh mục đã ký Ed25519 (${visibleSignedItems.size})", "Ed25519 Signed Catalog (${visibleSignedItems.size})"),
+          style = MaterialTheme.typography.titleSmall,
+          color = NeonCyan,
+        )
+      }
+      items(visibleSignedItems, key = { "signed_${it.id}" }) { item ->
+        val isInstalled = item.id in installedIds
+        val isDownloading = activeDownloadPluginId == item.id
+        val isScriptNext = item.pluginType == VuzPluginType.SCRIPT
+        CyberCard(accentColor = if (isScriptNext) AmberWarning else if (isInstalled) EmeraldSuccess else SurfaceBorder) {
+          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+              NeonBadge(if (language == AppLanguage.VI) item.pluginType.labelVi else item.pluginType.labelEn, ElectricPurple)
+              NeonBadge("v${item.version}", NeonCyan)
+            }
+            if (isScriptNext) {
+              NeonBadge(VuzStrings.t(language, "CỔNG SAU", "NEXT GATE"), AmberWarning)
+            } else if (isInstalled) {
+              NeonBadge(VuzStrings.t(language, "ĐÃ CÀI", "INSTALLED"), EmeraldSuccess)
+            }
           }
-          if (isInstalled) {
-            NeonBadge(VuzStrings.t(language, "ĐÃ CÀI", "INSTALLED"), EmeraldSuccess)
+          Spacer(Modifier.height(6.dp))
+          Text(if (language == AppLanguage.VI) item.nameVi else item.nameEn, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          Text(if (language == AppLanguage.VI) item.descriptionVi else item.descriptionEn, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+          if (item.permissions.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text("Permissions: ${item.permissions.joinToString(", ")}", style = MaterialTheme.typography.labelSmall, color = AmberWarning)
+          }
+          Text("SHA-256: ${item.sha256.take(24)}...", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+          Spacer(Modifier.height(8.dp))
+
+          if (isDownloading) {
+            LinearProgressIndicator(
+              progress = { (activeDownloadProgress ?: 0) / 100f },
+              modifier = Modifier.fillMaxWidth(),
+              color = NeonCyan,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+              Text("${activeDownloadProgress ?: 0}%", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
+              OutlinedButton(onClick = onCancelPluginDownload) {
+                Text(VuzStrings.t(language, "Hủy tải", "Cancel Download"))
+              }
+            }
+          } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Button(
+                onClick = {
+                  if (item.permissions.isNotEmpty()) {
+                    pendingPermConfirm = item
+                  } else {
+                    onInstallSignedPlugin(item)
+                  }
+                },
+                enabled = !isScriptNext,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("install_signed_${item.id}"),
+              ) {
+                Text(
+                  when {
+                    isScriptNext -> VuzStrings.t(language, "Mở ở cổng sau", "Next Gate")
+                    item.pluginType == VuzPluginType.APK -> VuzStrings.t(language, "Tải HTTPS & Cài APK", "Download & Install APK")
+                    item.pluginType == VuzPluginType.THEME -> VuzStrings.t(language, "Cài & Áp dụng Theme", "Install & Apply Theme")
+                    else -> VuzStrings.t(language, "Cài đặt", "Install")
+                  },
+                  maxLines = 1,
+                )
+              }
+              if (item.pluginType == VuzPluginType.WEBAPP && item.webAppUrl.isNotBlank()) {
+                OutlinedButton(
+                  onClick = { pendingWebApp = item.nameVi to item.webAppUrl },
+                  modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                  Text(VuzStrings.t(language, "Mở WebApp", "Open"), maxLines = 1)
+                }
+              }
+            }
           }
         }
-        Spacer(Modifier.height(6.dp))
+      }
+    }
+
+    // 5. Declarative Packs Section
+    if (visibleDeclarativePacks.isNotEmpty()) {
+      item {
         Text(
-          text = if (language == AppLanguage.VI) pack.nameVi else pack.nameEn,
-          style = MaterialTheme.typography.titleMedium,
-          color = TextPrimary,
+          text = VuzStrings.t(language, "Gói Tiện Ích JSON Đề Xuất (${visibleDeclarativePacks.size})", "Declarative Utility Packs (${visibleDeclarativePacks.size})"),
+          style = MaterialTheme.typography.titleSmall,
+          color = ElectricPurple,
         )
-        Text(
-          text = if (language == AppLanguage.VI) pack.descriptionVi else pack.descriptionEn,
-          style = MaterialTheme.typography.bodySmall,
-          color = TextSecondary,
-        )
-        Spacer(Modifier.height(8.dp))
-        Button(
-          onClick = { onInstallPack(pack) },
-          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("install_pack_${pack.id}"),
-        ) {
-          Icon(if (isInstalled) Icons.Filled.Refresh else Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(Modifier.width(8.dp))
-          Text(
-            if (isInstalled) VuzStrings.t(language, "Cài lại / Cập nhật gói", "Reinstall / Update Pack")
-            else VuzStrings.t(language, "Cài đặt & Kích hoạt 1 chạm", "1-Tap Install & Enable")
-          )
+      }
+      items(visibleDeclarativePacks, key = { "store_${it.id}" }) { pack ->
+        val isInstalled = pack.id in installedIds
+        CyberCard(accentColor = if (isInstalled) EmeraldSuccess.copy(alpha = 0.4f) else SurfaceBorder) {
+          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+              NeonBadge(pack.category, ElectricPurple)
+              NeonBadge("v${pack.version}", NeonCyan)
+            }
+            if (isInstalled) {
+              NeonBadge(VuzStrings.t(language, "ĐÃ CÀI", "INSTALLED"), EmeraldSuccess)
+            }
+          }
+          Spacer(Modifier.height(6.dp))
+          Text(if (language == AppLanguage.VI) pack.nameVi else pack.nameEn, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          Text(if (language == AppLanguage.VI) pack.descriptionVi else pack.descriptionEn, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+          Spacer(Modifier.height(8.dp))
+          Button(
+            onClick = { onInstallPack(pack) },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("install_pack_${pack.id}"),
+          ) {
+            Icon(if (isInstalled) Icons.Filled.Refresh else Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+              if (isInstalled) VuzStrings.t(language, "Cài lại / Cập nhật gói", "Reinstall / Update Pack")
+              else VuzStrings.t(language, "Cài đặt & Kích hoạt 1 chạm", "1-Tap Install & Enable")
+            )
+          }
         }
       }
     }
@@ -584,11 +872,20 @@ private fun PluginManagerView(
     items(plugins, key = { "inst_${it.id}" }) { p ->
       val packMeta = remember(p.id) { PluginStoreCatalog.findById(p.id) }
       val curInput = pluginInputs[p.id] ?: (packMeta?.sampleInput ?: "example.com")
-      CyberCard(accentColor = if (p.isTrusted) EmeraldSuccess else AmberWarning) {
+      val type = VuzPluginType.fromCode(p.pluginType)
+      CyberCard(accentColor = if (p.isRevoked) RoseDanger else if (p.isTrusted) EmeraldSuccess else AmberWarning) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
           Text(p.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary, modifier = Modifier.weight(1f))
           Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            NeonBadge(if (p.isTrusted) "TRUSTED" else "UNTRUSTED", if (p.isTrusted) EmeraldSuccess else AmberWarning)
+            NeonBadge(
+              text = when {
+                p.isRevoked -> "REVOKED"
+                p.status == "NEXT_GATE" -> "CỔNG SAU"
+                p.isTrusted -> "v${p.version}"
+                else -> "UNTRUSTED"
+              },
+              color = if (p.isRevoked) RoseDanger else if (p.isTrusted) EmeraldSuccess else AmberWarning,
+            )
             IconButton(
               onClick = { onDeletePlugin(p) },
               modifier = Modifier.size(48.dp).testTag("delete_plugin_${p.id}"),
@@ -600,33 +897,69 @@ private fun PluginManagerView(
         Text(p.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         Text("SHA-256: ${p.sha256.take(24)}...", style = MaterialTheme.typography.labelSmall, color = TextMuted)
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-          value = curInput,
-          onValueChange = { pluginInputs[p.id] = it },
-          label = {
-            Text(
-              if (language == AppLanguage.VI) (packMeta?.inputLabelVi ?: "Tham số {{input}}")
-              else (packMeta?.inputLabelEn ?: "Parameter {{input}}")
-            )
-          },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(8.dp))
+
+        if (type == VuzPluginType.DECLARATIVE) {
+          OutlinedTextField(
+            value = curInput,
+            onValueChange = { pluginInputs[p.id] = it },
+            label = {
+              Text(
+                if (language == AppLanguage.VI) (packMeta?.inputLabelVi ?: "Tham số {{input}}")
+                else (packMeta?.inputLabelEn ?: "Parameter {{input}}")
+              )
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          Spacer(Modifier.height(8.dp))
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedButton(
             onClick = { onToggleTrust(p) },
+            enabled = !p.isRevoked,
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
           ) {
             Text(if (p.isTrusted) VuzStrings.t(language, "Tạm tắt", "Disable") else VuzStrings.t(language, "Tin cậy & Bật", "Trust & Enable"), maxLines = 1)
           }
-          if (p.isTrusted) {
-            Button(
-              onClick = { onRunPlugin(p, curInput) },
-              enabled = runState.runningToolId != p.id,
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("run_plugin_${p.id}"),
+          if (p.previousVersion.isNotBlank()) {
+            OutlinedButton(
+              onClick = { onRollbackPlugin(p) },
+              modifier = Modifier.heightIn(min = 48.dp),
             ) {
-              Text(VuzStrings.t(language, "Chạy gói", "Run Pack"), maxLines = 1)
+              Text("Rollback v${p.previousVersion}", maxLines = 1)
+            }
+          }
+          if (p.isTrusted && !p.isRevoked) {
+            when (type) {
+              VuzPluginType.WEBAPP -> {
+                val webUrl = runCatching { JSONObject(p.workflowJson).optString("url", p.downloadUrl) }.getOrDefault(p.downloadUrl)
+                Button(
+                  onClick = { pendingWebApp = p.name to webUrl },
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) {
+                  Text(VuzStrings.t(language, "Mở WebApp", "Launch"), maxLines = 1)
+                }
+              }
+              VuzPluginType.THEME -> {
+                val packId = runCatching { JSONObject(p.workflowJson).optString("theme_pack_id", p.id) }.getOrDefault(p.id)
+                Button(
+                  onClick = { onApplyThemePack(packId) },
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) {
+                  Text(VuzStrings.t(language, "Áp dụng Theme", "Apply"), maxLines = 1)
+                }
+              }
+              VuzPluginType.DECLARATIVE -> {
+                Button(
+                  onClick = { onRunPlugin(p, curInput) },
+                  enabled = runState.runningToolId != p.id,
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("run_plugin_${p.id}"),
+                ) {
+                  Text(VuzStrings.t(language, "Chạy gói", "Run Pack"), maxLines = 1)
+                }
+              }
+              else -> Unit
             }
           }
         }
@@ -640,6 +973,64 @@ private fun PluginManagerView(
         }
       }
     }
+  }
+
+  pendingWebApp?.let { (title, url) ->
+    SandboxedWebAppDialog(
+      title = title,
+      url = url,
+      language = language,
+      onDismiss = { pendingWebApp = null },
+      onBlockedNavigation = onShowBanner,
+    )
+  }
+
+  pendingPermConfirm?.let { item ->
+    AlertDialog(
+      onDismissRequest = { pendingPermConfirm = null },
+      containerColor = SurfaceDark,
+      title = { Text(VuzStrings.t(language, "Xác nhận quyền Plugin", "Confirm Plugin Permissions"), color = AmberWarning) },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            VuzStrings.t(
+              language,
+              "Gói '${item.nameVi}' (từ ${item.author}) yêu cầu các quyền sau trước khi tải/cài đặt:",
+              "'${item.nameEn}' (by ${item.author}) requires:",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = TextPrimary,
+          )
+          item.permissions.forEach { perm ->
+            Text("• $perm", style = MaterialTheme.typography.labelMedium, color = NeonCyan)
+          }
+          if (item.pluginType == VuzPluginType.APK) {
+            Text(
+              VuzStrings.t(
+                language,
+                "Sau khi tải qua HTTPS, ứng dụng sẽ kiểm tra SHA-256 & chữ ký trước khi cài qua Shizuku hoặc PackageInstaller hệ thống.",
+                "After HTTPS download, SHA-256 and signer cert will be verified before Shizuku or system PackageInstaller.",
+              ),
+              style = MaterialTheme.typography.labelSmall,
+              color = TextSecondary,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        Button(onClick = {
+          pendingPermConfirm = null
+          onInstallSignedPlugin(item)
+        }) {
+          Text(VuzStrings.t(language, "Đồng ý & Cài đặt", "Confirm & Install"))
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingPermConfirm = null }) {
+          Text(VuzStrings.t(language, "Hủy", "Cancel"))
+        }
+      },
+    )
   }
 }
 
@@ -664,8 +1055,8 @@ private fun PermissionCenterView(language: AppLanguage) {
       Text(
         VuzStrings.t(
           language,
-          "Vuz Tool chỉ yêu cầu quyền Internet, Trạng thái mạng và Thông báo khi bạn bật. Không đọc bộ nhớ chung trái phép.",
-          "Vuz Tool requests only Internet, Network State, and optional Notifications. Zero broad storage permissions.",
+          "Kim Vũ chỉ yêu cầu quyền Internet, Trạng thái mạng, Cài đặt gói khi người dùng chọn APK và Thông báo khi bạn bật. Không đọc bộ nhớ chung trái phép.",
+          "Kim Vu requests only Internet, Network State, on-demand package install confirmation, and optional Notifications. Zero broad storage permissions.",
         ),
         style = MaterialTheme.typography.bodySmall,
         color = TextSecondary,

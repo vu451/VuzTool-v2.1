@@ -193,4 +193,7 @@ data class LicenseStatusSummary(
   val maxTransfers: Int,
   val anomalyDetected: Boolean,
   val allowedCategories: Set<ToolCategory>,
+  val boundDeviceHashes: List<String> = emptyList(),
+  val maxDevices: Int = 2,
+  val verificationDigest: String = "",
 )

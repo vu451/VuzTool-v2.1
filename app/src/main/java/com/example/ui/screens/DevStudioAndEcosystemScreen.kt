@@ -59,6 +59,8 @@ enum class StudioTab(val labelVi: String, val labelEn: String) {
 fun DevStudioAndEcosystemScreen(
   language: AppLanguage,
   onShowBanner: (String) -> Unit,
+  isProUser: Boolean = false,
+  onNavigateLicenses: () -> Unit = {},
   initialTab: StudioTab? = null,
   prefillCode: String? = null,
   prefillCodeLang: String? = null,
@@ -109,12 +111,16 @@ fun DevStudioAndEcosystemScreen(
       StudioTab.ECOSYSTEM -> EcosystemPowerPanel(
         language = language,
         context = context,
+        isProUser = isProUser,
+        onNavigateLicenses = onNavigateLicenses,
         onShowBanner = onShowBanner,
         onAuditBridgeCommand = onAuditBridgeCommand,
       )
       StudioTab.EDITOR -> MiniCodeEditorPanel(
         language = language,
         context = context,
+        isProUser = isProUser,
+        onNavigateLicenses = onNavigateLicenses,
         onShowBanner = onShowBanner,
         prefillCode = prefillCode,
         prefillCodeLang = prefillCodeLang,
@@ -129,7 +135,14 @@ fun DevStudioAndEcosystemScreen(
         onShowBanner = onShowBanner,
         onAskAiWithContext = onAskAiWithContext,
       )
-      StudioTab.APK_PRIVACY -> ApkAndExifPrivacyPanel(language = language, context = context, scope = scope, onShowBanner = onShowBanner)
+      StudioTab.APK_PRIVACY -> ApkAndExifPrivacyPanel(
+        language = language,
+        context = context,
+        scope = scope,
+        isProUser = isProUser,
+        onNavigateLicenses = onNavigateLicenses,
+        onShowBanner = onShowBanner,
+      )
       StudioTab.HARDWARE -> HardwareDiagnosticsPanel(language = language, onShowBanner = onShowBanner)
     }
   }
@@ -139,6 +152,8 @@ fun DevStudioAndEcosystemScreen(
 private fun EcosystemPowerPanel(
   language: AppLanguage,
   context: Context,
+  isProUser: Boolean,
+  onNavigateLicenses: () -> Unit,
   onShowBanner: (String) -> Unit,
   onAuditBridgeCommand: (String, String, String) -> Unit,
 ) {
@@ -267,6 +282,11 @@ private fun EcosystemPowerPanel(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           Button(
             onClick = {
+              if (!isProUser) {
+                onShowBanner(VuzStrings.t(language, "Local DNS VPN yêu cầu Kim Vũ Pro.", "Local DNS VPN requires Kim Vũ Pro."))
+                onNavigateLicenses()
+                return@Button
+              }
               val prep = VpnService.prepare(context)
               val upstream = if (selectedDns == "custom") customDns.trim().ifBlank { "1.1.1.1" } else selectedDns
               if (prep != null) {
@@ -286,7 +306,10 @@ private fun EcosystemPowerPanel(
             },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dns_vpn_start_button"),
           ) {
-            Text(VuzStrings.t(language, "Bật DNS VPN", "Start DNS"))
+            Text(
+              if (isProUser) VuzStrings.t(language, "Bật DNS VPN", "Start DNS")
+              else VuzStrings.t(language, "Mở khóa Pro (DNS VPN)", "Unlock Pro (DNS VPN)")
+            )
           }
           OutlinedButton(
             onClick = { VuzDnsVpnService.stop(context) },
@@ -319,6 +342,11 @@ private fun EcosystemPowerPanel(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           Button(
             onClick = {
+              if (!isProUser) {
+                onShowBanner(VuzStrings.t(language, "Floating Telemetry HUD yêu cầu Kim Vũ Pro.", "Floating HUD requires Kim Vũ Pro."))
+                onNavigateLicenses()
+                return@Button
+              }
               val hasOverlay = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
                 android.provider.Settings.canDrawOverlays(context)
               } else true
@@ -330,7 +358,10 @@ private fun EcosystemPowerPanel(
             },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hud_start_button"),
           ) {
-            Text(VuzStrings.t(language, "Bật HUD", "Show HUD"))
+            Text(
+              if (isProUser) VuzStrings.t(language, "Bật HUD", "Show HUD")
+              else VuzStrings.t(language, "Mở khóa Pro (HUD)", "Unlock Pro (HUD)")
+            )
           }
           OutlinedButton(
             onClick = { FloatingHudService.stop(context) },
@@ -346,7 +377,10 @@ private fun EcosystemPowerPanel(
     // 4. Termux 2-Way Bridge
     item {
       CyberCard(accentColor = SurfaceBorder) {
-        Text("Termux Bridge (RUN_COMMAND)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Text("Termux Bridge (RUN_COMMAND)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          if (!isProUser) NeonBadge("PRO", AmberWarning)
+        }
         Spacer(Modifier.height(6.dp))
         OutlinedTextField(
           value = termuxCmd,
@@ -358,6 +392,11 @@ private fun EcosystemPowerPanel(
         Spacer(Modifier.height(8.dp))
         Button(
           onClick = {
+            if (!isProUser) {
+              onShowBanner(VuzStrings.t(language, "Termux Bridge yêu cầu Kim Vũ Pro.", "Termux Bridge requires Kim Vũ Pro."))
+              onNavigateLicenses()
+              return@Button
+            }
             val cleanCmd = termuxCmd.trim()
             if (cleanCmd.isNotEmpty()) {
               val assessment = AiRiskGuard.assess(cleanCmd)
@@ -371,7 +410,22 @@ private fun EcosystemPowerPanel(
         ) {
           Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(6.dp))
-          Text(VuzStrings.t(language, "Chạy qua Termux Bridge", "Execute in Termux"))
+          Text(
+            if (isProUser) VuzStrings.t(language, "Chạy qua Termux Bridge", "Execute in Termux")
+            else VuzStrings.t(language, "Nâng cấp Pro để chạy Termux Bridge", "Upgrade Pro for Termux Bridge")
+          )
+        }
+      }
+    }
+    if (!isProUser) {
+      item {
+        OutlinedButton(
+          onClick = onNavigateLicenses,
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("pro_upgrade_cta"),
+        ) {
+          Icon(Icons.Filled.WorkspacePremium, contentDescription = null, tint = AmberWarning)
+          Spacer(Modifier.width(8.dp))
+          Text(VuzStrings.t(language, "Nâng cấp Kim Vũ Pro để mở khóa DNS VPN, HUD & Bridge", "Upgrade to Kim Vũ Pro for DNS VPN, HUD & Bridge"))
         }
       }
     }
@@ -475,6 +529,8 @@ private fun EcosystemPowerPanel(
 private fun MiniCodeEditorPanel(
   language: AppLanguage,
   context: Context,
+  isProUser: Boolean = false,
+  onNavigateLicenses: () -> Unit = {},
   onShowBanner: (String) -> Unit,
   prefillCode: String? = null,
   prefillCodeLang: String? = null,
@@ -680,6 +736,11 @@ private fun MiniCodeEditorPanel(
       }
       FilledTonalButton(
         onClick = {
+          if (!isProUser) {
+            onShowBanner(VuzStrings.t(language, "Đẩy script sang Termux yêu cầu Kim Vũ Pro.", "Termux Bridge requires Kim Vũ Pro."))
+            onNavigateLicenses()
+            return@FilledTonalButton
+          }
           val cmd = when (codeLang) {
             "Python" -> "python3 -c ${org.json.JSONObject.quote(code)}"
             else -> code
@@ -692,7 +753,7 @@ private fun MiniCodeEditorPanel(
         },
         modifier = Modifier.heightIn(min = 48.dp),
       ) {
-        Text("Termux")
+        Text(if (isProUser) "Termux" else "Termux (Pro)")
       }
     }
 
@@ -964,6 +1025,8 @@ private fun ApkAndExifPrivacyPanel(
   language: AppLanguage,
   context: Context,
   scope: kotlinx.coroutines.CoroutineScope,
+  isProUser: Boolean = false,
+  onNavigateLicenses: () -> Unit = {},
   onShowBanner: (String) -> Unit,
 ) {
   var apps by remember { mutableStateOf<List<InspectedApkInfo>>(emptyList()) }
@@ -1083,6 +1146,11 @@ private fun ApkAndExifPrivacyPanel(
           }
           FilledTonalButton(
             onClick = {
+              if (!isProUser) {
+                onShowBanner(VuzStrings.t(language, "Trích xuất file APK yêu cầu Kim Vũ Pro.", "APK extraction requires Kim Vũ Pro."))
+                onNavigateLicenses()
+                return@FilledTonalButton
+              }
               scope.launch {
                 val res = withContext(Dispatchers.IO) { AdvancedAndroidTools.extractApkToShareUri(context, app) }
                 res.fold(
@@ -1096,7 +1164,7 @@ private fun ApkAndExifPrivacyPanel(
             },
             modifier = Modifier.heightIn(min = 48.dp),
           ) {
-            Text("APK")
+            Text(if (isProUser) "APK" else "PRO")
           }
         }
       }

@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Vuz Tool — Super Admin Control Center</title>
+  <title>Kim Vũ — Standalone Web Admin Center</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span id="brandLogo"></span><span>VUZ ADMIN CENTER</span><span class="badge badge-alert" id="roleBadge">AUTH</span></div>
+    <div class="brand"><span id="brandLogo"></span><span>KIM VŨ WEB ADMIN</span><span class="badge badge-alert" id="roleBadge">AUTH</span></div>
     <nav class="nav">
       <a href="/">Home</a>
       <a href="/portal">User Portal</a>
@@ -18,18 +18,18 @@
   <main class="container">
     <section id="adminLogin" class="card" style="max-width:460px; margin:20px auto;">
       <h2>Admin / Super Admin Sign In</h2>
-      <p class="muted">Super Admin được khởi tạo an toàn bằng Server CLI / biến môi trường.</p>
+      <p class="muted">Quản trị tách biệt hoàn toàn khỏi APK người dùng. Hỗ trợ duyệt Momo/VietQR, sửa giá gói, reset 2 thiết bị, plugin ký số & OTA.</p>
       <input id="adUser" placeholder="Super Admin / Admin username" />
       <input id="adPass" type="password" placeholder="Password" />
-      <button id="btnAdLogin" class="btn btn-violet" style="width:100%; justify-content:center;">Truy cập Control Center</button>
+      <button id="btnAdLogin" class="btn btn-violet" style="width:100%; justify-content:center;">Truy cập Web Admin</button>
     </section>
 
     <section id="adminApp" class="hidden">
       <div class="tabs">
-        <button class="btn tab-btn active" data-tab="tOverview">Telemetry & Overview</button>
-        <button class="btn tab-btn" data-tab="tUsers">Users & RBAC</button>
-        <button class="btn tab-btn" data-tab="tPayments">Payments & Codes</button>
-        <button class="btn tab-btn" data-tab="tPlugins">Plugins & OTA</button>
+        <button class="btn tab-btn active" data-tab="tOverview">Telemetry</button>
+        <button class="btn tab-btn" data-tab="tUsers">Users & 2-Device</button>
+        <button class="btn tab-btn" data-tab="tPayments">Payments & Pricing</button>
+        <button class="btn tab-btn" data-tab="tPlugins">Signed Plugins & OTA</button>
         <button class="btn tab-btn" data-tab="tAudit">Security Audit</button>
       </div>
 
@@ -52,7 +52,7 @@
           <button id="btnCreateAdmin" class="btn btn-violet">Tạo Delegated Admin</button>
         </div>
         <div class="card">
-          <h3>Danh sách Tài khoản & Phân quyền</h3>
+          <h3>Danh sách Tài khoản & Giới hạn 2 Thiết bị</h3>
           <table><thead><tr><th>User</th><th>Role</th><th>Permissions</th><th>Status</th><th>Action</th></tr></thead><tbody id="tblUsers"></tbody></table>
         </div>
       </div>
@@ -61,29 +61,50 @@
         <div class="grid">
           <div class="card">
             <h3>Sinh mã Kích hoạt 1 lần</h3>
-            <select id="codePlan"><option value="TRIAL">TRIAL</option><option value="MONTHLY">MONTHLY</option><option value="YEARLY">YEARLY</option><option value="LIFETIME">LIFETIME</option></select>
+            <select id="codePlan"><option value="MONTHLY">MONTHLY</option><option value="YEARLY">YEARLY</option></select>
             <input id="codeDays" type="number" value="30" placeholder="Duration days" />
             <button id="btnGenCode" class="btn btn-primary">Sinh Activation Code</button>
             <div id="genOut" class="mono" style="margin-top:10px; color:var(--emerald);"></div>
           </div>
           <div class="card">
-            <h3>Hàng đợi Duyệt Thanh toán & Vượt Link</h3>
-            <table><thead><tr><th>Ref</th><th>User</th><th>Plan</th><th>Status</th><th>Action</th></tr></thead><tbody id="tblPay"></tbody></table>
+            <h3>Cấu hình Bảng giá & Thời hạn Server</h3>
+            <select id="planCodeSel"><option value="MONTHLY">MONTHLY</option><option value="YEARLY">YEARLY</option><option value="FREE">FREE</option></select>
+            <input id="planPrice" type="number" value="79000" placeholder="Giá VND" />
+            <input id="planDays" type="number" value="30" placeholder="Số ngày" />
+            <input id="planPromo" value="2 thiết bị • 7 ngày Offline Grace" placeholder="Mô tả khuyến mãi" />
+            <button id="btnSavePlan" class="btn btn-violet">Lưu Giá Gói</button>
           </div>
+        </div>
+        <div class="card" style="margin-top:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <h3>Hàng đợi Duyệt Thanh toán (VietQR / Momo / Code)</h3>
+            <select id="payFilter" style="max-width:200px;">
+              <option value="ALL">Tất cả hình thức</option>
+              <option value="BANK_TRANSFER">Chuyển khoản VietQR</option>
+              <option value="MOMO">Ví Momo</option>
+            </select>
+          </div>
+          <table><thead><tr><th>Ref</th><th>Method</th><th>User</th><th>Plan</th><th>Status</th><th>Action</th></tr></thead><tbody id="tblPay"></tbody></table>
         </div>
       </div>
 
       <div id="tPlugins" class="tab-panel hidden">
         <div class="grid">
           <div class="card">
-            <h3>Quản lý Plugin & SHA-256</h3>
+            <h3>Danh mục Plugin Ký Số Ed25519 & Kill Switch</h3>
+            <input id="plId" placeholder="Plugin ID (vd: webapp_new)" />
+            <input id="plName" placeholder="Tên Plugin" />
+            <select id="plType"><option value="DECLARATIVE">Declarative</option><option value="WEBAPP">WebApp (HTTPS)</option><option value="THEME">Theme</option><option value="APK">APK Catalog</option></select>
+            <input id="plUrl" placeholder="Download / Launch URL (https://...)" />
+            <button id="btnPubPlugin" class="btn btn-violet" style="margin-bottom:12px;">Phát hành vào Catalog</button>
             <div id="adminPlugins"></div>
           </div>
           <div class="card">
-            <h3>Phát hành OTA Update</h3>
+            <h3>Phát hành OTA Update & Ép cập nhật</h3>
             <select id="otaCh"><option>Stable</option><option>Beta</option><option>Dev</option></select>
-            <input id="otaVer" value="2.1.0" placeholder="APK Version" />
-            <input id="otaNotes" value="Ecosystem v2.1 update" placeholder="Release Notes" />
+            <input id="otaVer" value="1.0.0" placeholder="APK Version (e.g. 1.0.0)" />
+            <input id="otaMinCode" type="number" value="4" placeholder="min_version_code (bắt buộc cập nhật nếu < giá trị này)" />
+            <input id="otaNotes" value="Kim Vũ v1.0.0 Stable" placeholder="Release Notes" />
             <button id="btnPubOta" class="btn btn-primary">Phát hành OTA</button>
           </div>
         </div>
@@ -115,6 +136,14 @@
       document.getElementById(b.dataset.tab).classList.remove("hidden");
     });
 
+    let cachedPayments = [];
+    function renderPayments() {
+      const f = document.getElementById("payFilter").value;
+      const list = f === "ALL" ? cachedPayments : cachedPayments.filter(p => p.method === f);
+      document.getElementById("tblPay").innerHTML = list.map(p => `<tr><td class="mono">${VuzWeb.esc(p.transfer_ref)}</td><td>${VuzWeb.esc(p.method)}</td><td>${VuzWeb.esc(p.username)}</td><td>${VuzWeb.esc(p.plan_code)}</td><td>${VuzWeb.esc(p.status)}</td><td>${p.status === "PENDING" ? `<button class="btn btn-primary" onclick="resPay(${p.id}, true)">Duyệt</button> <button class="btn btn-danger" onclick="resPay(${p.id}, false)">Hủy</button>` : "-"}</td></tr>`).join("");
+    }
+    document.getElementById("payFilter").onchange = renderPayments;
+
     async function loadAdmin() {
       if (!VuzWeb.getToken()) return;
       try {
@@ -143,17 +172,18 @@
 
         const users = await VuzWeb.api("/api/admin/users").catch(() => null);
         if (users) {
-          document.getElementById("tblUsers").innerHTML = users.users.map(u => `<tr><td><b>${VuzWeb.esc(u.username)}</b></td><td>${VuzWeb.esc(u.role)}</td><td class="mono">${VuzWeb.esc(u.permissions.join(", "))}</td><td>${u.is_locked ? "LOCKED" : "ACTIVE"}</td><td>${u.role !== "super_admin" ? `<button class="btn" onclick="lockUser(${u.id}, ${!u.is_locked})">${u.is_locked ? "Unlock" : "Lock"}</button>` : "-"}</td></tr>`).join("");
+          document.getElementById("tblUsers").innerHTML = users.users.map(u => `<tr><td><b>${VuzWeb.esc(u.username)}</b></td><td>${VuzWeb.esc(u.role)}</td><td class="mono">${VuzWeb.esc(u.permissions.join(", "))}</td><td>${u.is_locked ? "LOCKED" : "ACTIVE"}</td><td>${u.role !== "super_admin" ? `<button class="btn" onclick="lockUser(${u.id}, ${!u.is_locked})">${u.is_locked ? "Unlock" : "Lock"}</button> <button class="btn btn-violet" onclick="resetDev(${u.id})">Reset 2-Dev</button>` : "-"}</td></tr>`).join("");
         }
 
         const pays = await VuzWeb.api("/api/admin/payments").catch(() => null);
         if (pays) {
-          document.getElementById("tblPay").innerHTML = pays.payments.map(p => `<tr><td class="mono">${VuzWeb.esc(p.transfer_ref)}</td><td>${VuzWeb.esc(p.username)}</td><td>${VuzWeb.esc(p.plan_code)}</td><td>${VuzWeb.esc(p.status)}</td><td>${p.status === "PENDING" ? `<button class="btn btn-primary" onclick="resPay(${p.id}, true)">Duyệt</button> <button class="btn btn-danger" onclick="resPay(${p.id}, false)">Hủy</button>` : "-"}</td></tr>`).join("");
+          cachedPayments = pays.payments;
+          renderPayments();
         }
 
         const pls = await VuzWeb.api("/api/plugins").catch(() => null);
         if (pls) {
-          document.getElementById("adminPlugins").innerHTML = pls.plugins.map(pl => `<div style="margin-bottom:10px;"><b>${VuzWeb.esc(pl.name)}</b> <span class="mono">${VuzWeb.esc(pl.sha256.slice(0, 18))}</span> <button class="btn" onclick="trustPl('${VuzWeb.esc(pl.id)}', ${!pl.is_trusted})">${pl.is_trusted ? "Untrust" : "Trust & Enable"}</button></div>`).join("");
+          document.getElementById("adminPlugins").innerHTML = pls.plugins.map(pl => `<div style="margin-bottom:10px;"><b>${VuzWeb.esc(pl.name)}</b> <span class="badge">${VuzWeb.esc(pl.plugin_type || 'DEC')}</span> <span class="mono">${VuzWeb.esc(pl.sha256.slice(0, 14))}</span> <button class="btn" onclick="trustPl('${VuzWeb.esc(pl.id)}', ${!pl.is_trusted})">${pl.is_trusted ? "Untrust" : "Trust"}</button> <button class="btn btn-danger" onclick="revokePl('${VuzWeb.esc(pl.id)}', ${!pl.is_revoked})">${pl.is_revoked ? "Restore" : "Kill Switch"}</button></div>`).join("");
         }
 
         const aud = await VuzWeb.api("/api/admin/audit").catch(() => null);
@@ -163,8 +193,10 @@
       } catch (e) { VuzWeb.toast(e.message); }
     }
     window.lockUser = async (id, locked) => { try { await VuzWeb.api(`/api/admin/users/${id}/lock`, { method: "POST", body: JSON.stringify({ locked }) }); loadAdmin(); } catch (e) { VuzWeb.toast(e.message); } };
+    window.resetDev = async (id) => { try { await VuzWeb.api(`/api/admin/users/${id}/reset-devices`, { method: "POST", body: "{}" }); VuzWeb.toast("Reset 2-device cap OK"); } catch (e) { VuzWeb.toast(e.message); } };
     window.resPay = async (id, approve) => { try { await VuzWeb.api(`/api/admin/payments/${id}/resolve`, { method: "POST", body: JSON.stringify({ approve }) }); loadAdmin(); } catch (e) { VuzWeb.toast(e.message); } };
     window.trustPl = async (id, trust) => { try { await VuzWeb.api(`/api/admin/plugins/${id}/trust`, { method: "POST", body: JSON.stringify({ trust }) }); loadAdmin(); } catch (e) { VuzWeb.toast(e.message); } };
+    window.revokePl = async (id, revoked) => { try { await VuzWeb.api(`/api/admin/plugins/${id}/revoke`, { method: "POST", body: JSON.stringify({ revoked }) }); loadAdmin(); } catch (e) { VuzWeb.toast(e.message); } };
     document.getElementById("btnAdLogin").onclick = async () => {
       try { const r = await VuzWeb.api("/api/auth/login", { method: "POST", body: JSON.stringify({ username: adUser.value, password: adPass.value, device_id: "ADMIN-WEB" }) }); VuzWeb.setSession(r); loadAdmin(); } catch (e) { VuzWeb.toast(e.message); }
     };
@@ -176,8 +208,14 @@
     document.getElementById("btnGenCode").onclick = async () => {
       try { const r = await VuzWeb.api("/api/admin/codes/generate", { method: "POST", body: JSON.stringify({ plan_code: codePlan.value, duration_days: Number(codeDays.value) }) }); genOut.textContent = r.codes.join("\n"); } catch (e) { VuzWeb.toast(e.message); }
     };
+    document.getElementById("btnSavePlan").onclick = async () => {
+      try { await VuzWeb.api("/api/admin/plans", { method: "POST", body: JSON.stringify({ code: planCodeSel.value, price_vnd: Number(planPrice.value), duration_days: Number(planDays.value), promo_text: planPromo.value, max_device_transfers: 2, offline_grace_hours: 168 }) }); VuzWeb.toast("Đã cập nhật bảng giá gói!"); } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnPubPlugin").onclick = async () => {
+      try { await VuzWeb.api("/api/admin/plugins/publish", { method: "POST", body: JSON.stringify({ id: plId.value, name: plName.value, plugin_type: plType.value, download_url: plUrl.value }) }); VuzWeb.toast("Đã xuất bản Plugin!"); loadAdmin(); } catch (e) { VuzWeb.toast(e.message); }
+    };
     document.getElementById("btnPubOta").onclick = async () => {
-      try { await VuzWeb.api("/api/admin/ota/publish", { method: "POST", body: JSON.stringify({ channel: otaCh.value, version: otaVer.value, release_notes: otaNotes.value }) }); VuzWeb.toast("OTA Released!"); } catch (e) { VuzWeb.toast(e.message); }
+      try { await VuzWeb.api("/api/admin/ota/publish", { method: "POST", body: JSON.stringify({ channel: otaCh.value, version: otaVer.value, min_version_code: Number(otaMinCode.value || 1), release_notes: otaNotes.value }) }); VuzWeb.toast("OTA Released!"); } catch (e) { VuzWeb.toast(e.message); }
     };
     document.getElementById("btnBackup").onclick = async () => {
       try { const r = await VuzWeb.api("/api/admin/backup"); backupOut.textContent = JSON.stringify(r.backup, null, 2); } catch (e) { VuzWeb.toast(e.message); }

@@ -57,6 +57,7 @@ data class UserLicenseEntity(
   val userId: Long,
   val planCode: String,
   val deviceId: String,
+  val boundDeviceHashesCsv: String = "",
   val transferCount: Int = 0,
   val transferWindowStart: Long = System.currentTimeMillis(),
   val activatedAt: Long = System.currentTimeMillis(),
@@ -205,6 +206,15 @@ data class PluginEntity(
   val isTrusted: Boolean = false,
   val isEnabled: Boolean = false,
   val installedAt: Long = System.currentTimeMillis(),
+  val pluginType: String = "DECLARATIVE", // "DECLARATIVE", "WEBAPP", "THEME", "APK", "SCRIPT"
+  val status: String = "INSTALLED", // "INSTALLED", "REVOKED", "PENDING"
+  val previousVersion: String = "",
+  val previousWorkflowJson: String = "",
+  val signerCertSha256: String = "",
+  val permissionsCsv: String = "",
+  val downloadUrl: String = "",
+  val accentHex: String = "",
+  val isRevoked: Boolean = false,
 )
 
 @Entity(tableName = "notifications")
@@ -281,4 +291,26 @@ data class PersonalExpenseEntity(
   val lastSyncedUpdatedAt: Long = 0L,
   val syncStatus: String = "LOCAL_ONLY",
   val conflictServerJson: String? = null,
+)
+
+@Entity(tableName = "pomodoro_sessions")
+data class PomodoroSessionEntity(
+  @PrimaryKey val id: String,
+  val ownerKey: String,
+  val label: String,
+  val focusMinutes: Int,
+  val breakMinutes: Int,
+  val completedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "vault_entries")
+data class VaultEntryEntity(
+  @PrimaryKey val id: String,
+  val ownerKey: String,
+  val title: String,
+  val username: String,
+  val encryptedSecret: String,
+  val category: String = "APP", // "WEB", "APP", "BANK", "OTHER"
+  val note: String = "",
+  val updatedAt: Long = System.currentTimeMillis(),
 )

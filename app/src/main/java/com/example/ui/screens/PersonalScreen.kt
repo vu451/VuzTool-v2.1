@@ -49,7 +49,7 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 enum class PersonalTab { NOTES, TODOS, EXPENSES, UTILITIES }
-enum class DailyUtilityTool { CALCULATOR, UNIT, TIMER, QR, CLIPBOARD, EVERYDAY }
+enum class DailyUtilityTool { CALCULATOR, UNIT, TIMER, QR, CLIPBOARD, EVERYDAY, POMODORO, VAULT, DEV_WORKBENCH }
 
 @Composable
 fun PersonalScreen(
@@ -61,6 +61,9 @@ fun PersonalScreen(
   expenses: List<PersonalExpenseEntity>,
   initialTab: PersonalTab = PersonalTab.NOTES,
   initialUtility: DailyUtilityTool = DailyUtilityTool.CALCULATOR,
+  isProUser: Boolean = false,
+  pomodoroSessions: List<PomodoroSessionEntity> = emptyList(),
+  vaultEntries: List<VaultEntryEntity> = emptyList(),
   onSaveNote: (String?, String, String, NoteCategory, Boolean, Boolean) -> Unit,
   decodeNote: (PersonalNoteEntity) -> String,
   onToggleNotePin: (PersonalNoteEntity) -> Unit,
@@ -74,6 +77,11 @@ fun PersonalScreen(
   onSetMonthlyBudget: (Long) -> Unit,
   onSaveClipboardSnippet: (String) -> Unit,
   onClearClipboardHistory: () -> Unit,
+  onRecordPomodoro: (String, Int, Int) -> Unit = { _, _, _ -> },
+  onSaveVaultEntry: (String?, String, String, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
+  decryptVaultSecret: (VaultEntryEntity) -> String = { "" },
+  onDeleteVaultEntry: (String) -> Unit = {},
+  onNavigateLicenses: () -> Unit = {},
   onShowBanner: (String) -> Unit = {},
 ) {
   var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
@@ -144,6 +152,9 @@ fun PersonalScreen(
           item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               val utilList = listOf(
+                DailyUtilityTool.POMODORO to "Pomodoro",
+                DailyUtilityTool.VAULT to VuzStrings.t(language, "Két mật khẩu", "Password Vault"),
+                DailyUtilityTool.DEV_WORKBENCH to "JSON / JWT",
                 DailyUtilityTool.EVERYDAY to VuzStrings.t(language, "Đèn pin & Bill", "Torch & Bill"),
                 DailyUtilityTool.CALCULATOR to VuzStrings.t(language, "Máy tính", "Calculator"),
                 DailyUtilityTool.UNIT to VuzStrings.t(language, "Đổi đơn vị", "Units"),
@@ -156,6 +167,7 @@ fun PersonalScreen(
                   selected = selectedUtility == util,
                   onClick = { selectedUtility = util },
                   label = { Text(label) },
+                  modifier = Modifier.testTag("util_chip_${util.name.lowercase()}"),
                 )
               }
             }
@@ -167,6 +179,25 @@ fun PersonalScreen(
               label = "daily_util_anim",
             ) { util ->
               when (util) {
+                DailyUtilityTool.POMODORO -> PomodoroUtilityCard(
+                  language = language,
+                  sessions = pomodoroSessions,
+                  onCompleteSession = onRecordPomodoro,
+                )
+                DailyUtilityTool.VAULT -> PasswordVaultCard(
+                  language = language,
+                  entries = vaultEntries,
+                  isProUser = isProUser,
+                  decryptSecret = decryptVaultSecret,
+                  onSaveEntry = onSaveVaultEntry,
+                  onDeleteEntry = onDeleteVaultEntry,
+                  onNavigateLicenses = onNavigateLicenses,
+                  onShowBanner = onShowBanner,
+                )
+                DailyUtilityTool.DEV_WORKBENCH -> DevWorkbenchUtilityCard(
+                  language = language,
+                  onShowBanner = onShowBanner,
+                )
                 DailyUtilityTool.EVERYDAY -> com.example.tools.EverydayLifeUtilityCard(
                   language = language,
                   onShowBanner = onShowBanner,

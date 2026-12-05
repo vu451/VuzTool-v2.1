@@ -64,8 +64,9 @@ fun AuthScreen(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
-  var showSuperSetup by remember(superAdminExists) { mutableStateOf(false) }
   var showLocalAuth by remember { mutableStateOf(false) }
+  var showLegalDialog by remember { mutableStateOf(false) }
+  var legalTab by remember { mutableStateOf(LegalTab.TERMS) }
   var showEmailCloudAuth by remember { mutableStateOf(false) }
   var emailCloudRegisterMode by remember { mutableStateOf(false) }
   var cloudEmail by remember { mutableStateOf("") }
@@ -393,7 +394,7 @@ fun AuthScreen(
             text = if (showLocalAuth) {
               VuzStrings.t(language, "Ẩn tài khoản Local", "Hide Local Auth")
             } else {
-              VuzStrings.t(language, "Tài khoản Local / Admin", "Local / Admin Account")
+              VuzStrings.t(language, "Tài khoản Local", "Local Account")
             },
             color = TextSecondary,
           )
@@ -407,79 +408,10 @@ fun AuthScreen(
       ) {
         Column {
           Spacer(Modifier.height(12.dp))
-          if (showSuperSetup && !superAdminExists) {
-            CyberCard(
-              modifier = Modifier.widthIn(max = 560.dp),
-              accentColor = ElectricPurple,
-            ) {
-              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = ElectricPurple)
-                Text(VuzStrings.setupSuperAdminTitle(language), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-              }
-              Spacer(Modifier.height(12.dp))
-              OutlinedTextField(
-                value = username,
-                onValueChange = { username = it; localError = null },
-                label = { Text(VuzStrings.usernameLabel(language)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("superadmin_username_input"),
-              )
-              Spacer(Modifier.height(10.dp))
-              OutlinedTextField(
-                value = password,
-                onValueChange = { password = it; localError = null },
-                label = { Text(VuzStrings.passwordLabel(language)) },
-                singleLine = true,
-                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                  IconButton(onClick = { showPassword = !showPassword }) {
-                    Icon(
-                      if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                      contentDescription = "Toggle password",
-                    )
-                  }
-                },
-                modifier = Modifier.fillMaxWidth().testTag("superadmin_password_input"),
-              )
-              Spacer(Modifier.height(10.dp))
-              OutlinedTextField(
-                value = confirmPassword,
-                onValueChange = { confirmPassword = it; localError = null },
-                label = { Text(VuzStrings.confirmPasswordLabel(language)) },
-                singleLine = true,
-                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth().testTag("superadmin_confirm_input"),
-              )
-              localError?.let {
-                Spacer(Modifier.height(8.dp))
-                Text(text = it, color = RoseDanger, style = MaterialTheme.typography.bodySmall)
-              }
-              Spacer(Modifier.height(14.dp))
-              Button(
-                onClick = {
-                  if (password != confirmPassword) {
-                    localError = VuzStrings.t(language, "Hai mật khẩu không khớp.", "Passwords do not match.")
-                  } else {
-                    onCreateSuperAdmin(username, password)
-                  }
-                },
-                modifier = Modifier.fillMaxWidth().height(50.dp).testTag("create_superadmin_button"),
-                colors = ButtonDefaults.buttonColors(containerColor = ElectricPurple),
-              ) {
-                Text(VuzStrings.createSuperAdminBtn(language))
-              }
-              TextButton(
-                onClick = { showSuperSetup = false; tab = AuthTab.REGISTER },
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-              ) {
-                Text(VuzStrings.t(language, "Đăng ký tài khoản thường", "Register User"), color = NeonCyan)
-              }
-            }
-          } else {
-            CyberCard(
-              modifier = Modifier.widthIn(max = 560.dp),
-              accentColor = SurfaceBorder,
-            ) {
+          CyberCard(
+            modifier = Modifier.widthIn(max = 560.dp),
+            accentColor = SurfaceBorder,
+          ) {
               SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 val tabs = listOf(
                   AuthTab.LOGIN to VuzStrings.signInBtn(language),
@@ -575,18 +507,45 @@ fun AuthScreen(
                   }
                 )
               }
-              if (!superAdminExists) {
-                TextButton(
-                  onClick = { showSuperSetup = true },
-                  modifier = Modifier.align(Alignment.CenterHorizontally),
-                ) {
-                  Text(VuzStrings.t(language, "Tạo Super Admin", "Init Super Admin"), color = ElectricPurple)
-                }
-              }
             }
-          }
+        }
+      }
+
+      Spacer(Modifier.height(14.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        TextButton(
+          onClick = { legalTab = LegalTab.TERMS; showLegalDialog = true },
+          modifier = Modifier.testTag("auth_legal_terms_button"),
+        ) {
+          Text(VuzStrings.t(language, "Điều khoản", "Terms"), color = TextSecondary, style = MaterialTheme.typography.labelMedium)
+        }
+        Text("•", color = TextMuted)
+        TextButton(
+          onClick = { legalTab = LegalTab.PRIVACY; showLegalDialog = true },
+          modifier = Modifier.testTag("auth_legal_privacy_button"),
+        ) {
+          Text(VuzStrings.t(language, "Riêng tư", "Privacy"), color = TextSecondary, style = MaterialTheme.typography.labelMedium)
+        }
+        Text("•", color = TextMuted)
+        TextButton(
+          onClick = { legalTab = LegalTab.SUPPORT; showLegalDialog = true },
+          modifier = Modifier.testTag("auth_legal_support_button"),
+        ) {
+          Text(VuzStrings.t(language, "Hỗ trợ", "Support"), color = NeonCyan, style = MaterialTheme.typography.labelMedium)
         }
       }
     }
+  }
+
+  if (showLegalDialog) {
+    LegalAndSupportDialog(
+      language = language,
+      initialTab = legalTab,
+      onDismiss = { showLegalDialog = false },
+    )
   }
 }

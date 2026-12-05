@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS user_licenses (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   plan_code TEXT NOT NULL REFERENCES license_plans(code),
   device_id TEXT NOT NULL,
+  bound_device_hashes_json TEXT NOT NULL DEFAULT '[]',
   transfer_count INTEGER NOT NULL DEFAULT 0,
   activated_at INTEGER NOT NULL,
   expires_at INTEGER,
@@ -128,6 +129,10 @@ CREATE TABLE IF NOT EXISTS plugins (
   category TEXT NOT NULL,
   sha256 TEXT NOT NULL,
   manifest_json TEXT NOT NULL,
+  plugin_type TEXT NOT NULL DEFAULT 'DECLARATIVE',
+  download_url TEXT NOT NULL DEFAULT '',
+  signer_cert_sha256 TEXT NOT NULL DEFAULT '',
+  is_revoked INTEGER NOT NULL DEFAULT 0,
   is_trusted INTEGER NOT NULL DEFAULT 0,
   is_enabled INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
@@ -136,6 +141,7 @@ CREATE TABLE IF NOT EXISTS plugins (
 CREATE TABLE IF NOT EXISTS ota_releases (
   channel TEXT PRIMARY KEY CHECK (channel IN ('Stable', 'Beta', 'Dev')),
   version TEXT NOT NULL,
+  min_version_code INTEGER NOT NULL DEFAULT 1,
   apk_url TEXT NOT NULL,
   apk_sha256 TEXT NOT NULL,
   termux_version TEXT NOT NULL,
@@ -197,6 +203,18 @@ class Database:
     def _init_schema(self) -> None:
         with self.connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            for alter in (
+                "ALTER TABLE user_licenses ADD COLUMN bound_device_hashes_json TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE ota_releases ADD COLUMN min_version_code INTEGER NOT NULL DEFAULT 1",
+                "ALTER TABLE plugins ADD COLUMN plugin_type TEXT NOT NULL DEFAULT 'DECLARATIVE'",
+                "ALTER TABLE plugins ADD COLUMN download_url TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE plugins ADD COLUMN signer_cert_sha256 TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE plugins ADD COLUMN is_revoked INTEGER NOT NULL DEFAULT 0",
+            ):
+                try:
+                    conn.execute(alter)
+                except sqlite3.OperationalError:
+                    pass
 
     def seed_defaults(self) -> None:
         all_cats = json.dumps(["network", "security", "system", "ai", "developer", "file", "diagnostic", "privacy"])
@@ -204,17 +222,17 @@ class Database:
         with self.connect() as conn:
             if conn.execute("SELECT 1 FROM license_plans WHERE code='FREE'").fetchone() is None:
                 plans = [
-                    ("FREE", "Miễn phí", "Free", 0, 0, free_cats, 1, 72, "Cơ bản • 5 nhóm công cụ"),
-                    ("TRIAL", "Dùng thử 7 ngày", "7-Day Trial", 0, 7, all_cats, 1, 168, "Mở toàn bộ công cụ + Dev Studio"),
-                    ("MONTHLY", "Pro Hàng tháng", "Pro Monthly", 79000, 30, all_cats, 3, 168, "7 ngày Offline Grace • AI & VPN DNS"),
-                    ("YEARLY", "Pro Hàng năm", "Pro Yearly", 690000, 365, all_cats, 5, 336, "14 ngày Offline Grace • Tiết kiệm 27%"),
-                    ("LIFETIME", "Trọn đời", "Lifetime", 1990000, 0, all_cats, 10, 720, "Toàn quyền hệ sinh thái vĩnh viễn"),
+                    ("FREE", "Miễn phí", "Free", 0, 0, free_cats, 1, 168, "Cơ bản • Hạn mức Free hàng ngày", 1),
+                    ("TRIAL", "Dùng thử 7 ngày", "7-Day Trial", 0, 7, all_cats, 2, 168, "Lưu trữ nội bộ", 0),
+                    ("MONTHLY", "Pro Hàng tháng", "Pro Monthly", 79000, 30, all_cats, 2, 168, "2 thiết bị • 7 ngày Offline Grace • AI & VPN DNS", 1),
+                    ("YEARLY", "Pro Hàng năm", "Pro Yearly", 690000, 365, all_cats, 2, 168, "Tiết kiệm 27% • 2 thiết bị • 7 ngày Offline", 1),
+                    ("LIFETIME", "Trọn đời (Legacy)", "Lifetime (Legacy)", 1990000, 0, all_cats, 2, 168, "Gói cũ", 0),
                 ]
                 conn.executemany(
                     """INSERT INTO license_plans(
                         code, name_vi, name_en, price_vnd, duration_days,
-                        allowed_categories_json, max_device_transfers, offline_grace_hours, promo_text
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        allowed_categories_json, max_device_transfers, offline_grace_hours, promo_text, is_active
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     plans,
                 )
 

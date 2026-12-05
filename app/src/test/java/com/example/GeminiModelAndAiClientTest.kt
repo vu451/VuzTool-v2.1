@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class GeminiModelAndAiClientTest {
 
   private lateinit var server: MockWebServer

@@ -166,8 +166,9 @@ class VuzBackendApp:
                     "user_id": user_id,
                     "plan_code": "FREE",
                     "device_id": device_id,
+                    "device_hashes": [sha256_hex(device_id)] if device_id else [],
                     "expires_at": None,
-                    "offline_grace_until": now_ms() + 72 * 3600_000,
+                    "offline_grace_until": now_ms() + 168 * 3600_000,
                     "issued_at": now_ms(),
                     "transfer_count": 0,
                     "max_transfers": 1,
@@ -175,15 +176,22 @@ class VuzBackendApp:
                 }
             else:
                 plan = conn.execute("SELECT * FROM license_plans WHERE code=?", (lic["plan_code"],)).fetchone()
+                try:
+                    hashes = json.loads(lic["bound_device_hashes_json"] or "[]")
+                except Exception:
+                    hashes = []
+                if not hashes and lic["device_id"] and lic["device_id"] != "UNBOUND":
+                    hashes = [sha256_hex(lic["device_id"])]
                 payload = {
                     "user_id": user_id,
                     "plan_code": lic["plan_code"],
                     "device_id": lic["device_id"],
+                    "device_hashes": hashes[:2],
                     "expires_at": lic["expires_at"],
                     "offline_grace_until": lic["offline_grace_until"],
                     "issued_at": now_ms(),
                     "transfer_count": lic["transfer_count"],
-                    "max_transfers": int(plan["max_device_transfers"]) if plan else 3,
+                    "max_transfers": min(2, int(plan["max_device_transfers"])) if plan else 2,
                     "allowed_categories": json.loads(plan["allowed_categories_json"]) if plan else [],
                 }
         return self.keyring.sign_license_envelope(payload)
@@ -201,16 +209,27 @@ class VuzBackendApp:
             days = int(override_days if override_days is not None else plan["duration_days"])
             base_start = current["expires_at"] if (current and current["expires_at"] and current["expires_at"] > ts and current["plan_code"] == plan_code) else ts
             expires_at = None if days <= 0 else base_start + days * 86400_000
-            grace_until = ts + int(plan["offline_grace_hours"]) * 3600_000
+            grace_h = min(168, max(1, int(plan["offline_grace_hours"])))
+            grace_until = ts + grace_h * 3600_000
             target_dev = device_id or (current["device_id"] if current else "UNBOUND")
-            t_count = int(current["transfer_count"]) if current else 0
+            existing_hashes: List[str] = []
+            if current is not None:
+                try:
+                    existing_hashes = json.loads(current["bound_device_hashes_json"] or "[]")
+                except Exception:
+                    existing_hashes = []
+            if target_dev and target_dev != "UNBOUND":
+                h = sha256_hex(target_dev)
+                if h not in existing_hashes:
+                    existing_hashes = (existing_hashes + [h])[:2]
+            t_count = len(existing_hashes)
             conn.execute("UPDATE user_licenses SET is_revoked=1 WHERE user_id=? AND is_revoked=0", (user_id,))
             conn.execute(
                 """INSERT INTO user_licenses(
-                    user_id, plan_code, device_id, transfer_count, activated_at,
+                    user_id, plan_code, device_id, bound_device_hashes_json, transfer_count, activated_at,
                     expires_at, last_verified_at, offline_grace_until, last_seen_client_clock
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (user_id, plan_code, target_dev, t_count, ts, expires_at, ts, grace_until, ts),
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (user_id, plan_code, target_dev, json.dumps(existing_hashes), t_count, ts, expires_at, ts, grace_until, ts),
             )
         self.db.audit(actor, "license.grant", f"user:{user_id}", f"plan={plan_code},days={days}", "INFO")
 
@@ -267,8 +286,11 @@ class VuzBackendApp:
 
         try:
             if method == "OPTIONS":
+                origin = norm_headers.get("origin", "")
+                allow_origin = origin if (origin.startswith("http://127.0.0.1") or origin.startswith("http://localhost") or origin.startswith("https://")) else "http://127.0.0.1:8787"
                 return 204, {
-                    "Access-Control-Allow-Origin": "*",
+                    "Access-Control-Allow-Origin": allow_origin,
+                    "Vary": "Origin",
                     "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
                     "Access-Control-Allow-Headers": "Authorization,Content-Type,X-Vuz-Timestamp,X-Vuz-Nonce,X-Vuz-Device-Id,X-Vuz-Signature,X-Bank-Signature",
                 }, b""
@@ -363,6 +385,34 @@ class VuzBackendApp:
             with self.db.connect() as conn:
                 rows = [dict(r) for r in conn.execute("SELECT * FROM plugins ORDER BY created_at DESC").fetchall()]
             return self._json_resp(200, {"ok": True, "plugins": rows})
+
+        if path == "/api/plugins/catalog" and method == "GET":
+            with self.db.connect() as conn:
+                rows = [dict(r) for r in conn.execute("SELECT * FROM plugins WHERE is_trusted=1 AND is_enabled=1 AND is_revoked=0 ORDER BY created_at DESC").fetchall()]
+                revoked = [r["id"] for r in conn.execute("SELECT id FROM plugins WHERE is_revoked=1").fetchall()]
+            catalog_payload = {
+                "catalog_version": 1,
+                "issued_at": now_ms(),
+                "revoked_ids": revoked,
+                "plugins": [
+                    {
+                        "id": r["id"],
+                        "name": r["name"],
+                        "version": r["version"],
+                        "description": r["description"],
+                        "author": r["author"],
+                        "category": r["category"],
+                        "plugin_type": r["plugin_type"],
+                        "sha256": r["sha256"],
+                        "download_url": r["download_url"],
+                        "signer_cert_sha256": r["signer_cert_sha256"],
+                        "manifest_json": r["manifest_json"],
+                    }
+                    for r in rows
+                ],
+            }
+            signed = self.keyring.sign_license_envelope(catalog_payload)
+            return self._json_resp(200, {"ok": True, "payload_b64": signed["payload_b64"], "signature_b64": signed["signature_ed25519_b64"], "public_key_hex": signed["public_key_hex"], "catalog": catalog_payload})
 
         if path == "/api/campaigns" and method == "GET":
             with self.db.connect() as conn:
@@ -568,22 +618,28 @@ class VuzBackendApp:
             target_dev = str(data.get("device_id") or actor["device_id"]).strip()
             if not target_dev:
                 raise HttpError(400, "device_id required", "BAD_REQUEST")
+            target_hash = sha256_hex(target_dev)
             with self.db.connect() as conn:
                 lic = conn.execute("SELECT * FROM user_licenses WHERE user_id=? AND is_revoked=0 ORDER BY id DESC LIMIT 1", (actor["user_id"],)).fetchone()
                 if lic is None:
                     raise HttpError(404, "No active license to transfer", "NOT_FOUND")
-                if lic["device_id"] == target_dev:
+                try:
+                    bound_hashes = json.loads(lic["bound_device_hashes_json"] or "[]")
+                except Exception:
+                    bound_hashes = []
+                if not bound_hashes and lic["device_id"] and lic["device_id"] != "UNBOUND":
+                    bound_hashes = [sha256_hex(lic["device_id"])]
+                if lic["device_id"] == target_dev or target_hash in bound_hashes:
                     return self._json_resp(200, {"ok": True, "license_envelope": self._build_signed_license_envelope(actor["user_id"], target_dev)})
-                plan = conn.execute("SELECT max_device_transfers, offline_grace_hours FROM license_plans WHERE code=?", (lic["plan_code"],)).fetchone()
-                max_tr = int(plan["max_device_transfers"]) if plan else 3
-                if int(lic["transfer_count"]) >= max_tr:
-                    raise HttpError(403, f"Transfer limit exceeded ({max_tr})", "TRANSFER_LIMIT")
+                if len(bound_hashes) >= 2:
+                    raise HttpError(403, "Device limit exceeded (max 2 devices per license)", "TRANSFER_LIMIT")
+                bound_hashes.append(target_hash)
                 ts = now_ms()
                 conn.execute(
-                    "UPDATE user_licenses SET device_id=?, transfer_count=transfer_count+1, last_verified_at=? WHERE id=?",
-                    (target_dev, ts, lic["id"]),
+                    "UPDATE user_licenses SET device_id=?, bound_device_hashes_json=?, transfer_count=?, last_verified_at=? WHERE id=?",
+                    (target_dev, json.dumps(bound_hashes), len(bound_hashes), ts, lic["id"]),
                 )
-            self.db.audit(actor["username"], "license.transfer", target_dev, "Device binding updated", "INFO")
+            self.db.audit(actor["username"], "license.transfer", target_dev, f"Device bound ({len(bound_hashes)}/2)", "INFO")
             return self._json_resp(200, {"ok": True, "license_envelope": self._build_signed_license_envelope(actor["user_id"], target_dev)})
 
         if path == "/api/license/redeem" and method == "POST":
@@ -605,21 +661,26 @@ class VuzBackendApp:
             self._grant_license(actor["user_id"], plan_code, dev_id, f"code:{raw_code[:8]}", override_days=days)
             return self._json_resp(200, {"ok": True, "plan_code": plan_code, "license_envelope": self._build_signed_license_envelope(actor["user_id"], dev_id)})
 
-        if path == "/api/payments/bank-transfer" and method == "POST":
+        if path in ("/api/payments/bank-transfer", "/api/payments/request") and method == "POST":
             data = self._parse_json(body)
             plan_code = str(data.get("plan_code", "")).strip().upper()
+            pay_method = str(data.get("method", "BANK_TRANSFER")).strip().upper()
+            if pay_method not in ("BANK_TRANSFER", "MOMO"):
+                pay_method = "BANK_TRANSFER"
             with self.db.connect() as conn:
-                plan = conn.execute("SELECT * FROM license_plans WHERE code=? AND is_active=1", (plan_code,)).fetchone()
+                plan = conn.execute("SELECT * FROM license_plans WHERE code=?", (plan_code,)).fetchone()
                 if plan is None or int(plan["price_vnd"]) <= 0:
                     raise HttpError(400, "Invalid paid plan code", "INVALID_PLAN")
-                ref = f"VUZ-{actor['username'][:6].upper()}-{secrets.token_hex(3).upper()}"
+                prefix = "MOMO" if pay_method == "MOMO" else "VUZ"
+                ref = f"{prefix}-{actor['username'][:6].upper()}-{secrets.token_hex(3).upper()}"
+                note = "Momo wallet payment — pending Web Admin verification" if pay_method == "MOMO" else "Awaiting statement reconciliation"
                 conn.execute(
                     """INSERT INTO payment_requests(user_id, username, plan_code, amount_vnd, method, transfer_ref, status, note, created_at)
-                       VALUES (?, ?, ?, ?, 'BANK_TRANSFER', ?, 'PENDING', 'Awaiting statement reconciliation', ?)""",
-                    (actor["user_id"], actor["username"], plan_code, int(plan["price_vnd"]), ref, now_ms()),
+                       VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)""",
+                    (actor["user_id"], actor["username"], plan_code, int(plan["price_vnd"]), pay_method, ref, note, now_ms()),
                 )
             vietqr_url = f"https://img.vietqr.io/image/VCB-1029384756-compact2.png?amount={plan['price_vnd']}&addInfo={urllib.parse.quote(ref)}"
-            return self._json_resp(201, {"ok": True, "transfer_ref": ref, "amount_vnd": int(plan["price_vnd"]), "vietqr_url": vietqr_url})
+            return self._json_resp(201, {"ok": True, "method": pay_method, "transfer_ref": ref, "amount_vnd": int(plan["price_vnd"]), "vietqr_url": vietqr_url})
 
         if path == "/api/campaigns/claim" and method == "POST":
             data = self._parse_json(body)
@@ -773,11 +834,11 @@ class VuzBackendApp:
                         data = self._parse_json(body)
                         self._grant_license(target_id, str(data.get("plan_code", "MONTHLY")).upper(), str(data.get("device_id", "")), actor["username"])
                         return self._json_resp(200, {"ok": True})
-                    if action == "reset-device":
+                    if action in ("reset-device", "reset-devices"):
                         self._require_perm(actor, "licenses.manage")
                         with self.db.connect() as conn:
-                            conn.execute("UPDATE user_licenses SET transfer_count=0, device_id='UNBOUND', anomaly_flag=0 WHERE user_id=? AND is_revoked=0", (target_id,))
-                        self.db.audit(actor["username"], "license.reset_device", f"user:{target_id}", "Reset device binding", "INFO")
+                            conn.execute("UPDATE user_licenses SET transfer_count=0, device_id='UNBOUND', bound_device_hashes_json='[]', anomaly_flag=0 WHERE user_id=? AND is_revoked=0", (target_id,))
+                        self.db.audit(actor["username"], "license.reset_device", f"user:{target_id}", "Reset 2-device binding", "INFO")
                         return self._json_resp(200, {"ok": True})
 
             if path == "/api/admin/payments" and method == "GET":
@@ -827,6 +888,69 @@ class VuzBackendApp:
                 self.db.audit(actor["username"], "codes.generate", plan_code, f"count={count},days={days}", "INFO")
                 return self._json_resp(201, {"ok": True, "codes": generated})
 
+            if path == "/api/admin/plans":
+                self._require_perm(actor, "licenses.manage")
+                if method == "GET":
+                    with self.db.connect() as conn:
+                        rows = [dict(r) for r in conn.execute("SELECT * FROM license_plans ORDER BY price_vnd ASC").fetchall()]
+                    return self._json_resp(200, {"ok": True, "plans": rows})
+                if method == "POST":
+                    data = self._parse_json(body)
+                    code = str(data.get("code", "")).strip().upper()
+                    if not code:
+                        raise HttpError(400, "plan code required", "BAD_REQUEST")
+                    with self.db.connect() as conn:
+                        existing = conn.execute("SELECT * FROM license_plans WHERE code=?", (code,)).fetchone()
+                        if existing is None:
+                            raise HttpError(404, f"Unknown plan code: {code}", "PLAN_NOT_FOUND")
+                        price_vnd = max(0, int(data.get("price_vnd", existing["price_vnd"])))
+                        duration_days = max(0, int(data.get("duration_days", existing["duration_days"])))
+                        max_dev = min(2, max(1, int(data.get("max_device_transfers", existing["max_device_transfers"]))))
+                        grace_h = min(168, max(1, int(data.get("offline_grace_hours", existing["offline_grace_hours"]))))
+                        promo = str(data.get("promo_text", existing["promo_text"]))
+                        is_active = 1 if data.get("is_active", bool(existing["is_active"])) else 0
+                        conn.execute(
+                            """UPDATE license_plans
+                               SET price_vnd=?, duration_days=?, max_device_transfers=?, offline_grace_hours=?, promo_text=?, is_active=?
+                               WHERE code=?""",
+                            (price_vnd, duration_days, max_dev, grace_h, promo, is_active, code),
+                        )
+                    self.db.audit(actor["username"], "plan.update", code, f"price={price_vnd},days={duration_days},grace={grace_h}", "INFO")
+                    return self._json_resp(200, {"ok": True})
+
+            if path == "/api/admin/plugins/publish" and method == "POST":
+                self._require_perm(actor, "plugins.manage")
+                data = self._parse_json(body)
+                pid = str(data.get("id", "")).strip().lower()
+                name = str(data.get("name", "")).strip()
+                if not pid or not name:
+                    raise HttpError(400, "id and name required", "BAD_REQUEST")
+                manifest = str(data.get("manifest_json", "{}"))
+                digest = str(data.get("sha256", "")).strip() or sha256_hex(manifest)
+                with self.db.connect() as conn:
+                    conn.execute(
+                        """INSERT OR REPLACE INTO plugins(
+                            id, name, version, description, author, category, sha256, manifest_json,
+                            plugin_type, download_url, signer_cert_sha256, is_revoked, is_trusted, is_enabled, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, 1, ?)""",
+                        (
+                            pid,
+                            name,
+                            str(data.get("version", "1.0.0")),
+                            str(data.get("description", "")),
+                            actor["username"],
+                            str(data.get("category", "utility")),
+                            digest,
+                            manifest,
+                            str(data.get("plugin_type", "DECLARATIVE")).upper(),
+                            str(data.get("download_url", "")),
+                            str(data.get("signer_cert_sha256", "")),
+                            now_ms(),
+                        ),
+                    )
+                self.db.audit(actor["username"], "plugin.publish", pid, f"type={data.get('plugin_type')}", "INFO")
+                return self._json_resp(201, {"ok": True, "id": pid, "sha256": digest})
+
             if path.startswith("/api/admin/plugins/") and path.endswith("/trust") and method == "POST":
                 self._require_perm(actor, "plugins.manage")
                 pid = path.strip("/").split("/")[3]
@@ -838,8 +962,20 @@ class VuzBackendApp:
                     if sha256_hex(pl["manifest_json"]) != pl["sha256"]:
                         self.db.audit(actor["username"], "plugin.sha_mismatch", pid, "Integrity check failed", "ALERT")
                         raise HttpError(409, "Plugin SHA-256 integrity mismatch", "HASH_MISMATCH")
-                    conn.execute("UPDATE plugins SET is_trusted=?, is_enabled=? WHERE id=?", (trust, trust, pid))
+                    conn.execute("UPDATE plugins SET is_trusted=?, is_enabled=?, is_revoked=0 WHERE id=?", (trust, trust, pid))
                 self.db.audit(actor["username"], "plugin.trust", pid, f"trust={trust}", "INFO")
+                return self._json_resp(200, {"ok": True})
+
+            if path.startswith("/api/admin/plugins/") and path.endswith("/revoke") and method == "POST":
+                self._require_perm(actor, "plugins.manage")
+                pid = path.strip("/").split("/")[3]
+                revoked = 1 if self._parse_json(body).get("revoked", True) else 0
+                with self.db.connect() as conn:
+                    pl = conn.execute("SELECT * FROM plugins WHERE id=?", (pid,)).fetchone()
+                    if pl is None:
+                        raise HttpError(404, "Plugin not found", "NOT_FOUND")
+                    conn.execute("UPDATE plugins SET is_revoked=?, is_enabled=? WHERE id=?", (revoked, 0 if revoked else 1, pid))
+                self.db.audit(actor["username"], "plugin.revoke", pid, f"revoked={revoked}", "WARN" if revoked else "INFO")
                 return self._json_resp(200, {"ok": True})
 
             if path == "/api/admin/ota/publish" and method == "POST":
@@ -848,23 +984,25 @@ class VuzBackendApp:
                 ch = str(data.get("channel", "Stable")).capitalize()
                 if ch not in ("Stable", "Beta", "Dev"):
                     raise HttpError(400, "Invalid OTA channel", "BAD_CHANNEL")
+                min_vc = max(1, int(data.get("min_version_code", 1)))
                 with self.db.connect() as conn:
                     conn.execute(
-                        """INSERT OR REPLACE INTO ota_releases(channel, version, apk_url, apk_sha256, termux_version, release_notes, is_paused, published_at, published_by)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        """INSERT OR REPLACE INTO ota_releases(channel, version, min_version_code, apk_url, apk_sha256, termux_version, release_notes, is_paused, published_at, published_by)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         (
                             ch,
-                            str(data.get("version", "2.1.0")),
-                            str(data.get("apk_url", "https://github.com/vu451/VuzTool-v2.1/releases/latest/download/app-debug.apk")),
+                            str(data.get("version", "1.0.0")),
+                            min_vc,
+                            str(data.get("apk_url", "https://github.com/vu451/VuzTool-v2.1/releases/latest/download/kim-vu-universal.apk")),
                             str(data.get("apk_sha256", "")),
-                            str(data.get("termux_version", "2.1.0")),
+                            str(data.get("termux_version", "1.0.0")),
                             str(data.get("release_notes", "")),
                             1 if data.get("is_paused", False) else 0,
                             now_ms(),
                             actor["username"],
                         ),
                     )
-                self.db.audit(actor["username"], "ota.publish", ch, f"ver={data.get('version')}", "INFO")
+                self.db.audit(actor["username"], "ota.publish", ch, f"ver={data.get('version')},min_vc={min_vc}", "INFO")
                 return self._json_resp(200, {"ok": True})
 
             if path == "/api/admin/audit" and method == "GET":

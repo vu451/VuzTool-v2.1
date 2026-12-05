@@ -43,6 +43,8 @@ credentials = "1.5.0"
 googleid = "1.1.1"
 zxingCore = "3.5.3"
 shizuku = "13.1.5"
+workRuntimeKtx = "2.10.0"
+biometric = "1.1.0"
 
 
 [libraries]
@@ -103,6 +105,8 @@ kotlinx-coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "ko
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
 shizuku-api = { group = "dev.rikka.shizuku", name = "api", version.ref = "shizuku" }
 shizuku-provider = { group = "dev.rikka.shizuku", name = "provider", version.ref = "shizuku" }
+androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workRuntimeKtx" }
+androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
 
 
 [plugins]

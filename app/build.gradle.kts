@@ -65,7 +65,18 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all {
+        val cachedSdk36Dir = file("/home/appuser/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
+        if (cachedSdk36Dir.exists()) {
+          it.systemProperty("robolectric.dependency.dir", cachedSdk36Dir.absolutePath)
+          it.systemProperty("robolectric.offline", "true")
+        }
+      }
+    }
+  }
   splits {
     abi {
       isEnable = true
@@ -150,6 +161,8 @@ dependencies {
   implementation(libs.zxing.core)
   implementation(libs.shizuku.api)
   implementation(libs.shizuku.provider)
+  implementation(libs.androidx.work.runtime.ktx)
+  implementation(libs.androidx.biometric)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

@@ -44,6 +44,7 @@ data class SystemSettingsState(
   val pinnedToolIdsCsv: String = "daily_qr_gen,daily_calc,net_public_ip,sys_device_info",
   val clipboardHistoryRaw: String = "",
   val maxSeenClockMs: Long = 0L,
+  val selectedThemePackId: String = "default_obsidian",
 )
 
 class AppPreferences(private val context: Context) {
@@ -79,6 +80,7 @@ class AppPreferences(private val context: Context) {
     val PINNED_TOOLS = stringPreferencesKey("pinned_tool_ids")
     val CLIPBOARD_HIST = stringPreferencesKey("clipboard_history_raw")
     val MAX_SEEN_CLOCK_MS = longPreferencesKey("max_seen_clock_ms")
+    val SELECTED_THEME_PACK_ID = stringPreferencesKey("selected_theme_pack_id")
   }
 
   val settingsFlow: Flow<SystemSettingsState> = context.vuzPrefs.data.map { p ->
@@ -114,6 +116,7 @@ class AppPreferences(private val context: Context) {
       pinnedToolIdsCsv = p[Keys.PINNED_TOOLS] ?: "daily_qr_gen,daily_calc,net_public_ip,sys_device_info",
       clipboardHistoryRaw = p[Keys.CLIPBOARD_HIST] ?: "",
       maxSeenClockMs = p[Keys.MAX_SEEN_CLOCK_MS] ?: 0L,
+      selectedThemePackId = p[Keys.SELECTED_THEME_PACK_ID] ?: "default_obsidian",
     )
   }
 
@@ -256,5 +259,9 @@ class AppPreferences(private val context: Context) {
       val prev = prefs[Keys.MAX_SEEN_CLOCK_MS] ?: 0L
       if (nowMs > prev) prefs[Keys.MAX_SEEN_CLOCK_MS] = nowMs
     }
+  }
+
+  suspend fun setSelectedThemePackId(packId: String) {
+    context.vuzPrefs.edit { it[Keys.SELECTED_THEME_PACK_ID] = packId.ifBlank { "default_obsidian" } }
   }
 }

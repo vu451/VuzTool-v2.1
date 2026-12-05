@@ -13,11 +13,24 @@ import com.example.data.remote.AppUpdateInfo
 import com.example.data.remote.BackendProbeResult
 import com.example.data.remote.GoogleAuthHelper
 import com.example.data.repo.VuzRepository
+import com.example.tools.ApkInstallManager
+import com.example.tools.OtaDownloadWorker
+import com.example.tools.PluginDownloadWorker
+import com.example.tools.SignedCatalogPlugin
+import com.example.tools.SignedPluginManager
+import com.example.tools.VerifiedPluginCatalog
+import com.example.tools.VuzPluginType
+import androidx.work.Data
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
 
 data class ToolRunUiState(
   val runningToolId: String? = null,
@@ -74,6 +87,26 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _botBusy = MutableStateFlow(false)
   val botBusy: StateFlow<Boolean> = _botBusy.asStateFlow()
+
+  private val _signedCatalog = MutableStateFlow(SignedPluginManager.loadBuiltInVerifiedCatalog())
+  val signedCatalog: StateFlow<VerifiedPluginCatalog> = _signedCatalog.asStateFlow()
+
+  private val _catalogSyncing = MutableStateFlow(false)
+  val catalogSyncing: StateFlow<Boolean> = _catalogSyncing.asStateFlow()
+
+  private val _activeDownloadWorkId = MutableStateFlow<UUID?>(null)
+  private val _activeDownloadPluginId = MutableStateFlow<String?>(null)
+  val activeDownloadPluginId: StateFlow<String?> = _activeDownloadPluginId.asStateFlow()
+
+  private val _activeDownloadProgress = MutableStateFlow<Int?>(null)
+  val activeDownloadProgress: StateFlow<Int?> = _activeDownloadProgress.asStateFlow()
+
+  private val _downloadedPluginPaths = MutableStateFlow<Map<String, String>>(emptyMap())
+  val downloadedPluginPaths: StateFlow<Map<String, String>> = _downloadedPluginPaths.asStateFlow()
+
+  private val _otaWorkId = MutableStateFlow<UUID?>(null)
+  private val _otaDownloadProgress = MutableStateFlow<Int?>(null)
+  val otaDownloadProgress: StateFlow<Int?> = _otaDownloadProgress.asStateFlow()
 
   private var autoUpdateChecked = false
 
@@ -152,6 +185,16 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
   @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
   val aiMessages: StateFlow<List<AiMessageEntity>> = activeConversationId
     .flatMapLatest { convId -> repo.observeAiMessagesByConversation(convId) }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  val pomodoroSessions: StateFlow<List<PomodoroSessionEntity>> = _session
+    .flatMapLatest { repo.observePomodoroSessions(currentPersonalOwnerKey()) }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  val vaultEntries: StateFlow<List<VaultEntryEntity>> = _session
+    .flatMapLatest { repo.observeVaultEntries(currentPersonalOwnerKey()) }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   init {
@@ -325,6 +368,49 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
 
   fun setDynamicColorEnabled(enabled: Boolean) {
     viewModelScope.launch { repo.prefs.setDynamicColorEnabled(enabled) }
+  }
+
+  fun setSelectedThemePack(packId: String) {
+    viewModelScope.launch {
+      repo.prefs.setSelectedThemePackId(packId)
+      _statusBanner.value = "Đã áp dụng gói giao diện: $packId"
+    }
+  }
+
+  fun recordPomodoroSession(label: String, focusMinutes: Int, breakMinutes: Int) {
+    val owner = currentPersonalOwnerKey()
+    viewModelScope.launch {
+      repo.savePomodoroSession(owner, label, focusMinutes, breakMinutes)
+      _statusBanner.value = "Hoàn tất phiên Pomodoro ($focusMinutes phút)!"
+    }
+  }
+
+  fun saveVaultEntry(
+    existingId: String?,
+    title: String,
+    username: String,
+    rawSecret: String,
+    category: String,
+    note: String,
+  ) {
+    val owner = currentPersonalOwnerKey()
+    val userId = _session.value?.userId ?: 0L
+    viewModelScope.launch {
+      val pro = repo.isProFeatureUnlocked(userId) || (_session.value?.role != null && _session.value?.role != UserRole.USER)
+      repo.saveVaultEntry(owner, existingId, title, username, rawSecret, category, note, isProUser = pro).fold(
+        onSuccess = { _statusBanner.value = "Đã mã hóa & lưu vào Két mật khẩu." },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun decryptVaultSecret(entry: VaultEntryEntity): String = repo.decryptVaultSecret(entry)
+
+  fun deleteVaultEntry(id: String) {
+    viewModelScope.launch {
+      repo.deleteVaultEntry(id)
+      _statusBanner.value = "Đã xóa mục khỏi Két mật khẩu."
+    }
   }
 
   fun setAiAdvancedMode(enabled: Boolean) {
@@ -504,11 +590,16 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun requestBankTransfer(planCode: String) {
-    val cur = _session.value ?: return
+  fun requestBankTransfer(planCode: String) = requestPayment(planCode, "BANK_TRANSFER")
+
+  fun requestPayment(planCode: String, method: String = "BANK_TRANSFER") {
+    val cur = effectiveWorkspaceSession()
     viewModelScope.launch {
-      repo.submitBankTransferRequest(cur, planCode).fold(
-        onSuccess = { req -> _statusBanner.value = "Đã tạo yêu cầu ${req.transferRef}. Chuyển khoản đúng nội dung để Admin xác nhận." },
+      repo.submitPaymentRequest(cur, planCode, method).fold(
+        onSuccess = { req ->
+          val label = if (req.method == "MOMO") "Momo" else "VietQR"
+          _statusBanner.value = "Đã tạo mã $label ${req.transferRef}. Admin sẽ đối chiếu & duyệt qua Web Admin."
+        },
         onFailure = { _statusBanner.value = it.message },
       )
     }
@@ -543,6 +634,60 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     if (_availableUpdate.value?.hasUpdate == true) {
       _updateDialogVisible.value = true
     }
+  }
+
+  fun startOtaDownloadAndInstall(upd: AppUpdateInfo) {
+    val app = getApplication<Application>()
+    if (!SignedPluginManager.isAllowedHttpsUrl(upd.downloadUrl) || !upd.downloadUrl.endsWith(".apk", ignoreCase = true)) {
+      _statusBanner.value = "Liên kết OTA không trỏ tới tệp .apk HTTPS hợp lệ — hãy mở trang GitHub Releases."
+      return
+    }
+    val data = Data.Builder()
+      .putString(OtaDownloadWorker.KEY_URL, upd.downloadUrl)
+      .putString(OtaDownloadWorker.KEY_EXPECTED_SHA256, upd.sha256)
+      .putString(OtaDownloadWorker.KEY_VERSION, upd.latestVersion)
+      .build()
+    val req = OneTimeWorkRequestBuilder<OtaDownloadWorker>()
+      .setInputData(data)
+      .build()
+    val wm = WorkManager.getInstance(app)
+    _otaWorkId.value = req.id
+    _otaDownloadProgress.value = 0
+    wm.enqueue(req)
+
+    viewModelScope.launch {
+      wm.getWorkInfoByIdFlow(req.id).collect { info ->
+        if (info == null) return@collect
+        when (info.state) {
+          WorkInfo.State.RUNNING -> {
+            _otaDownloadProgress.value = info.progress.getInt(OtaDownloadWorker.KEY_PROGRESS, 0)
+          }
+          WorkInfo.State.SUCCEEDED -> {
+            val path = info.outputData.getString(OtaDownloadWorker.KEY_FILE_PATH).orEmpty()
+            _otaDownloadProgress.value = null
+            _otaWorkId.value = null
+            if (path.isNotBlank()) {
+              val (_, msg) = ApkInstallManager.installApkViaPackageInstaller(app, File(path))
+              _statusBanner.value = msg
+            }
+          }
+          WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> {
+            val err = info.outputData.getString(OtaDownloadWorker.KEY_ERROR)
+            _otaDownloadProgress.value = null
+            _otaWorkId.value = null
+            _statusBanner.value = err ?: "Đã hủy tải bản cập nhật OTA."
+          }
+          else -> Unit
+        }
+      }
+    }
+  }
+
+  fun cancelOtaDownload() {
+    val id = _otaWorkId.value ?: return
+    WorkManager.getInstance(getApplication()).cancelWorkById(id)
+    _otaDownloadProgress.value = null
+    _otaWorkId.value = null
   }
 
   fun checkForAppUpdate(
@@ -627,6 +772,138 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       repo.deletePlugin(cur, plugin.id)
       _statusBanner.value = "Đã gỡ plugin ${plugin.name}."
+    }
+  }
+
+  fun syncSignedPluginCatalog(remoteUrlOverride: String? = null) {
+    if (_catalogSyncing.value) return
+    viewModelScope.launch {
+      _catalogSyncing.value = true
+      val backendUrl = settings.value.backendUrl.trimEnd('/')
+      val candidateUrl = remoteUrlOverride?.trim()?.takeIf { it.isNotBlank() }
+        ?: "$backendUrl/api/plugins/catalog"
+      val res = repo.serverClient.fetchSignedPluginCatalogJson(candidateUrl)
+      if (res.isSuccess) {
+        val raw = res.getOrThrow()
+        val pubHex = runCatching { org.json.JSONObject(raw).optString("public_key_hex", "") }
+          .getOrDefault("")
+          .ifBlank { SignedPluginManager.DEFAULT_CATALOG_PUBLIC_KEY_HEX }
+        SignedPluginManager.verifyAndParseCatalog(raw, pubHex, "Remote Signed Catalog").fold(
+          onSuccess = { verified ->
+            _signedCatalog.value = verified
+            repo.applyPluginKillSwitch(verified.revokedIds)
+            _statusBanner.value = "Đã xác minh chữ ký Ed25519 (${verified.plugins.size} gói)."
+          },
+          onFailure = {
+            _statusBanner.value = "Chữ ký danh mục từ xa không hợp lệ — giữ danh mục đã ký cục bộ."
+          },
+        )
+      } else {
+        val local = SignedPluginManager.loadBuiltInVerifiedCatalog()
+        _signedCatalog.value = local
+        _statusBanner.value = "Đang dùng danh mục Ed25519 ngoại tuyến (${local.plugins.size} gói)."
+      }
+      _catalogSyncing.value = false
+    }
+  }
+
+  fun installSignedCatalogPlugin(item: SignedCatalogPlugin) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      if (item.pluginType == VuzPluginType.SCRIPT) {
+        _statusBanner.value = "Nhóm Script sẽ mở ở cổng tiếp theo (v1 kích hoạt WebApp, Theme & APK tiện ích)."
+        return@launch
+      }
+      if (item.id in _signedCatalog.value.revokedIds) {
+        _statusBanner.value = "Gói ${item.id} đã bị thu hồi bởi Kill Switch."
+        return@launch
+      }
+      repo.installSignedCatalogPlugin(cur, item).fold(
+        onSuccess = {
+          when (item.pluginType) {
+            VuzPluginType.THEME -> _statusBanner.value = "Đã cài & áp dụng giao diện ${item.nameVi}."
+            VuzPluginType.WEBAPP -> _statusBanner.value = "Đã cài WebApp Sandbox ${item.nameVi}."
+            VuzPluginType.APK -> startCatalogApkDownloadAndInstall(item)
+            else -> _statusBanner.value = "Đã cài gói ${item.nameVi}."
+          }
+        },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun startCatalogApkDownloadAndInstall(item: SignedCatalogPlugin) {
+    val app = getApplication<Application>()
+    if (!SignedPluginManager.isAllowedHttpsUrl(item.downloadUrl)) {
+      _statusBanner.value = "URL tải APK phải dùng HTTPS."
+      return
+    }
+    val data = Data.Builder()
+      .putString(PluginDownloadWorker.KEY_PLUGIN_ID, item.id)
+      .putString(PluginDownloadWorker.KEY_URL, item.downloadUrl)
+      .putString(PluginDownloadWorker.KEY_EXPECTED_SHA256, item.sha256)
+      .putString(PluginDownloadWorker.KEY_EXT, "apk")
+      .build()
+    val req = OneTimeWorkRequestBuilder<PluginDownloadWorker>()
+      .setInputData(data)
+      .build()
+    val wm = WorkManager.getInstance(app)
+    _activeDownloadWorkId.value = req.id
+    _activeDownloadPluginId.value = item.id
+    _activeDownloadProgress.value = 0
+    wm.enqueue(req)
+
+    viewModelScope.launch {
+      wm.getWorkInfoByIdFlow(req.id).collect { info ->
+        if (info == null) return@collect
+        when (info.state) {
+          WorkInfo.State.RUNNING -> {
+            _activeDownloadProgress.value = info.progress.getInt(PluginDownloadWorker.KEY_PROGRESS, 0)
+          }
+          WorkInfo.State.SUCCEEDED -> {
+            val path = info.outputData.getString(PluginDownloadWorker.KEY_FILE_PATH).orEmpty()
+            _activeDownloadProgress.value = null
+            _activeDownloadPluginId.value = null
+            _activeDownloadWorkId.value = null
+            if (path.isNotBlank()) {
+              _downloadedPluginPaths.value = _downloadedPluginPaths.value + (item.id to path)
+              val (_, msg) = ApkInstallManager.installCatalogApk(
+                context = app,
+                apkFile = File(path),
+                catalogItem = item,
+                revokedIds = _signedCatalog.value.revokedIds,
+              )
+              _statusBanner.value = msg
+            }
+          }
+          WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> {
+            val err = info.outputData.getString(PluginDownloadWorker.KEY_ERROR)
+            _activeDownloadProgress.value = null
+            _activeDownloadPluginId.value = null
+            _activeDownloadWorkId.value = null
+            _statusBanner.value = err ?: "Đã hủy tải ${item.nameVi}."
+          }
+          else -> Unit
+        }
+      }
+    }
+  }
+
+  fun cancelActivePluginDownload() {
+    val id = _activeDownloadWorkId.value ?: return
+    WorkManager.getInstance(getApplication()).cancelWorkById(id)
+    _activeDownloadProgress.value = null
+    _activeDownloadPluginId.value = null
+    _activeDownloadWorkId.value = null
+  }
+
+  fun rollbackPlugin(plugin: PluginEntity) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.rollbackPlugin(cur, plugin).fold(
+        onSuccess = { _statusBanner.value = "Đã khôi phục ${plugin.name} về bản trước." },
+        onFailure = { _statusBanner.value = it.message },
+      )
     }
   }
 

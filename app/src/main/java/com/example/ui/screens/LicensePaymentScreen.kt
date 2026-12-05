@@ -38,16 +38,25 @@ fun LicensePaymentScreen(
   payments: List<PaymentRequestEntity>,
   licenseHistory: List<UserLicenseEntity>,
   onRedeemCode: (String) -> Unit,
-  onRequestBankTransfer: (String) -> Unit,
+  onRequestPayment: (String, String) -> Unit,
   onClaimCampaign: (CampaignEntity, String) -> Unit,
   onRefreshLicense: () -> Unit,
   onTransferDevice: () -> Unit,
+  onShowBanner: (String) -> Unit = {},
 ) {
   val context = LocalContext.current
   var activationCode by remember { mutableStateOf("") }
   var campaignProofCode by remember { mutableStateOf("") }
+  var selectedPayMethod by remember { mutableStateOf("BANK_TRANSFER") }
+  var showLegalDialog by remember { mutableStateOf(false) }
+  var legalTab by remember { mutableStateOf(LegalTab.TERMS) }
   val vndFmt = remember { NumberFormat.getNumberInstance(Locale("vi", "VN")) }
   val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
+
+  val visiblePlans = remember(plans) {
+    plans.filter { it.isActive && it.code in setOf("FREE", "MONTHLY", "YEARLY") }
+  }
+  val boundCount = (license?.boundDeviceHashes?.size ?: 0).coerceAtLeast(if (license?.deviceBound == true) 1 else 0)
 
   LazyColumn(
     modifier = Modifier
@@ -69,19 +78,23 @@ fun LicensePaymentScreen(
         }
         Spacer(Modifier.height(6.dp))
         Text(
-          text = "${VuzStrings.t(language, "Thiết bị gắn kết", "Bound Device")}: ${license?.deviceId ?: session.deviceId}",
+          text = "${VuzStrings.t(language, "Thiết bị gắn kết", "Bound Devices")}: $boundCount / ${license?.maxDevices ?: 2} (${license?.deviceId ?: session.deviceId})",
           style = MaterialTheme.typography.labelSmall,
           color = NeonCyan,
         )
         Text(
-          text = "${VuzStrings.t(language, "Số lần chuyển máy", "Device Transfers")}: ${license?.transferCount ?: 0} / ${license?.maxTransfers ?: 1}",
+          text = "${VuzStrings.t(language, "Gia hạn ngoại tuyến 7 ngày đến", "7-Day Offline Grace Until")}: ${license?.offlineGraceUntil?.takeIf { it < Long.MAX_VALUE }?.let { dateFmt.format(Date(it)) } ?: "∞"}",
           style = MaterialTheme.typography.bodySmall,
           color = TextSecondary,
         )
         Text(
-          text = "${VuzStrings.t(language, "Gia hạn ngoại tuyến đến", "Offline Grace Until")}: ${license?.offlineGraceUntil?.takeIf { it < Long.MAX_VALUE }?.let { dateFmt.format(Date(it)) } ?: "∞"}",
-          style = MaterialTheme.typography.bodySmall,
-          color = TextSecondary,
+          text = VuzStrings.t(
+            language,
+            "Hết hạn gói Pro sẽ tự động chuyển về Free và giữ nguyên toàn bộ dữ liệu cá nhân.",
+            "Expired Pro plans automatically revert to Free without deleting any personal data.",
+          ),
+          style = MaterialTheme.typography.labelSmall,
+          color = TextMuted,
         )
         if (license?.anomalyDetected == true) {
           Spacer(Modifier.height(6.dp))
@@ -93,8 +106,23 @@ fun LicensePaymentScreen(
             Text(VuzStrings.t(language, "Xác thực lại", "Re-verify"))
           }
           OutlinedButton(onClick = onTransferDevice, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-            Text(VuzStrings.t(language, "Chuyển sang máy này", "Bind This Device"))
+            Text(VuzStrings.t(language, "Gắn máy này ($boundCount/2)", "Bind Device ($boundCount/2)"))
           }
+        }
+      }
+    }
+
+    // Free vs Pro Plan Comparison Matrix
+    item {
+      CyberCard(accentColor = ElectricPurple.copy(alpha = 0.55f)) {
+        Text(VuzStrings.t(language, "So sánh gói Free vs Pro", "Free vs Pro Feature Matrix"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Spacer(Modifier.height(8.dp))
+        listOf(
+          VuzStrings.t(language, "• Free: Công cụ cơ bản, AI 20 lượt/ngày, Két tối đa 5 mục, 1 thiết bị", "• Free: Core tools, AI 20/day, max 5 Vault entries, 1 device"),
+          VuzStrings.t(language, "• Pro: Mở khóa VPN DNS, HUD nổi, Quét LAN sâu, xuất APK Inspector, Termux/Shizuku Bridge, AI & Két không giới hạn", "• Pro: Unlocks DNS VPN, Floating HUD, Deep LAN, APK export, Shizuku/Termux Bridge, unlimited AI & Vault"),
+          VuzStrings.t(language, "• Quyền lợi Pro: Dùng trên tối đa 2 thiết bị + Ngoại tuyến tối đa 7 ngày", "• Pro Limits: Up to 2 bound devices + 7-day offline grace"),
+        ).forEach { line ->
+          Text(line, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         }
       }
     }
@@ -126,29 +154,52 @@ fun LicensePaymentScreen(
       }
     }
 
-    // Plans Catalog & Bank Transfer Request
+    // Payment Method Selection & Plans Catalog
     item {
-      Text(VuzStrings.t(language, "Các gói Giấy phép & Thanh toán", "License Plans & Bank Transfer"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-      Spacer(Modifier.height(4.dp))
+      Text(VuzStrings.t(language, "Chọn hình thức ghi nhận thanh toán", "Payment Recording Method"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+      Spacer(Modifier.height(6.dp))
+      SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+        SegmentedButton(
+          selected = selectedPayMethod == "BANK_TRANSFER",
+          onClick = { selectedPayMethod = "BANK_TRANSFER" },
+          shape = SegmentedButtonDefaults.itemShape(0, 2),
+          label = { Text(VuzStrings.t(language, "Chuyển khoản VietQR", "Bank Transfer"), maxLines = 1) },
+        )
+        SegmentedButton(
+          selected = selectedPayMethod == "MOMO",
+          onClick = { selectedPayMethod = "MOMO" },
+          shape = SegmentedButtonDefaults.itemShape(1, 2),
+          label = { Text("Ví Momo", maxLines = 1) },
+        )
+      }
+      Spacer(Modifier.height(6.dp))
       Text(
-        VuzStrings.t(
-          language,
-          "Chuyển khoản tới ${settings.bankName} • ${settings.bankAccountNo} (${settings.bankAccountHolder}). Hệ thống cấp mã tham chiếu duy nhất để Admin đối chiếu sao kê — KHÔNG nhận ảnh chụp màn hình.",
-          "Transfer to ${settings.bankName} • ${settings.bankAccountNo} (${settings.bankAccountHolder}). Unique reference code used for statement reconciliation — screenshots are never accepted.",
-        ),
+        if (selectedPayMethod == "MOMO") {
+          VuzStrings.t(
+            language,
+            "Ghi nhận thanh toán Momo: Ứng dụng tạo mã tham chiếu MOMO-... duy nhất (không xử lý thẻ/tiền trong APK). Admin đối chiếu & duyệt qua Web Admin.",
+            "Momo Recording: Generates a unique MOMO-... transfer code (zero in-app billing). Approved via standalone Web Admin.",
+          )
+        } else {
+          VuzStrings.t(
+            language,
+            "Chuyển khoản tới ${settings.bankName} • ${settings.bankAccountNo} (${settings.bankAccountHolder}). Hệ thống cấp mã tham chiếu VUZ-... để Web Admin đối chiếu sao kê.",
+            "Transfer to ${settings.bankName} • ${settings.bankAccountNo} (${settings.bankAccountHolder}). Reconciled via standalone Web Admin.",
+          )
+        },
         style = MaterialTheme.typography.bodySmall,
         color = TextSecondary,
       )
     }
 
-    items(plans.filter { it.isActive }, key = { it.id }) { plan ->
+    items(visiblePlans, key = { it.id }) { plan ->
       CyberCard(accentColor = if (plan.code == "MONTHLY" || plan.code == "YEARLY") NeonCyan else SurfaceBorder) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
           Column(modifier = Modifier.weight(1f)) {
             Text(if (language == AppLanguage.VI) plan.nameVi else plan.nameEn, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
             Text(plan.promoText, style = MaterialTheme.typography.bodySmall, color = NeonCyan)
             Text(
-              text = if (plan.durationDays == 0) VuzStrings.t(language, "Không giới hạn ngày", "Unlimited days") else "${plan.durationDays} ${VuzStrings.t(language, "ngày", "days")}",
+              text = if (plan.durationDays == 0) VuzStrings.t(language, "Không giới hạn ngày", "Unlimited days") else "${plan.durationDays} ${VuzStrings.t(language, "ngày", "days")} • ${plan.maxDeviceTransfers.coerceAtMost(2)} ${VuzStrings.t(language, "thiết bị", "devices")}",
               style = MaterialTheme.typography.labelSmall,
               color = TextMuted,
             )
@@ -162,10 +213,13 @@ fun LicensePaymentScreen(
             if (plan.priceVnd > 0) {
               Spacer(Modifier.height(6.dp))
               Button(
-                onClick = { onRequestBankTransfer(plan.code) },
-                modifier = Modifier.heightIn(min = 48.dp),
+                onClick = { onRequestPayment(plan.code, selectedPayMethod) },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("request_pay_${plan.code}"),
               ) {
-                Text(VuzStrings.t(language, "Tạo mã CK", "Request Pay"))
+                Text(
+                  if (selectedPayMethod == "MOMO") VuzStrings.t(language, "Tạo mã Momo", "Momo Ref")
+                  else VuzStrings.t(language, "Tạo mã VietQR", "Bank Ref")
+                )
               }
             }
           }
@@ -173,45 +227,29 @@ fun LicensePaymentScreen(
       }
     }
 
-    // Link-Bypass Reward Campaigns
-    if (campaigns.any { it.isActive }) {
-      item {
-        Text(VuzStrings.t(language, "Nhiệm vụ vượt liên kết nhận thưởng", "Link-Bypass Reward Campaigns"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-      }
-      items(campaigns.filter { it.isActive }, key = { it.id }) { camp ->
-        CyberCard(accentColor = AmberWarning) {
-          Text(camp.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-          Text(
-            "${camp.stepsCount} ${VuzStrings.t(language, "bước", "steps")} • ${VuzStrings.t(language, "Thưởng", "Reward")}: ${camp.rewardPlanCode} (${camp.rewardDays}d) • Cooldown ${camp.cooldownHours}h",
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
-          )
-          Spacer(Modifier.height(8.dp))
-          OutlinedTextField(
-            value = campaignProofCode,
-            onValueChange = { campaignProofCode = it },
-            label = { Text(VuzStrings.t(language, "Mã xác nhận nhận được sau vượt link", "Verification code from link")) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          Spacer(Modifier.height(8.dp))
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-              onClick = {
-                runCatching {
-                  context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(camp.targetUrl)))
-                }
-              },
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            ) {
-              Text(VuzStrings.t(language, "Mở liên kết", "Open Link"))
-            }
-            Button(
-              onClick = { onClaimCampaign(camp, campaignProofCode); campaignProofCode = "" },
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            ) {
-              Text(VuzStrings.t(language, "Nhận thưởng", "Claim Reward"))
-            }
+    // Legal & Support Card
+    item {
+      CyberCard(accentColor = SurfaceBorder) {
+        Text(VuzStrings.t(language, "Pháp lý, Hoàn tiền & Hỗ trợ", "Legal, Refund & Support"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Spacer(Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedButton(
+            onClick = { legalTab = LegalTab.TERMS; showLegalDialog = true },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+          ) {
+            Text(VuzStrings.t(language, "Điều khoản", "Terms"), maxLines = 1)
+          }
+          OutlinedButton(
+            onClick = { legalTab = LegalTab.REFUND; showLegalDialog = true },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+          ) {
+            Text(VuzStrings.t(language, "Hoàn tiền", "Refund"), maxLines = 1)
+          }
+          FilledTonalButton(
+            onClick = { legalTab = LegalTab.SUPPORT; showLegalDialog = true },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+          ) {
+            Text(VuzStrings.t(language, "Hỗ trợ", "Support"), maxLines = 1)
           }
         }
       }
@@ -245,5 +283,14 @@ fun LicensePaymentScreen(
         Text("Device: ${lh.deviceId} • ${dateFmt.format(Date(lh.activatedAt))}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
       }
     }
+  }
+
+  if (showLegalDialog) {
+    LegalAndSupportDialog(
+      language = language,
+      initialTab = legalTab,
+      onDismiss = { showLegalDialog = false },
+      onShowBanner = onShowBanner,
+    )
   }
 }

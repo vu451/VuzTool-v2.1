@@ -29,7 +29,7 @@ import org.robolectric.annotation.Config
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class Phase2And3FeaturesTest {
 
   private lateinit var server: MockWebServer

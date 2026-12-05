@@ -31,6 +31,7 @@ data class OtaReleaseInfo(
   val termuxVersion: String,
   val releaseNotes: String,
   val isPaused: Boolean,
+  val minVersionCode: Int = 1,
 )
 
 data class AppUpdateInfo(
@@ -43,6 +44,7 @@ data class AppUpdateInfo(
   val releaseNotes: String,
   val source: String,
   val isPaused: Boolean = false,
+  val minVersionCode: Int = 1,
 )
 
 class VuzServerClient(
@@ -205,6 +207,64 @@ class VuzServerClient(
       deviceId = deviceId,
     )
 
+  suspend fun submitPaymentRequest(
+    baseUrl: String,
+    accessToken: String,
+    deviceSecret: String?,
+    deviceId: String,
+    planCode: String,
+    method: String,
+  ): Result<JSONObject> =
+    postJson(
+      baseUrl = baseUrl,
+      path = "/api/payments/request",
+      bodyObj = JSONObject().apply {
+        put("plan_code", planCode)
+        put("method", method)
+        put("device_id", deviceId)
+      },
+      accessToken = accessToken,
+      deviceSecret = deviceSecret,
+      deviceId = deviceId,
+    )
+
+  suspend fun fetchPlans(baseUrl: String): Result<List<JSONObject>> = withContext(Dispatchers.IO) {
+    val (ok, err) = isAllowedBackendUrl(baseUrl)
+    if (!ok) return@withContext Result.failure(IllegalArgumentException(err ?: "Invalid URL"))
+    val cleanBase = baseUrl.trimEnd('/')
+    runCatching {
+      val req = Request.Builder().url("$cleanBase/api/plans").get().build()
+      httpClient.newCall(req).execute().use { resp ->
+        val text = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) error("HTTP ${resp.code}: ${text.take(180)}")
+        val arr = JSONObject(text).optJSONArray("plans") ?: return@use emptyList()
+        buildList {
+          for (i in 0 until arr.length()) {
+            arr.optJSONObject(i)?.let { add(it) }
+          }
+        }
+      }
+    }
+  }
+
+  suspend fun fetchSignedPluginCatalogJson(catalogUrl: String): Result<String> = withContext(Dispatchers.IO) {
+    val (ok, err) = isAllowedBackendUrl(catalogUrl)
+    if (!ok) return@withContext Result.failure(IllegalArgumentException(err ?: "Blocked catalog URL"))
+    runCatching {
+      val req = Request.Builder()
+        .url(catalogUrl.trim())
+        .header("Accept", "application/json")
+        .header("User-Agent", "KimVu-Android/1.0")
+        .get()
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val text = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) error("HTTP ${resp.code}: ${text.take(160)}")
+        text
+      }
+    }
+  }
+
   suspend fun fetchLatestOta(baseUrl: String, channel: String = "Stable"): Result<OtaReleaseInfo> =
     withContext(Dispatchers.IO) {
       val (ok, err) = isAllowedBackendUrl(baseUrl)
@@ -218,12 +278,13 @@ class VuzServerClient(
           val rel = JSONObject(text).optJSONObject("release") ?: error("No release found for $channel")
           OtaReleaseInfo(
             channel = rel.optString("channel", channel),
-            version = rel.optString("version", "2.1.0"),
+            version = rel.optString("version", "1.0.0"),
             apkUrl = rel.optString("apk_url", ""),
             apkSha256 = rel.optString("apk_sha256", ""),
-            termuxVersion = rel.optString("termux_version", "2.1.0"),
+            termuxVersion = rel.optString("termux_version", "1.0.0"),
             releaseNotes = rel.optString("release_notes", ""),
             isPaused = rel.optInt("is_paused", 0) == 1,
+            minVersionCode = rel.optInt("min_version_code", 1),
           )
         }
       }
@@ -300,6 +361,7 @@ class VuzServerClient(
         releaseNotes = rel.releaseNotes,
         source = source,
         isPaused = rel.isPaused,
+        minVersionCode = rel.minVersionCode,
       )
     )
   }

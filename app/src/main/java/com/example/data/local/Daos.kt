@@ -231,6 +231,9 @@ interface SystemDao {
   @Query("SELECT * FROM plugins ORDER BY installedAt DESC")
   fun observePlugins(): Flow<List<PluginEntity>>
 
+  @Query("SELECT * FROM plugins WHERE id = :id LIMIT 1")
+  suspend fun findPlugin(id: String): PluginEntity?
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertPlugin(plugin: PluginEntity)
 
@@ -320,4 +323,34 @@ interface PersonalDao {
 
   @Query("UPDATE personal_expenses SET ownerKey = :newOwner, syncStatus = 'PENDING_UPSERT' WHERE ownerKey = 'guest'")
   suspend fun migrateGuestExpensesTo(newOwner: String)
+}
+
+@Dao
+interface PomodoroDao {
+  @Query("SELECT * FROM pomodoro_sessions WHERE ownerKey = :ownerKey ORDER BY completedAt DESC")
+  fun observeAll(ownerKey: String): Flow<List<PomodoroSessionEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insert(session: PomodoroSessionEntity)
+
+  @Query("DELETE FROM pomodoro_sessions WHERE ownerKey = :ownerKey")
+  suspend fun deleteAllForOwner(ownerKey: String)
+}
+
+@Dao
+interface VaultDao {
+  @Query("SELECT * FROM vault_entries WHERE ownerKey = :ownerKey ORDER BY updatedAt DESC")
+  fun observeForOwner(ownerKey: String): Flow<List<VaultEntryEntity>>
+
+  @Query("SELECT COUNT(*) FROM vault_entries WHERE ownerKey = :ownerKey")
+  suspend fun countForOwner(ownerKey: String): Int
+
+  @Query("SELECT * FROM vault_entries WHERE id = :id LIMIT 1")
+  suspend fun find(id: String): VaultEntryEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsert(entry: VaultEntryEntity)
+
+  @Query("DELETE FROM vault_entries WHERE id = :id")
+  suspend fun delete(id: String)
 }
