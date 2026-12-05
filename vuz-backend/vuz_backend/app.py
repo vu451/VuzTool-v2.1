@@ -326,13 +326,25 @@ class VuzBackendApp:
 
         if not target.exists() or not target.is_file():
             return self._json_resp(404, {"ok": False, "error": "Web portal asset not built yet"})
-        ctype, _ = mimetypes.guess_type(str(target))
-        content = target.read_bytes()
+        stat = target.stat()
+        cache = getattr(self, "_web_cache", None)
+        if cache is None:
+            cache = {}
+            self._web_cache = cache
+        key = str(target)
+        cached = cache.get(key)
+        if cached is not None and cached[0] == stat.st_mtime_ns:
+            ctype, content = cached[1], cached[2]
+        else:
+            ctype, _ = mimetypes.guess_type(key)
+            content = target.read_bytes()
+            cache[key] = (stat.st_mtime_ns, ctype, content)
         headers = {
             "Content-Type": f"{ctype or 'text/html'}; charset=utf-8",
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",
             "Content-Security-Policy": "default-src 'self' 'unsafe-inline' data:; img-src 'self' data: https:; connect-src 'self';",
+            "Cache-Control": "public, max-age=300" if path.startswith("/static/") else "no-cache",
         }
         return 200, headers, content
 

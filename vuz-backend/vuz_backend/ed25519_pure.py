@@ -102,13 +102,50 @@ def _scalar_clamp(seed: bytes) -> Tuple[int, bytes]:
     return int.from_bytes(a_bytes, "little"), h[32:]
 
 
+_B_POWERS: list[tuple[int, int, int, int]] = []
+_KEY_CACHE: dict[bytes, tuple[bytes, int, bytes]] = {}
+
+
+def _get_b_powers() -> list[tuple[int, int, int, int]]:
+    if not _B_POWERS:
+        p = _B
+        for _ in range(256):
+            _B_POWERS.append(p)
+            p = _edwards_add(p, p)
+    return _B_POWERS
+
+
+def _scalarmult_base(e: int) -> tuple[int, int, int, int]:
+    powers = _get_b_powers()
+    q = (0, 1, 1, 0)
+    i = 0
+    while e > 0 and i < 256:
+        if e & 1:
+            q = _edwards_add(q, powers[i])
+        e >>= 1
+        i += 1
+    if e > 0:
+        p = _edwards_add(powers[-1], powers[-1])
+        while e > 0:
+            if e & 1:
+                q = _edwards_add(q, p)
+            p = _edwards_add(p, p)
+            e >>= 1
+    return q
+
+
 def generate_keypair(seed: bytes | None = None) -> tuple[bytes, bytes]:
     """Return (seed32, public32)."""
     sk = seed if seed is not None else os.urandom(32)
     if len(sk) != 32:
         raise ValueError("Ed25519 seed must be 32 bytes")
-    a, _ = _scalar_clamp(sk)
-    pk = _encodepoint(_scalarmult(_B, a))
+    cached = _KEY_CACHE.get(sk)
+    if cached is not None:
+        return sk, cached[0]
+    a, prefix = _scalar_clamp(sk)
+    pk = _encodepoint(_scalarmult_base(a))
+    if len(_KEY_CACHE) < 64:
+        _KEY_CACHE[sk] = (pk, a, prefix)
     return sk, pk
 
 
@@ -118,9 +155,13 @@ def public_key_from_seed(seed: bytes) -> bytes:
 
 def sign(seed: bytes, message: bytes) -> bytes:
     sk, pk = generate_keypair(seed)
-    a, prefix = _scalar_clamp(sk)
+    cached = _KEY_CACHE.get(sk)
+    if cached is not None:
+        _, a, prefix = cached
+    else:
+        a, prefix = _scalar_clamp(sk)
     r = int.from_bytes(hashlib.sha512(prefix + message).digest(), "little") % _L
-    r_point = _encodepoint(_scalarmult(_B, r))
+    r_point = _encodepoint(_scalarmult_base(r))
     h_ram = int.from_bytes(hashlib.sha512(r_point + pk + message).digest(), "little") % _L
     s = (r + h_ram * a) % _L
     return r_point + s.to_bytes(32, "little")
