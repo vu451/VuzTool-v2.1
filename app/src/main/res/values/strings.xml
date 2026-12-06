@@ -5,12 +5,12 @@
     <string name="widget_title_format">KIM VŨ v%1$s</string>
 
     <!-- Navigation -->
-    <string name="nav_home">Tổng quan</string>
+    <string name="nav_home">Trang chủ</string>
     <string name="nav_daily">Hằng ngày</string>
     <string name="nav_tools">Công cụ</string>
-    <string name="nav_ai">Trợ lý AI</string>
-    <string name="nav_profile">Tài khoản</string>
-    <string name="nav_dev_studio">Dev Studio &amp; Quyền</string>
+    <string name="nav_ai">AI</string>
+    <string name="nav_profile">Tôi</string>
+    <string name="nav_dev_studio">Dev</string>
     <string name="nav_categories">Danh mục</string>
     <string name="nav_online">Trực tuyến</string>
     <string name="nav_licenses">Giấy phép</string>
@@ -40,4 +40,7 @@
     <string name="settings_ai_cloud_sync">Đồng bộ lịch sử AI lên Cloud</string>
     <string name="ai_free_quota_exhausted">Đã hết %1$d lượt Firebase AI miễn phí hôm nay. Thêm Gemini API Key (BYOK) để dùng không giới hạn hoặc nâng cấp Pro.</string>
     <string name="ai_voice_unavailable">Thiết bị chưa hỗ trợ nhận diện giọng nói Google.</string>
+    <string name="dev_mode_banner">Chế độ nhà phát triển đang bật</string>
+    <string name="dev_mode_turn_off">Tắt</string>
+    <string name="dev_mode_unlocked">Đã bật Chế độ nhà phát triển</string>
 </resources>

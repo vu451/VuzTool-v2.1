@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -144,7 +145,7 @@ fun ProfileScreen(
             if (googleAuthInProgress) {
               CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = ObsidianBg)
             } else {
-              Icon(Icons.Filled.Login, contentDescription = null)
+              Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null)
             }
             Spacer(Modifier.width(8.dp))
             Text(VuzStrings.t(language, "Đăng nhập Google để đồng bộ Firebase", "Sign in with Google to Sync"))

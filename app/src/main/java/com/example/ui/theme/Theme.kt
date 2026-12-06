@@ -1,40 +1,98 @@
 package com.example.ui.theme
 
 import android.os.Build
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
+enum class VuzThemeMode(val code: String, val labelVi: String, val labelEn: String) {
+  SYSTEM("system", "Hệ thống", "System"),
+  LIGHT("light", "Sáng", "Light"),
+  DARK("dark", "Tối", "Dark"),
+  AMOLED("amoled", "AMOLED", "AMOLED"),
+  ;
+
+  companion object {
+    fun fromCode(code: String?): VuzThemeMode =
+      entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: DARK
+  }
+}
+
 private val VuzDarkColorScheme =
   darkColorScheme(
     primary = NeonCyan,
-    onPrimary = ObsidianBg,
-    primaryContainer = ColorTokens.CyanContainer,
-    onPrimaryContainer = NeonCyan,
+    onPrimary = DarkBg,
+    primaryContainer = Color(0xFF10343D),
+    onPrimaryContainer = Color(0xFFA6F2FC),
     secondary = ElectricPurple,
-    onSecondary = TextPrimary,
-    secondaryContainer = ColorTokens.PurpleContainer,
-    onSecondaryContainer = TextPrimary,
-    tertiary = VuzRed,
-    onTertiary = TextPrimary,
-    tertiaryContainer = ColorTokens.RedContainer,
-    onTertiaryContainer = TextPrimary,
-    background = ObsidianBg,
-    onBackground = TextPrimary,
-    surface = SurfaceDark,
-    onSurface = TextPrimary,
-    surfaceVariant = SurfaceElevated,
-    onSurfaceVariant = TextSecondary,
-    outline = SurfaceBorder,
+    onSecondary = DarkBg,
+    secondaryContainer = Color(0xFF332A12),
+    onSecondaryContainer = Color(0xFFF9E5A7),
+    tertiary = EmeraldSuccess,
+    onTertiary = DarkBg,
+    tertiaryContainer = Color(0xFF0E3325),
+    onTertiaryContainer = Color(0xFFA7F3D0),
+    background = DarkBg,
+    onBackground = DarkTextPrimary,
+    surface = DarkSurface,
+    onSurface = DarkTextPrimary,
+    surfaceVariant = DarkSurfaceElevated,
+    onSurfaceVariant = DarkTextSecondary,
+    outline = DarkBorder,
+    outlineVariant = Color(0xFF252B38),
+    inverseSurface = Color(0xFFF2F4F8),
+    inverseOnSurface = Color(0xFF0F1115),
+    inversePrimary = Color(0xFF0E7490),
     error = RoseDanger,
-    onError = TextPrimary,
+    onError = DarkBg,
+  )
+
+private val VuzAmoledColorScheme =
+  VuzDarkColorScheme.copy(
+    background = AmoledBg,
+    surface = AmoledSurface,
+    surfaceVariant = AmoledElevated,
+    outline = AmoledBorder,
+  )
+
+private val VuzLightColorScheme =
+  lightColorScheme(
+    primary = LightPrimary,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFD8F3F8),
+    onPrimaryContainer = Color(0xFF083344),
+    secondary = LightAccentGold,
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFFEF3C7),
+    onSecondaryContainer = Color(0xFF451A03),
+    tertiary = LightSuccess,
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFD1FAE5),
+    onTertiaryContainer = Color(0xFF064E3B),
+    background = LightBg,
+    onBackground = LightTextPrimary,
+    surface = LightSurface,
+    onSurface = LightTextPrimary,
+    surfaceVariant = LightSurfaceElevated,
+    onSurfaceVariant = LightTextSecondary,
+    outline = LightBorder,
+    outlineVariant = Color(0xFFE2E8F0),
+    inverseSurface = Color(0xFF181C24),
+    inverseOnSurface = Color(0xFFF8FAFC),
+    inversePrimary = Color(0xFF4FD8EB),
+    error = LightDanger,
+    onError = Color.White,
   )
 
 private val CyberSakuraScheme =
@@ -44,20 +102,22 @@ private val CyberSakuraScheme =
     primaryContainer = Color(0xFF3E1530),
     onPrimaryContainer = Color(0xFFFFA8DE),
     secondary = Color(0xFFC084FC),
-    onSecondary = Color(0xFFFDF4FF),
+    onSecondary = Color(0xFF190A2E),
     secondaryContainer = Color(0xFF2D1942),
     onSecondaryContainer = Color(0xFFF3E8FF),
     tertiary = Color(0xFFFB7185),
-    onTertiary = TextPrimary,
+    onTertiary = Color(0xFF1A0815),
     background = Color(0xFF110714),
-    onBackground = TextPrimary,
+    onBackground = DarkTextPrimary,
     surface = Color(0xFF1B0E20),
-    onSurface = TextPrimary,
+    onSurface = DarkTextPrimary,
     surfaceVariant = Color(0xFF26142E),
-    onSurfaceVariant = Color(0xFFD8B4DE),
+    onSurfaceVariant = Color(0xFFEAD4F0),
     outline = Color(0xFF472554),
+    inverseSurface = Color(0xFFF2F4F8),
+    inverseOnSurface = Color(0xFF110714),
     error = RoseDanger,
-    onError = TextPrimary,
+    onError = Color(0xFF110714),
   )
 
 private val EmeraldMatrixScheme =
@@ -66,51 +126,49 @@ private val EmeraldMatrixScheme =
     onPrimary = Color(0xFF041A12),
     primaryContainer = Color(0xFF0B3626),
     onPrimaryContainer = Color(0xFF6EE7B7),
-    secondary = Color(0xFF22D3EE),
+    secondary = Color(0xFF4FD8EB),
     onSecondary = Color(0xFF061B20),
     secondaryContainer = Color(0xFF0B2F38),
     onSecondaryContainer = Color(0xFFA5F3FC),
     tertiary = Color(0xFFA3E635),
     onTertiary = Color(0xFF121C04),
-    background = Color(0xFF040F0A),
-    onBackground = TextPrimary,
-    surface = Color(0xFF0A1912),
-    onSurface = TextPrimary,
-    surfaceVariant = Color(0xFF10261B),
-    onSurfaceVariant = Color(0xFFA7D8C2),
-    outline = Color(0xFF1E4532),
+    background = Color(0xFF07110C),
+    onBackground = DarkTextPrimary,
+    surface = Color(0xFF0D1B14),
+    onSurface = DarkTextPrimary,
+    surfaceVariant = Color(0xFF14291E),
+    onSurfaceVariant = Color(0xFFBBE7D2),
+    outline = Color(0xFF234B37),
+    inverseSurface = Color(0xFFF2F4F8),
+    inverseOnSurface = Color(0xFF07110C),
     error = RoseDanger,
-    onError = TextPrimary,
+    onError = Color(0xFF07110C),
   )
 
 private val SolarGoldScheme =
   darkColorScheme(
-    primary = Color(0xFFFBBF24),
-    onPrimary = Color(0xFF1F1402),
-    primaryContainer = Color(0xFF3D2906),
+    primary = Color(0xFFE6C36A),
+    onPrimary = Color(0xFF1C1302),
+    primaryContainer = Color(0xFF3D2D09),
     onPrimaryContainer = Color(0xFFFDE68A),
-    secondary = Color(0xFFFB923C),
-    onSecondary = Color(0xFF220F03),
-    secondaryContainer = Color(0xFF3E1E0B),
-    onSecondaryContainer = Color(0xFFFED7AA),
-    tertiary = Color(0xFF38BDF8),
-    onTertiary = Color(0xFF041A26),
-    background = Color(0xFF120C04),
-    onBackground = TextPrimary,
-    surface = Color(0xFF1C1308),
-    onSurface = TextPrimary,
-    surfaceVariant = Color(0xFF2A1D0D),
-    onSurfaceVariant = Color(0xFFE5CFA6),
-    outline = Color(0xFF4E371A),
+    secondary = Color(0xFF4FD8EB),
+    onSecondary = Color(0xFF041A20),
+    secondaryContainer = Color(0xFF0E2F36),
+    onSecondaryContainer = Color(0xFFA5F3FC),
+    tertiary = Color(0xFF34D399),
+    onTertiary = Color(0xFF041A12),
+    background = Color(0xFF120E06),
+    onBackground = DarkTextPrimary,
+    surface = Color(0xFF1B150A),
+    onSurface = DarkTextPrimary,
+    surfaceVariant = Color(0xFF271F10),
+    onSurfaceVariant = Color(0xFFE8D8B8),
+    outline = Color(0xFF4B3A1D),
+    inverseSurface = Color(0xFFF2F4F8),
+    inverseOnSurface = Color(0xFF120E06),
     error = RoseDanger,
-    onError = TextPrimary,
+    onError = Color(0xFF120E06),
   )
-
-private object ColorTokens {
-  val CyanContainer = Color(0xFF0E2A3C)
-  val PurpleContainer = Color(0xFF231942)
-  val RedContainer = Color(0xFF361B22)
-}
 
 data class VuzThemePreset(
   val id: String,
@@ -122,14 +180,20 @@ data class VuzThemePreset(
 
 object VuzThemeRegistry {
   val presets: List<VuzThemePreset> = listOf(
-    VuzThemePreset("default_obsidian", "Kim Vũ Obsidian (Mặc định)", "Kim Vu Obsidian (Default)", NeonCyan, VuzDarkColorScheme),
+    VuzThemePreset("default_obsidian", "Kim Vũ Neutral Dark", "Kim Vu Neutral Dark", NeonCyan, VuzDarkColorScheme),
     VuzThemePreset("theme_cyber_sakura", "Cyber Sakura", "Cyber Sakura", Color(0xFFFF6EC7), CyberSakuraScheme),
     VuzThemePreset("theme_emerald_matrix", "Emerald Matrix", "Emerald Matrix", Color(0xFF34D399), EmeraldMatrixScheme),
-    VuzThemePreset("theme_solar_gold", "Solar Gold", "Solar Gold", Color(0xFFFBBF24), SolarGoldScheme),
+    VuzThemePreset("theme_solar_gold", "Solar Gold", "Solar Gold", Color(0xFFE6C36A), SolarGoldScheme),
   )
 
   fun resolve(packId: String): ColorScheme =
     presets.firstOrNull { it.id == packId }?.scheme ?: VuzDarkColorScheme
+}
+
+object VuzColorSchemes {
+  val dark: ColorScheme = VuzDarkColorScheme
+  val light: ColorScheme = VuzLightColorScheme
+  val amoled: ColorScheme = VuzAmoledColorScheme
 }
 
 val VuzShapes =
@@ -144,18 +208,64 @@ val VuzShapes =
 fun VuzToolTheme(
   dynamicColor: Boolean = false,
   themePackId: String = "default_obsidian",
+  themeMode: String = VuzThemeMode.DARK.code,
   content: @Composable () -> Unit,
 ) {
   val context = LocalContext.current
-  val scheme = if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-    dynamicDarkColorScheme(context)
-  } else {
-    VuzThemeRegistry.resolve(themePackId)
+  val mode = VuzThemeMode.fromCode(themeMode)
+  val systemDark = isSystemInDarkTheme()
+  val isDark = when (mode) {
+    VuzThemeMode.SYSTEM -> systemDark
+    VuzThemeMode.LIGHT -> false
+    VuzThemeMode.DARK, VuzThemeMode.AMOLED -> true
   }
-  MaterialTheme(
-    colorScheme = scheme,
-    typography = VuzTypography,
-    shapes = VuzShapes,
-    content = content,
-  )
+
+  val basePreset = VuzThemeRegistry.resolve(themePackId)
+  val scheme = when {
+    dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+      val dyn = if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+      if (mode == VuzThemeMode.AMOLED) {
+        dyn.copy(background = AmoledBg, surface = AmoledSurface)
+      } else {
+        dyn
+      }
+    }
+    !isDark -> VuzLightColorScheme
+    mode == VuzThemeMode.AMOLED -> basePreset.copy(
+      background = AmoledBg,
+      surface = AmoledSurface,
+      surfaceVariant = AmoledElevated,
+      outline = AmoledBorder,
+    )
+    else -> basePreset
+  }
+
+  val semantic = when {
+    !isDark -> LightSemanticColors.copy(
+      accentPrimary = scheme.primary,
+      accentSecondary = scheme.secondary,
+    )
+    mode == VuzThemeMode.AMOLED -> AmoledSemanticColors.copy(
+      accentPrimary = scheme.primary,
+      accentSecondary = scheme.secondary,
+    )
+    else -> DarkSemanticColors.copy(
+      background = scheme.background,
+      surface = scheme.surface,
+      surfaceElevated = scheme.surfaceVariant,
+      border = scheme.outline,
+      accentPrimary = scheme.primary,
+      accentSecondary = scheme.secondary,
+      textSecondary = scheme.onSurfaceVariant,
+    )
+  }
+
+  CompositionLocalProvider(LocalVuzColors provides semantic) {
+    MaterialTheme(
+      colorScheme = scheme,
+      typography = VuzTypography,
+      shapes = VuzShapes,
+      content = content,
+    )
+  }
 }

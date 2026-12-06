@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,10 +35,12 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.ai.GeminiModelInfo
 import com.example.core.common.UiState
+import com.example.core.config.RemoteConfigState
 import com.example.data.local.AiConversationEntity
 import com.example.data.local.AiKeyConfigEntity
 import com.example.data.local.AiMessageEntity
 import com.example.data.local.AiPromptPresetEntity
+import com.example.data.local.AppMode
 import com.example.data.local.AppPreferences
 import com.example.data.model.AiMode
 import com.example.data.model.AiProvider
@@ -55,6 +58,8 @@ import java.util.Locale
 @Composable
 fun AiAssistantScreen(
   language: AppLanguage,
+  appMode: AppMode = AppMode.NORMAL,
+  remoteConfig: RemoteConfigState = RemoteConfigState.SAFE_DEFAULT,
   aiConfigs: List<AiKeyConfigEntity>,
   messages: List<AiMessageEntity>,
   conversations: List<AiConversationEntity> = emptyList(),
@@ -63,6 +68,8 @@ fun AiAssistantScreen(
   aiAdvancedMode: Boolean = false,
   freeFirebaseDailyCount: Int = 0,
   isProUser: Boolean = false,
+  aiConsentAccepted: Boolean = false,
+  onAcceptAiConsent: () -> Unit = {},
   isSending: Boolean,
   streamingText: String?,
   isOnline: Boolean,
@@ -98,6 +105,7 @@ fun AiAssistantScreen(
   var showPresetDialog by remember { mutableStateOf(false) }
   var initialSheetProvider by remember { mutableStateOf(AiProvider.FIREBASE_AI) }
   var pendingRiskConfirm by remember { mutableStateOf<Pair<String, AiRiskAssessment>?>(null) }
+  var pendingConsentPrompt by remember { mutableStateOf<String?>(null) }
   var twoStepChecked by remember { mutableStateOf(false) }
   var speakingMessageId by remember { mutableStateOf<Long?>(null) }
   var ttsReady by remember { mutableStateOf(false) }
@@ -129,8 +137,8 @@ fun AiAssistantScreen(
     }
   }
 
-  LaunchedEffect(aiAdvancedMode) {
-    if (!aiAdvancedMode && mode != AiMode.CHAT) {
+  LaunchedEffect(appMode, aiAdvancedMode) {
+    if ((appMode == AppMode.NORMAL || !aiAdvancedMode) && mode != AiMode.CHAT) {
       mode = AiMode.CHAT
     }
   }
@@ -148,14 +156,25 @@ fun AiAssistantScreen(
   val primaryProvider = AiProvider.fromId(activeDefault?.providerId ?: AiProvider.FIREBASE_AI.id)
   val activeConversation = conversations.firstOrNull { it.id == activeConversationId }
   val activePresetId = activeConversation?.presetId ?: 1L
+  val effectiveQuota = remoteConfig.freeAiDailyQuota.coerceAtLeast(0)
+  val remainingQuota = (effectiveQuota - freeFirebaseDailyCount).coerceAtLeast(0)
 
-  val quickTemplates = listOf(
-    VuzStrings.t(language, "Viết script Python:", "Write Python script:") to VuzStrings.t(language, "Viết Python", "Python Code"),
-    VuzStrings.t(language, "Viết hàm Kotlin:", "Write Kotlin code:") to VuzStrings.t(language, "Viết Kotlin", "Kotlin Code"),
-    VuzStrings.t(language, "Tóm tắt:", "Summarize:") to VuzStrings.t(language, "Tóm tắt", "Summarize"),
-    VuzStrings.t(language, "Giải thích ngắn gọn:", "Explain briefly:") to VuzStrings.t(language, "Giải thích", "Explain"),
-    VuzStrings.t(language, "Lập kế hoạch 5 bước:", "5-step plan:") to VuzStrings.t(language, "Kế hoạch", "Plan"),
-  )
+  val quickTemplates = if (appMode == AppMode.NORMAL) {
+    listOf(
+      VuzStrings.t(language, "Tóm tắt văn bản:", "Summarize text:") to VuzStrings.t(language, "Tóm tắt", "Summarize"),
+      VuzStrings.t(language, "Lập kế hoạch ngày:", "Plan my day:") to VuzStrings.t(language, "Kế hoạch ngày", "Daily Plan"),
+      VuzStrings.t(language, "Viết email lịch sự:", "Write a polite email:") to VuzStrings.t(language, "Viết email", "Write Email"),
+      VuzStrings.t(language, "Gợi ý chi tiêu tiết kiệm:", "Smart budget tips:") to VuzStrings.t(language, "Mẹo tiết kiệm", "Saving Tips"),
+    )
+  } else {
+    listOf(
+      VuzStrings.t(language, "Viết script Python:", "Write Python script:") to VuzStrings.t(language, "Viết Python", "Python Code"),
+      VuzStrings.t(language, "Viết hàm Kotlin:", "Write Kotlin code:") to VuzStrings.t(language, "Viết Kotlin", "Kotlin Code"),
+      VuzStrings.t(language, "Tóm tắt:", "Summarize:") to VuzStrings.t(language, "Tóm tắt", "Summarize"),
+      VuzStrings.t(language, "Giải thích ngắn gọn:", "Explain briefly:") to VuzStrings.t(language, "Giải thích", "Explain"),
+      VuzStrings.t(language, "Lập kế hoạch 5 bước:", "5-step plan:") to VuzStrings.t(language, "Kế hoạch", "Plan"),
+    )
+  }
 
   fun shareText(title: String, body: String) {
     val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -183,64 +202,73 @@ fun AiAssistantScreen(
       Column(modifier = Modifier.weight(1f)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           Text(
-            text = primaryProvider.displayName,
+            text = if (appMode == AppMode.NORMAL) {
+              VuzStrings.t(language, "Trợ lý Kim Vũ", "Kim Vũ Assistant")
+            } else {
+              primaryProvider.displayName
+            },
             style = MaterialTheme.typography.titleMedium,
             color = TextPrimary,
             maxLines = 1,
           )
           val quotaBadge = when {
-            primaryProvider == AiProvider.LOCAL -> "Local ∞"
-            primaryProvider != AiProvider.FIREBASE_AI -> "BYOK ∞"
+            primaryProvider == AiProvider.LOCAL && appMode == AppMode.DEVELOPER -> "Local ∞"
+            primaryProvider != AiProvider.FIREBASE_AI && appMode == AppMode.DEVELOPER -> "BYOK ∞"
             isProUser -> "Pro ∞"
-            else -> "Free ${(AppPreferences.FREE_FIREBASE_AI_DAILY_LIMIT - freeFirebaseDailyCount).coerceAtLeast(0)}/${AppPreferences.FREE_FIREBASE_AI_DAILY_LIMIT}"
+            appMode == AppMode.NORMAL -> VuzStrings.t(language, "Còn $remainingQuota/$effectiveQuota lượt", "$remainingQuota/$effectiveQuota left")
+            else -> "Free $remainingQuota/$effectiveQuota"
           }
           val quotaColor = when {
-            primaryProvider != AiProvider.FIREBASE_AI || isProUser -> EmeraldSuccess
-            freeFirebaseDailyCount >= AppPreferences.FREE_FIREBASE_AI_DAILY_LIMIT -> RoseDanger
-            freeFirebaseDailyCount >= 17 -> AmberWarning
+            isProUser || (appMode == AppMode.DEVELOPER && primaryProvider != AiProvider.FIREBASE_AI) -> EmeraldSuccess
+            remainingQuota <= 0 -> RoseDanger
+            remainingQuota <= 3 -> AmberWarning
             else -> NeonCyan
           }
           NeonBadge(text = quotaBadge, color = quotaColor)
         }
-        Text(
-          text = buildString {
-            append(activeDefault?.selectedModel ?: primaryProvider.defaultModel)
-            append(" • ")
-            append(
-              when {
-                primaryProvider == AiProvider.LOCAL -> VuzStrings.t(language, "Ngoại tuyến", "Offline")
-                !isOnline -> VuzStrings.t(language, "Cần mạng", "Needs net")
-                primaryProvider == AiProvider.FIREBASE_AI -> VuzStrings.t(language, "Cần Internet", "Online")
-                else -> "BYOK"
-              }
-            )
-          },
-          style = MaterialTheme.typography.labelSmall,
-          color = NeonCyan,
-          maxLines = 1,
-        )
+        if (appMode == AppMode.DEVELOPER) {
+          Text(
+            text = buildString {
+              append(activeDefault?.selectedModel ?: primaryProvider.defaultModel)
+              append(" • ")
+              append(
+                when {
+                  primaryProvider == AiProvider.LOCAL -> VuzStrings.t(language, "Ngoại tuyến", "Offline")
+                  !isOnline -> VuzStrings.t(language, "Cần mạng", "Needs net")
+                  primaryProvider == AiProvider.FIREBASE_AI -> VuzStrings.t(language, "Cần Internet", "Online")
+                  else -> "BYOK"
+                }
+              )
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = NeonCyan,
+            maxLines = 1,
+          )
+        }
       }
       Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedButton(
-          onClick = onOpenDevStudio,
-          modifier = Modifier.heightIn(min = 48.dp).testTag("ai_header_open_studio_button"),
-          contentPadding = PaddingValues(horizontal = 10.dp),
-        ) {
-          Icon(Icons.Filled.Code, contentDescription = null, modifier = Modifier.size(16.dp), tint = NeonCyan)
-          Spacer(Modifier.width(4.dp))
-          Text("Code", color = NeonCyan)
-        }
-        OutlinedButton(
-          onClick = {
-            initialSheetProvider = primaryProvider
-            showByokSheet = true
-          },
-          modifier = Modifier.heightIn(min = 48.dp).testTag("ai_byok_settings_button"),
-          contentPadding = PaddingValues(horizontal = 10.dp),
-        ) {
-          Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp), tint = ElectricPurple)
-          Spacer(Modifier.width(4.dp))
-          Text("AI", color = ElectricPurple)
+        if (appMode == AppMode.DEVELOPER) {
+          OutlinedButton(
+            onClick = onOpenDevStudio,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("ai_header_open_studio_button"),
+            contentPadding = PaddingValues(horizontal = 10.dp),
+          ) {
+            Icon(Icons.Filled.Code, contentDescription = null, modifier = Modifier.size(16.dp), tint = NeonCyan)
+            Spacer(Modifier.width(4.dp))
+            Text("Code", color = NeonCyan)
+          }
+          OutlinedButton(
+            onClick = {
+              initialSheetProvider = primaryProvider
+              showByokSheet = true
+            },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("ai_byok_settings_button"),
+            contentPadding = PaddingValues(horizontal = 10.dp),
+          ) {
+            Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp), tint = ElectricPurple)
+            Spacer(Modifier.width(4.dp))
+            Text("AI", color = ElectricPurple)
+          }
         }
         IconButton(
           onClick = {
@@ -289,7 +317,7 @@ fun AiAssistantScreen(
       }
     }
 
-    if (aiAdvancedMode) {
+    if (appMode == AppMode.DEVELOPER && aiAdvancedMode) {
       Spacer(Modifier.height(6.dp))
       SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().testTag("ai_mode_segmented_row")) {
         AiMode.entries.forEachIndexed { idx, m ->
@@ -338,6 +366,26 @@ fun AiAssistantScreen(
       }
     }
 
+    if (!remoteConfig.aiEnabled) {
+      Spacer(Modifier.height(6.dp))
+      CyberCard(accentColor = AmberWarning, modifier = Modifier.testTag("ai_paused_banner")) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Icon(Icons.Filled.PauseCircle, contentDescription = null, tint = AmberWarning)
+          Text(
+            text = remoteConfig.maintenanceMessage.ifBlank {
+              VuzStrings.t(
+                language,
+                "Trợ lý AI đang tạm bảo trì theo cấu hình hệ thống. Vui lòng thử lại sau.",
+                "AI Assistant is temporarily paused by system policy. Please try again later.",
+              )
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = TextPrimary,
+          )
+        }
+      }
+    }
+
     Spacer(Modifier.height(4.dp))
     LazyColumn(
       modifier = Modifier.weight(1f),
@@ -348,7 +396,7 @@ fun AiAssistantScreen(
         item {
           CyberCard(accentColor = SurfaceBorder) {
             Text(
-              text = if (aiAdvancedMode) {
+              text = if (appMode == AppMode.DEVELOPER && aiAdvancedMode) {
                 VuzStrings.t(
                   language,
                   "Hỏi đáp, tóm tắt, viết code, hoặc dùng Terminal / Agent ở chế độ Nâng cao.",
@@ -357,8 +405,8 @@ fun AiAssistantScreen(
               } else {
                 VuzStrings.t(
                   language,
-                  "Xin chào! Hãy hỏi bất cứ điều gì hoặc chọn một vai trò ở trên. Bật Nâng cao trong mục AI để dùng Terminal & Agent.",
-                  "Hello! Ask anything or pick a role preset above. Enable Advanced Mode in AI settings for Terminal & Agent.",
+                  "Xin chào! Hãy đặt câu hỏi hoặc chạm một gợi ý phía trên để bắt đầu.",
+                  "Hello! Ask anything or tap a quick suggestion above to start.",
                 )
               },
               style = MaterialTheme.typography.bodySmall,
@@ -412,7 +460,7 @@ fun AiAssistantScreen(
                   color = if (isUser) ElectricPurple else NeonCyan,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                  if (msg.tokensUsed > 0) {
+                  if (appMode == AppMode.DEVELOPER && msg.tokensUsed > 0) {
                     Text("${msg.tokensUsed} tok", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                     Spacer(Modifier.width(4.dp))
                   }
@@ -438,7 +486,7 @@ fun AiAssistantScreen(
                       modifier = Modifier.size(32.dp),
                     ) {
                       Icon(
-                        imageVector = if (isSpeaking) Icons.Filled.StopCircle else Icons.Filled.VolumeUp,
+                        imageVector = if (isSpeaking) Icons.Filled.StopCircle else Icons.AutoMirrored.Filled.VolumeUp,
                         contentDescription = "Read aloud",
                         tint = if (isSpeaking) NeonCyan else TextMuted,
                         modifier = Modifier.size(16.dp),
@@ -490,7 +538,7 @@ fun AiAssistantScreen(
                 color = if (msg.mode == AiMode.TERMINAL.name && !isUser) EmeraldSuccess else TextPrimary,
               )
 
-              if (!isUser) {
+              if (!isUser && appMode == AppMode.DEVELOPER) {
                 val codeBlocks = remember(msg.content) { AiCodeBridge.extractCodeBlocks(msg.content) }
                 codeBlocks.forEachIndexed { bIdx, block ->
                   Spacer(Modifier.height(8.dp))
@@ -539,7 +587,7 @@ fun AiAssistantScreen(
                 }
               }
 
-              if (!isUser && (msg.content.contains("App Check", ignoreCase = true) || msg.content.contains("API Key", ignoreCase = true))) {
+              if (!isUser && appMode == AppMode.DEVELOPER && (msg.content.contains("App Check", ignoreCase = true) || msg.content.contains("API Key", ignoreCase = true))) {
                 Spacer(Modifier.height(8.dp))
                 FilledTonalButton(
                   onClick = {
@@ -621,7 +669,7 @@ fun AiAssistantScreen(
       }
     }
 
-    if (input.isNotBlank()) {
+    if (appMode == AppMode.DEVELOPER && input.isNotBlank()) {
       Row(
         modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -675,12 +723,14 @@ fun AiAssistantScreen(
           if (assessment.blocked || assessment.requiresConfirmation) {
             twoStepChecked = false
             pendingRiskConfirm = msg to assessment
+          } else if (!aiConsentAccepted && primaryProvider != AiProvider.LOCAL) {
+            pendingConsentPrompt = msg
           } else {
             input = ""
             onSendMessage(mode, msg)
           }
         },
-        enabled = !isSending && input.isNotBlank(),
+        enabled = remoteConfig.aiEnabled && !isSending && input.isNotBlank(),
         modifier = Modifier.size(52.dp).testTag("ai_chat_send"),
         colors = IconButtonDefaults.filledIconButtonColors(containerColor = NeonCyan, contentColor = ObsidianBg),
       ) {
@@ -697,11 +747,61 @@ fun AiAssistantScreen(
       twoStepChecked = twoStepChecked,
       onTwoStepChange = { twoStepChecked = it },
       onConfirm = {
-        input = ""
         pendingRiskConfirm = null
-        onSendMessage(mode, promptMsg)
+        if (!aiConsentAccepted && primaryProvider != AiProvider.LOCAL) {
+          pendingConsentPrompt = promptMsg
+        } else {
+          input = ""
+          onSendMessage(mode, promptMsg)
+        }
       },
       onDismiss = { pendingRiskConfirm = null },
+    )
+  }
+
+  pendingConsentPrompt?.let { queuedPrompt ->
+    AlertDialog(
+      onDismissRequest = { pendingConsentPrompt = null },
+      containerColor = MaterialTheme.colorScheme.surface,
+      icon = { Icon(Icons.Filled.PrivacyTip, contentDescription = null, tint = NeonCyan) },
+      title = {
+        Text(
+          VuzStrings.t(language, "Xác nhận gửi dữ liệu tới AI", "AI Data Processing Consent"),
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      },
+      text = {
+        Text(
+          text = VuzStrings.t(
+            language,
+            "Nội dung câu hỏi bạn nhập sẽ được gửi qua HTTPS tới nhà cung cấp AI đang chọn (${primaryProvider.displayName}) để tạo phản hồi.\n\n• Không nhập mật khẩu, số thẻ, OTP hoặc bí mật cá nhân.\n• Bạn có thể chuyển sang mô hình Local (ngoại tuyến) bất kỳ lúc nào trong phần Cài đặt AI.",
+            "Your prompt will be sent over HTTPS to the selected AI provider (${primaryProvider.displayName}) to generate a reply.\n\n• Do not include passwords, card numbers, OTPs, or personal secrets.\n• You can switch to Local/offline AI anytime in AI settings.",
+          ),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            onAcceptAiConsent()
+            pendingConsentPrompt = null
+            input = ""
+            onSendMessage(mode, queuedPrompt)
+          },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("ai_consent_accept_button"),
+        ) {
+          Text(VuzStrings.t(language, "Đồng ý & Gửi", "Agree & Send"))
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { pendingConsentPrompt = null },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text(VuzStrings.t(language, "Hủy", "Cancel"))
+        }
+      },
     )
   }
 

@@ -351,6 +351,26 @@ class PersonalSyncViewModel @JvmOverloads constructor(
     }
   }
 
+  fun deleteAccountAndAllData(
+    context: Context,
+    localSession: AuthSessionState?,
+    onDeleted: () -> Unit = {},
+  ) {
+    viewModelScope.launch {
+      val currentFbUser = _firebaseUser.value
+      val currentOwner = _ownerKey.value
+      val result = repo.deleteAccountAndAllData(currentOwner, localSession, currentFbUser)
+      GoogleAuthHelper.signOut(context, viewModelScope) {
+        _firebaseUser.value = null
+        _localSessionUsername.value = null
+        _ownerKey.value = "guest"
+        _lastSyncSummary.value = null
+        _messageBanner.value = result.getOrElse { it.message ?: "Đã xóa dữ liệu." }
+        onDeleted()
+      }
+    }
+  }
+
   fun signInWithGoogle(
     activityContext: Context,
     useOneTapFallback: Boolean = false,

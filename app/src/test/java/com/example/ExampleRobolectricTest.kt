@@ -19,8 +19,8 @@ class ExampleRobolectricTest {
     assertEquals("Kim Vũ", appName)
 
     com.example.ui.theme.VuzStrings.init(context)
-    assertEquals("Tổng quan", com.example.ui.theme.VuzStrings.navHome(com.example.data.model.AppLanguage.VI))
-    assertEquals("Dashboard", com.example.ui.theme.VuzStrings.navHome(com.example.data.model.AppLanguage.EN))
+    assertEquals("Trang chủ", com.example.ui.theme.VuzStrings.navHome(com.example.data.model.AppLanguage.VI))
+    assertEquals("Home", com.example.ui.theme.VuzStrings.navHome(com.example.data.model.AppLanguage.EN))
   }
 
   @Test

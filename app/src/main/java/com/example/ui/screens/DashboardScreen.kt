@@ -6,18 +6,17 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,14 +26,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.R
+import com.example.core.config.FeatureGate
+import com.example.core.config.RemoteConfigState
+import com.example.data.local.AppMode
 import com.example.data.local.NotificationEntity
 import com.example.data.local.SystemSettingsState
 import com.example.data.local.ToolConfigEntity
@@ -46,17 +46,13 @@ import com.example.tools.HardwareTorchHelper
 import com.example.tools.ToolDefinitions
 import com.example.ui.components.*
 import com.example.ui.theme.*
-import java.text.NumberFormat
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
-private data class QuickShortcut(
-  val groupKey: String,
+private data class PinnedHomeTile(
+  val id: String,
   val titleVi: String,
   val titleEn: String,
   val icon: ImageVector,
-  val accent: Color,
+  val accentRole: Int, // 0=primary, 1=secondary, 2=success, 3=warning
   val onClick: () -> Unit,
 )
 
@@ -65,6 +61,8 @@ fun DashboardScreen(
   session: AuthSessionState,
   language: AppLanguage,
   settings: SystemSettingsState,
+  appMode: AppMode = AppMode.NORMAL,
+  remoteConfig: RemoteConfigState = RemoteConfigState.SAFE_DEFAULT,
   license: LicenseStatusSummary?,
   networkStatus: NetworkStatus,
   pendingSyncCount: Int,
@@ -90,11 +88,13 @@ fun DashboardScreen(
   onOpenUpdateDialog: () -> Unit = {},
 ) {
   val context = LocalContext.current
+  val vuzColors = LocalVuzColors.current
+  val primary = MaterialTheme.colorScheme.primary
+  val secondary = MaterialTheme.colorScheme.secondary
+
   var quickPrompt by remember { mutableStateOf("") }
-  var selectedFeedFilter by remember { mutableStateOf("ALL") }
   val hasFlash = remember { HardwareTorchHelper.isFlashAvailable(context) }
   var quickTorchOn by remember { mutableStateOf(false) }
-  val deviceHealth = remember { HardwareTorchHelper.readEverydayHealth(context) }
 
   DisposableEffect(Unit) {
     onDispose {
@@ -102,162 +102,144 @@ fun DashboardScreen(
     }
   }
 
+  val unreadCount = notifications.count { !it.isRead }
+  val syncSummaryText = VuzFormatters.formatSyncTime(settings.lastCloudSyncAt, networkStatus.isOnline, language)
+  val budgetLimit = settings.monthlyBudgetVnd.coerceAtLeast(1L)
+  val budgetProgress = (monthExpenseVnd.toFloat() / budgetLimit.toFloat()).coerceIn(0f, 1f)
+  val budgetOver = monthExpenseVnd > budgetLimit
+
+  val pinnedTiles = remember(onOpenPersonalTab, onNavigateTools, onOpenOnlineCenter, onNavigateAi) {
+    listOf(
+      PinnedHomeTile("torch", "Đèn pin", "Torch", Icons.Filled.FlashlightOn, 0) {
+        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.EVERYDAY)
+      },
+      PinnedHomeTile("bill", "Chia bill", "Split Bill", Icons.AutoMirrored.Filled.ReceiptLong, 1) {
+        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.EVERYDAY)
+      },
+      PinnedHomeTile("timer", "Bấm giờ", "Timer", Icons.Filled.Timer, 2) {
+        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.TIMER)
+      },
+      PinnedHomeTile("pomodoro", "Tập trung", "Focus", Icons.Filled.AvTimer, 0) {
+        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.POMODORO)
+      },
+      PinnedHomeTile("notes", "Ghi chú", "Notes", Icons.Filled.EditNote, 1) {
+        onOpenPersonalTab(PersonalTab.NOTES, DailyUtilityTool.CALCULATOR)
+      },
+      PinnedHomeTile("vault", "Két MK", "Vault", Icons.Filled.Lock, 3) {
+        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.VAULT)
+      },
+      PinnedHomeTile("qr", "Mã QR", "QR Code", Icons.Filled.QrCode2, 2) {
+        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.QR)
+      },
+      PinnedHomeTile("calc", "Máy tính", "Calc", Icons.Filled.Calculate, 0) {
+        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.CALCULATOR)
+      },
+    )
+  }
+
   val favIds = remember(toolConfigs, settings.pinnedToolIdsCsv) {
     val pinned = settings.pinnedToolIdsCsv.split(",").filter { it.isNotBlank() }
     val dbFavs = toolConfigs.filter { it.isFavorite }.map { it.toolId }
     (dbFavs + pinned).toSet()
   }
-  val favoriteTools = remember(favIds) {
-    val list = ToolDefinitions.allTools.filter { it.id in favIds }
-    if (list.isNotEmpty()) list else ToolDefinitions.allTools.take(6)
+  val availablePool = remember(appMode) {
+    FeatureGate.visibleTools(ToolDefinitions.allTools, appMode)
   }
-  val unreadCount = notifications.count { !it.isRead }
-  val dateFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
-  val vndFmt = remember { NumberFormat.getNumberInstance(Locale.US) }
-
-  val categoryUsage = remember(recentHistory, language) {
-    ToolCategory.entries.take(5).map { cat ->
-      val label = if (language == AppLanguage.VI) cat.labelVi else cat.labelEn
-      label to recentHistory.count { it.category == cat.id }
-    }
-  }
-
-  val shortcuts = remember(onOpenPersonalTab, onOpenOnlineCenter, onOpenDevStudio, onNavigateAi) {
-    listOf(
-      QuickShortcut("DAILY", "Pomodoro", "Pomodoro", Icons.Filled.AvTimer, NeonCyan) {
-        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.POMODORO)
-      },
-      QuickShortcut("DAILY", "Két MK", "Vault", Icons.Filled.Key, ElectricPurple) {
-        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.VAULT)
-      },
-      QuickShortcut("DEV", "JSON/JWT", "JSON/JWT", Icons.Filled.DataObject, EmeraldSuccess) {
-        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.DEV_WORKBENCH)
-      },
-      QuickShortcut("DAILY", "Đèn & Bill", "Torch & Bill", Icons.Filled.FlashlightOn, NeonCyan) {
-        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.EVERYDAY)
-      },
-      QuickShortcut("DAILY", "Ghi chú", "Notes", Icons.Filled.EditNote, ElectricPurple) {
-        onOpenPersonalTab(PersonalTab.NOTES, DailyUtilityTool.CALCULATOR)
-      },
-      QuickShortcut("DAILY", "Việc làm", "To-dos", Icons.Filled.Checklist, EmeraldSuccess) {
-        onOpenPersonalTab(PersonalTab.TODOS, DailyUtilityTool.CALCULATOR)
-      },
-      QuickShortcut("DAILY", "Chi tiêu", "Budget", Icons.Filled.AccountBalanceWallet, AmberWarning) {
-        onOpenPersonalTab(PersonalTab.EXPENSES, DailyUtilityTool.CALCULATOR)
-      },
-      QuickShortcut("DAILY", "Máy tính", "Calc", Icons.Filled.Calculate, NeonCyan) {
-        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.CALCULATOR)
-      },
-      QuickShortcut("DAILY", "Quét QR", "QR", Icons.Filled.QrCode2, ElectricPurple) {
-        onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.QR)
-      },
-      QuickShortcut("DEV", "Code Studio", "Code IDE", Icons.Filled.Code, NeonCyan) {
-        onOpenDevStudio(StudioTab.EDITOR)
-      },
-      QuickShortcut("DEV", "AI Copilot", "AI Hub", Icons.Filled.AutoAwesome, ElectricPurple) {
-        onNavigateAi(null)
-      },
-      QuickShortcut("NET", "Mạng & Web", "Online", Icons.Filled.Public, EmeraldSuccess) {
-        onOpenOnlineCenter()
-      },
-      QuickShortcut("SYS", "Phần cứng", "Hardware", Icons.Filled.Memory, AmberWarning) {
-        onOpenDevStudio(StudioTab.HARDWARE)
-      },
-    )
-  }
-
-  val visibleShortcuts = remember(shortcuts, selectedFeedFilter) {
-    if (selectedFeedFilter == "ALL") shortcuts else shortcuts.filter { it.groupKey == selectedFeedFilter }
+  val recommendedTools = remember(favIds, availablePool) {
+    val list = availablePool.filter { it.id in favIds }
+    if (list.isNotEmpty()) list.take(4) else availablePool.take(4)
   }
 
   LazyColumn(
     modifier = Modifier
       .fillMaxSize()
-      .background(ObsidianBg)
+      .background(MaterialTheme.colorScheme.background)
       .padding(horizontal = 16.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp),
-    contentPadding = PaddingValues(vertical = 12.dp),
+    verticalArrangement = Arrangement.spacedBy(16.dp),
+    contentPadding = PaddingValues(vertical = 16.dp),
   ) {
-    // 1. Autonova-Style Top Greeting & Status Header
+    // 1. Greeting + Avatar + Sync Timestamp
     item {
       Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .semantics(mergeDescendants = true) {},
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Row(
           modifier = Modifier.weight(1f),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
           Box(
             modifier = Modifier
-              .size(44.dp)
+              .size(48.dp)
               .clip(CircleShape)
-              .background(
-                Brush.linearGradient(listOf(ElectricPurple, NeonCyanDim))
-              )
-              .border(1.5.dp, NeonCyan.copy(alpha = 0.6f), CircleShape),
+              .background(Brush.linearGradient(listOf(primary, secondary)))
+              .border(1.5.dp, primary.copy(alpha = 0.55f), CircleShape),
             contentAlignment = Alignment.Center,
           ) {
             Text(
               text = session.username.firstOrNull()?.uppercaseChar()?.toString() ?: "V",
               style = MaterialTheme.typography.titleMedium,
-              color = TextPrimary,
+              color = MaterialTheme.colorScheme.onPrimary,
               fontWeight = FontWeight.Bold,
             )
           }
-          Column {
+          Column(modifier = Modifier.weight(1f)) {
             Text(
-              text = VuzStrings.t(language, "Chào, ${session.username}", "Hello, ${session.username}"),
+              text = VuzFormatters.greetingForNow(session.username, language),
               style = MaterialTheme.typography.titleLarge,
-              color = TextPrimary,
+              color = MaterialTheme.colorScheme.onBackground,
               fontWeight = FontWeight.Bold,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = if (pendingSyncCount > 0) {
+                "$syncSummaryText • ${VuzStrings.t(language, "$pendingSyncCount chờ đồng bộ", "$pendingSyncCount pending")}"
+              } else {
+                syncSummaryText
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              PulsingStatusDot(online = networkStatus.isOnline)
-              Text(
-                text = buildString {
-                  append(if (networkStatus.isOnline) networkStatus.transportLabel else "OFFLINE")
-                  append(" • Pin ${deviceHealth.batteryPercent}% • ${"%.1f".format(deviceHealth.freeStorageGb)}GB")
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-                maxLines = 1,
-              )
-            }
           }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-          FilledTonalIconButton(
-            onClick = { onOpenDevStudio(StudioTab.EDITOR) },
-            colors = IconButtonDefaults.filledTonalIconButtonColors(
-              containerColor = SurfaceElevated,
-              contentColor = NeonCyan,
-            ),
-            modifier = Modifier.size(44.dp).testTag("dashboard_code_shortcut_btn"),
-          ) {
-            Icon(Icons.Filled.Terminal, contentDescription = "Code Studio", modifier = Modifier.size(20.dp))
+        IconButton(
+          onClick = onSyncNow,
+          enabled = !isSyncing,
+          modifier = Modifier.size(48.dp).testTag("home_sync_button"),
+        ) {
+          if (isSyncing) {
+            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = primary)
+          } else {
+            Icon(
+              imageVector = Icons.Filled.Sync,
+              contentDescription = VuzStrings.t(language, "Đồng bộ ngay", "Sync now"),
+              tint = primary,
+            )
           }
         }
       }
     }
 
-    // 2. Unified Rounded Search & Quick AI Pill (Autonova middle screen)
+    // 2. Unified Quick AI Ask Bar
     item {
       Surface(
-        color = SurfaceDark,
-        shape = RoundedCornerShape(28.dp),
-        border = BorderStroke(1.dp, SurfaceBorder),
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(26.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth(),
       ) {
         Row(
           modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 4.dp),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           OutlinedTextField(
@@ -265,12 +247,12 @@ fun DashboardScreen(
             onValueChange = { quickPrompt = it },
             placeholder = {
               Text(
-                VuzStrings.t(language, "Hỏi AI hoặc gõ yêu cầu viết code...", "Ask AI or generate code..."),
+                VuzStrings.t(language, "Hỏi trợ lý AI điều gì hôm nay...", "Ask AI assistant anything..."),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
             },
-            leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = ElectricPurple) },
+            leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = secondary) },
             singleLine = true,
             colors = OutlinedTextFieldDefaults.colors(
               focusedBorderColor = Color.Transparent,
@@ -286,347 +268,174 @@ fun DashboardScreen(
               quickPrompt = ""
               onNavigateAi(q.ifBlank { null })
             },
-            modifier = Modifier.size(46.dp).testTag("dashboard_quick_ai_send"),
-            colors = IconButtonDefaults.filledIconButtonColors(containerColor = ElectricPurple, contentColor = TextPrimary),
+            modifier = Modifier.size(48.dp).testTag("dashboard_quick_ai_send"),
+            colors = IconButtonDefaults.filledIconButtonColors(
+              containerColor = primary,
+              contentColor = MaterialTheme.colorScheme.onPrimary,
+            ),
           ) {
-            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Open AI")
+            Icon(
+              Icons.AutoMirrored.Filled.ArrowForward,
+              contentDescription = VuzStrings.t(language, "Hỏi AI", "Ask AI"),
+            )
           }
         }
       }
     }
 
-    // 3. Category Filter Chips (Autonova middle screen)
-    item {
-      val filters = listOf(
-        "ALL" to VuzStrings.t(language, "Tất cả", "All"),
-        "DAILY" to VuzStrings.t(language, "Đời sống", "Everyday"),
-        "DEV" to VuzStrings.t(language, "AI & Code", "AI & Code"),
-        "NET" to VuzStrings.t(language, "Mạng", "Network"),
-        "SYS" to VuzStrings.t(language, "Phần cứng", "System"),
-      )
-      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(filters) { (key, label) ->
-          FilterChip(
-            selected = selectedFeedFilter == key,
-            onClick = { selectedFeedFilter = key },
-            shape = RoundedCornerShape(50),
-            label = { Text(label, fontWeight = if (selectedFeedFilter == key) FontWeight.Bold else FontWeight.Normal) },
-          )
+    // 2b. Remote Config Maintenance Notice (when configured by Admin)
+    if (remoteConfig.maintenanceMessage.isNotBlank()) {
+      item {
+        CyberCard(
+          accentColor = vuzColors.warning,
+          modifier = Modifier.testTag("dashboard_maintenance_banner"),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Icon(Icons.Filled.Info, contentDescription = null, tint = vuzColors.warning)
+            Text(
+              text = remoteConfig.maintenanceMessage,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+          }
         }
       }
     }
 
-    // 4. Update Available Banner
+    // 3. Update Available Banner
     if (availableUpdate?.hasUpdate == true) {
       item {
         CyberCard(
           modifier = Modifier.clickable { onOpenUpdateDialog() }.testTag("dashboard_update_banner"),
-          accentColor = NeonCyan,
+          accentColor = primary,
         ) {
           Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-              Icon(Icons.Filled.SystemUpdate, contentDescription = null, tint = NeonCyan)
+              Icon(Icons.Filled.SystemUpdate, contentDescription = null, tint = primary)
               Column {
                 Text(
-                  text = VuzStrings.t(language, "Cập nhật mới v${availableUpdate.latestVersion}", "Update v${availableUpdate.latestVersion} Ready"),
+                  text = VuzStrings.t(language, "Có bản cập nhật mới v${availableUpdate.latestVersion}", "Update v${availableUpdate.latestVersion} available"),
                   style = MaterialTheme.typography.titleSmall,
-                  color = NeonCyan,
+                  color = primary,
                   fontWeight = FontWeight.Bold,
                 )
                 Text(
-                  text = VuzStrings.t(language, "Nhấn để xem chi tiết & cập nhật ngay", "Tap to view notes & update now"),
-                  style = MaterialTheme.typography.labelSmall,
-                  color = TextSecondary,
+                  text = VuzStrings.t(language, "Chạm để xem ghi chú & cài đặt", "Tap to view release notes"),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
               }
             }
-            NeonBadge("UPDATE", EmeraldSuccess)
+            NeonBadge("UPDATE", vuzColors.success)
           }
         }
       }
     }
 
-    // 5. Visual AI <-> Code Studio Workflow Card (Autonova Featured Node Pipeline)
-    if (selectedFeedFilter == "ALL" || selectedFeedFilter == "DEV") {
-      item {
-        WorkflowPipelineCard(
-          badge = VuzStrings.t(language, "Nổi bật • AI + Code", "Featured • AI + Code"),
-          title = VuzStrings.t(language, "Kết nối Trợ lý AI ↔ Trình lập trình", "AI Copilot ↔ Code Studio Pipeline"),
-          subtitle = VuzStrings.t(
-            language,
-            "Sinh code Python/Kotlin/JSON từ AI, mở thẳng vào Code Editor để chạy kiểm tra hoặc đẩy sang Termux.",
-            "Generate scripts with AI, send directly to Code Studio for validation, or execute in Termux.",
-          ),
-          actionLabel = VuzStrings.t(language, "Mở Studio", "Explore"),
-          leftIcon = Icons.Filled.AutoAwesome,
-          centerIcon = Icons.Filled.Code,
-          rightIcon = Icons.Filled.Terminal,
-          onClick = { onOpenDevStudio(StudioTab.EDITOR) },
+    // 4. "Hôm nay" (Today) Overview Card: Notes, Pending Tasks & Budget Progress
+    item {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionHeader(
+          title = VuzStrings.t(language, "Hôm nay", "Today"),
+          actionLabel = VuzStrings.t(language, "Mở sổ tay", "Open Daily"),
+          onAction = { onOpenPersonalTab(PersonalTab.NOTES, DailyUtilityTool.CALCULATOR) },
         )
-      }
-    }
-
-    // 6. Everyday Quick Controls for Normal Users (Torch + Bill Splitter + Focus)
-    if (selectedFeedFilter == "ALL" || selectedFeedFilter == "DAILY") {
-      item {
-        CyberCard(accentColor = if (quickTorchOn) NeonCyan else SurfaceBorder) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              text = VuzStrings.t(language, "Tiện ích nhanh hằng ngày", "Everyday Quick Controls"),
-              style = MaterialTheme.typography.titleSmall,
-              color = TextPrimary,
-              fontWeight = FontWeight.Bold,
-            )
-            TextButton(onClick = { onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.EVERYDAY) }) {
-              Text(VuzStrings.t(language, "Mở thêm", "More"), color = NeonCyan)
-            }
-          }
-          Spacer(Modifier.height(6.dp))
-          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(
-              onClick = {
-                if (hasFlash) {
-                  HardwareTorchHelper.setTorch(context, !quickTorchOn).onSuccess { quickTorchOn = it }
-                }
-              },
-              enabled = hasFlash,
-              colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = if (quickTorchOn) NeonCyan else SurfaceElevated,
-                contentColor = if (quickTorchOn) ObsidianBg else TextPrimary,
-              ),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_torch_button"),
-            ) {
-              Icon(
-                if (quickTorchOn) Icons.Filled.FlashlightOn else Icons.Filled.FlashlightOff,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-              )
-              Spacer(Modifier.width(4.dp))
-              Text(
-                text = if (quickTorchOn) VuzStrings.t(language, "Tắt đèn", "Torch ON")
-                else VuzStrings.t(language, "Đèn pin", "Torch"),
-                maxLines = 1,
-              )
-            }
-            FilledTonalButton(
-              onClick = { onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.EVERYDAY) },
-              colors = ButtonDefaults.filledTonalButtonColors(containerColor = SurfaceElevated, contentColor = ElectricPurple),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            ) {
-              Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(Modifier.width(4.dp))
-              Text(VuzStrings.t(language, "Chia bill", "Split Bill"), maxLines = 1)
-            }
-            FilledTonalButton(
-              onClick = { onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.TIMER) },
-              colors = ButtonDefaults.filledTonalButtonColors(containerColor = SurfaceElevated, contentColor = EmeraldSuccess),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            ) {
-              Icon(Icons.Filled.Timer, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(Modifier.width(4.dp))
-              Text(VuzStrings.t(language, "Bấm giờ", "Timer"), maxLines = 1)
-            }
-          }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          StatCard(
+            label = VuzStrings.t(language, "Việc cần làm", "Pending Tasks"),
+            value = "$pendingTodosCount",
+            supportingText = VuzStrings.t(language, "$notesCount ghi chú", "$notesCount notes"),
+            accentColor = primary,
+            modifier = Modifier.weight(1f),
+            onClick = { onOpenPersonalTab(PersonalTab.TODOS, DailyUtilityTool.CALCULATOR) },
+          )
+          StatCard(
+            label = VuzStrings.t(language, "Chi tiêu tháng", "Monthly Spend"),
+            value = VuzFormatters.formatCompactVnd(monthExpenseVnd, language),
+            supportingText = "${VuzStrings.t(language, "Hạn mức", "Budget")} ${VuzFormatters.formatVnd(settings.monthlyBudgetVnd)}",
+            accentColor = if (budgetOver) vuzColors.danger else secondary,
+            progressFraction = budgetProgress,
+            modifier = Modifier.weight(1.35f),
+            onClick = { onOpenPersonalTab(PersonalTab.EXPENSES, DailyUtilityTool.CALCULATOR) },
+          )
         }
       }
     }
 
-    // 7. Compact Daily Metrics Row
+    // 5. Quick Hardware Torch + Split Bill Bar
     item {
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        CyberCard(
-          modifier = Modifier.weight(1f).clickable { onOpenPersonalTab(PersonalTab.TODOS, DailyUtilityTool.CALCULATOR) },
-          accentColor = SurfaceBorder,
+        FilledTonalButton(
+          onClick = {
+            if (hasFlash) {
+              HardwareTorchHelper.setTorch(context, !quickTorchOn).onSuccess { quickTorchOn = it }
+            }
+          },
+          enabled = hasFlash,
+          colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = if (quickTorchOn) primary else MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = if (quickTorchOn) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+          ),
+          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_torch_button"),
         ) {
-          Text(VuzStrings.t(language, "Việc", "Tasks"), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-          Text("$pendingTodosCount", style = MaterialTheme.typography.headlineSmall, color = NeonCyan, fontWeight = FontWeight.Bold)
-          Text(VuzStrings.t(language, "$notesCount ghi chú", "$notesCount notes"), style = MaterialTheme.typography.labelSmall, color = TextMuted)
-        }
-        CyberCard(
-          modifier = Modifier.weight(1f).clickable { onOpenPersonalTab(PersonalTab.EXPENSES, DailyUtilityTool.CALCULATOR) },
-          accentColor = SurfaceBorder,
-        ) {
-          Text(VuzStrings.t(language, "Đã chi", "Spent"), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-          Text(
-            text = "${vndFmt.format(monthExpenseVnd / 1000)}K",
-            style = MaterialTheme.typography.headlineSmall,
-            color = ElectricPurple,
-            fontWeight = FontWeight.Bold,
+          Icon(
+            if (quickTorchOn) Icons.Filled.FlashlightOn else Icons.Filled.FlashlightOff,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
           )
-          Text("/ ${vndFmt.format(settings.monthlyBudgetVnd / 1000)}K", style = MaterialTheme.typography.labelSmall, color = TextMuted)
-        }
-        CyberCard(
-          modifier = Modifier.weight(1f).clickable { onSyncNow() },
-          accentColor = SurfaceBorder,
-        ) {
-          Text("Sync", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+          Spacer(Modifier.width(6.dp))
           Text(
-            text = if (isSyncing) "..." else if (pendingSyncCount == 0) "OK" else "$pendingSyncCount",
-            style = MaterialTheme.typography.headlineSmall,
-            color = if (pendingSyncCount == 0) EmeraldSuccess else AmberWarning,
-            fontWeight = FontWeight.Bold,
-          )
-          Text(
-            text = if (networkStatus.isOnline) VuzStrings.t(language, "Đồng bộ", "Sync now") else "Offline",
-            style = MaterialTheme.typography.labelSmall,
-            color = TextMuted,
+            text = if (quickTorchOn) VuzStrings.t(language, "Tắt đèn pin", "Torch ON")
+            else VuzStrings.t(language, "Bật đèn pin", "Flashlight"),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
         }
-      }
-    }
-
-    // 8. Quick Shortcuts Grid Strip
-    item {
-      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(visibleShortcuts) { sc ->
-          Surface(
-            modifier = Modifier
-              .width(96.dp)
-              .clickable(onClick = sc.onClick),
-            color = SurfaceDark,
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, SurfaceBorder),
-          ) {
-            Column(
-              modifier = Modifier.padding(12.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              Surface(
-                shape = CircleShape,
-                color = sc.accent.copy(alpha = 0.14f),
-                modifier = Modifier.size(36.dp),
-              ) {
-                Box(contentAlignment = Alignment.Center) {
-                  Icon(sc.icon, contentDescription = null, tint = sc.accent, modifier = Modifier.size(18.dp))
-                }
-              }
-              Text(
-                text = VuzStrings.t(language, sc.titleVi, sc.titleEn),
-                style = MaterialTheme.typography.labelMedium,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
+        OutlinedButton(
+          onClick = { onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.EVERYDAY) },
+          modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+        ) {
+          Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp), tint = secondary)
+          Spacer(Modifier.width(6.dp))
+          Text(
+            VuzStrings.t(language, "Chia hóa đơn", "Split Bill"),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
       }
     }
 
-    // Animated Notification Banner
+    // 6. 4-Column Pinned Tools Grid
     item {
-      AnimatedVisibility(
-        visible = unreadCount > 0 || (settings.latestPublishedVersion != com.example.BuildConfig.VERSION_NAME && !settings.updatePaused),
-        enter = fadeIn() + expandVertically(),
-        exit = fadeOut() + shrinkVertically(),
-      ) {
-        val latest = notifications.firstOrNull()
-        CyberCard(accentColor = ElectricPurple) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-              Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = ElectricPurple)
-              Text(
-                text = if (language == AppLanguage.VI) (latest?.titleVi ?: "Thông báo mới ($unreadCount)") else (latest?.titleEn ?: "Notifications ($unreadCount)"),
-                style = MaterialTheme.typography.titleSmall,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            TextButton(onClick = onMarkNotifsRead) {
-              Text(VuzStrings.t(language, "Đã đọc", "Read"), color = NeonCyan)
-            }
-          }
-        }
-      }
-    }
-
-    // Local License Card
-    if (session.sessionToken != "workspace") {
-      item {
-        CyberCard(accentColor = SurfaceBorder) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = if (language == AppLanguage.VI) (license?.planNameVi ?: "Miễn phí") else (license?.planNameEn ?: "Free"),
-                style = MaterialTheme.typography.titleMedium,
-                color = TextPrimary,
-              )
-              val expText = license?.expiresAt?.let { dateFmt.format(Date(it)) } ?: VuzStrings.t(language, "Không giới hạn", "Unlimited")
-              Text(text = expText, style = MaterialTheme.typography.labelSmall, color = NeonCyan)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-              NeonBadge(
-                text = if (license?.isActive == true) "ACTIVE" else "EXPIRED",
-                color = if (license?.isActive == true) EmeraldSuccess else RoseDanger,
-              )
-              OutlinedButton(onClick = onNavigateLicenses, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text(VuzStrings.t(language, "Gói", "Plans"))
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // Pinned Tools (Updated count 74!)
-    item {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text(
-          text = VuzStrings.t(language, "Công cụ ghim", "Pinned Tools"),
-          style = MaterialTheme.typography.titleMedium,
-          color = TextPrimary,
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionHeader(
+          title = VuzStrings.t(language, "Công cụ ghim", "Pinned Tools"),
+          actionLabel = VuzStrings.t(language, "Tất cả", "See all"),
+          onAction = onNavigateTools,
         )
-        TextButton(onClick = onNavigateTools) {
-          Text(VuzStrings.t(language, "Tất cả (${ToolDefinitions.allTools.size})", "All (${ToolDefinitions.allTools.size})"), color = NeonCyan)
-        }
-      }
-      LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(favoriteTools, key = { it.id }) { tool ->
-          Surface(
-            modifier = Modifier
-              .width(184.dp)
-              .clickable { onOpenTool(tool) },
-            color = SurfaceElevated,
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, SurfaceBorder),
+        pinnedTiles.chunked(4).forEach { rowTiles ->
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                NeonBadge(
-                  text = if (language == AppLanguage.VI) tool.category.labelVi else tool.category.labelEn,
-                  color = NeonCyan,
-                )
-                RiskBadge(risk = tool.risk, lang = language)
+            rowTiles.forEach { tile ->
+              val accent = when (tile.accentRole) {
+                1 -> secondary
+                2 -> vuzColors.success
+                3 -> vuzColors.warning
+                else -> primary
               }
-              Spacer(Modifier.height(10.dp))
-              Text(
-                text = if (language == AppLanguage.VI) tool.nameVi else tool.nameEn,
-                style = MaterialTheme.typography.titleSmall,
-                color = TextPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+              ToolTile(
+                label = VuzStrings.t(language, tile.titleVi, tile.titleEn),
+                icon = tile.icon,
+                accentColor = accent,
+                onClick = tile.onClick,
+                modifier = Modifier.weight(1f).testTag("home_tile_${tile.id}"),
               )
             }
           }
@@ -634,47 +443,133 @@ fun DashboardScreen(
       }
     }
 
+    // 7. Unread Notification Banner (only when needed)
+    if (unreadCount > 0) {
+      item {
+        AnimatedVisibility(
+          visible = true,
+          enter = fadeIn() + expandVertically(),
+          exit = fadeOut() + shrinkVertically(),
+        ) {
+          val latest = notifications.firstOrNull()
+          CyberCard(accentColor = secondary) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f),
+              ) {
+                Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = secondary)
+                Text(
+                  text = if (language == AppLanguage.VI) (latest?.titleVi ?: "Thông báo mới ($unreadCount)") else (latest?.titleEn ?: "Notifications ($unreadCount)"),
+                  style = MaterialTheme.typography.titleSmall,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              TextButton(onClick = onMarkNotifsRead, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(VuzStrings.t(language, "Đã đọc", "Read"), color = primary)
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 8. Smart Suggestions & Recent Activity
     item {
-      CyberBarChart(
-        title = VuzStrings.t(language, "Lượt chạy theo nhóm", "Runs by Category"),
-        entries = categoryUsage,
+      SectionHeader(
+        title = VuzStrings.t(language, "Gợi ý cho bạn", "Suggested"),
+        actionLabel = VuzStrings.t(language, "Mở thêm", "Browse"),
+        onAction = onNavigateTools,
       )
+    }
+    items(recommendedTools, key = { "rec_${it.id}" }) { tool ->
+      CyberCard(
+        modifier = Modifier.clickable { onOpenTool(tool) },
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+              text = if (language == AppLanguage.VI) tool.nameVi else tool.nameEn,
+              style = MaterialTheme.typography.titleSmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = if (language == AppLanguage.VI) tool.descriptionVi else tool.descriptionEn,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          Spacer(Modifier.width(8.dp))
+          Icon(
+            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+            contentDescription = null,
+            tint = primary,
+          )
+        }
+      }
     }
 
     item {
-      Text(
-        text = VuzStrings.t(language, "Gần đây", "Recent"),
-        style = MaterialTheme.typography.titleMedium,
-        color = TextPrimary,
-      )
+      SectionHeader(title = VuzStrings.t(language, "Hoạt động gần đây", "Recent Activity"))
     }
     if (recentHistory.isEmpty()) {
       item {
-        CyberCard {
-          Text(
-            text = VuzStrings.t(language, "Chưa có hoạt động nào.", "No recent activity yet."),
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
-          )
-        }
+        EmptyState(
+          icon = Icons.Filled.History,
+          title = VuzStrings.t(language, "Chưa có hoạt động nào", "No recent activity"),
+          message = VuzStrings.t(
+            language,
+            "Chạm vào một công cụ ở trên hoặc hỏi trợ lý AI để bắt đầu.",
+            "Tap a tool above or ask the AI assistant to get started.",
+          ),
+          actionLabel = VuzStrings.t(language, "Khám phá công cụ", "Explore tools"),
+          onAction = onNavigateTools,
+        )
       }
     } else {
-      items(recentHistory.take(5), key = { it.id }) { h ->
-        CyberCard(
-          modifier = Modifier.animateItem(),
-          accentColor = SurfaceBorder,
-        ) {
+      items(recentHistory.take(4), key = { it.id }) { h ->
+        CyberCard(modifier = Modifier.animateItem()) {
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(text = h.toolName, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-              Text(text = h.outputSummary, style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text(
+                text = h.toolName,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = h.outputSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
             }
             Spacer(Modifier.width(8.dp))
-            NeonBadge(text = "${h.durationMs}ms", color = if (h.success) EmeraldSuccess else RoseDanger)
+            NeonBadge(
+              text = "${h.durationMs}ms",
+              color = if (h.success) vuzColors.success else vuzColors.danger,
+            )
           }
         }
       }

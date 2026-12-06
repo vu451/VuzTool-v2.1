@@ -130,7 +130,7 @@ jobs:
         run: |
           python3 -m unittest discover -s vuz-backend/tests -v
 
-      - name: Build Signed Release APKs (when KEYSTORE_BASE64 is configured)
+      - name: Build Signed Release APKs & App Bundle (when KEYSTORE_BASE64 is configured)
         if: env.HAS_RELEASE_KEYSTORE == 'true'
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -140,7 +140,7 @@ jobs:
           if [ -x ./gradlew ]; then
             GRADLE_CMD="./gradlew"
           fi
-          "$GRADLE_CMD" :app:assembleRelease \
+          "$GRADLE_CMD" :app:assembleRelease :app:bundleRelease \
             --no-daemon \
             --max-workers=2 \
             --no-configuration-cache \
@@ -148,7 +148,7 @@ jobs:
             -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
             -Pkotlin.compiler.execution.strategy=in-process
 
-      - name: Build Debug APKs
+      - name: Build Debug APKs (CI Verification)
         run: |
           GRADLE_CMD="gradle"
           if [ -x ./gradlew ]; then
@@ -162,21 +162,107 @@ jobs:
             -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
             -Pkotlin.compiler.execution.strategy=in-process
 
-      - name: Collect APKs & Generate SHA256SUMS.txt
+      - name: Collect APKs, Generate update.json, Changelog & SHA256SUMS.txt
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          REPO_SLUG: ${{ github.repository }}
+          HAS_REL: ${{ env.HAS_RELEASE_KEYSTORE }}
         run: |
-          mkdir -p release_assets
+          mkdir -p release_assets gh_release_assets
           if ls app/build/outputs/apk/release/*.apk 1>/dev/null 2>&1; then
             cp app/build/outputs/apk/release/*.apk release_assets/
+            cp app/build/outputs/apk/release/*.apk gh_release_assets/
+          fi
+          if ls app/build/outputs/bundle/release/*.aab 1>/dev/null 2>&1; then
+            cp app/build/outputs/bundle/release/*.aab release_assets/
           fi
           if ls app/build/outputs/apk/debug/*.apk 1>/dev/null 2>&1; then
             cp app/build/outputs/apk/debug/*.apk release_assets/
+            if [ "$HAS_REL" != "true" ]; then
+              cp app/build/outputs/apk/debug/*.apk gh_release_assets/
+            fi
           fi
-          ls -lh release_assets/
-          (cd release_assets && sha256sum *.apk > ../SHA256SUMS.txt)
+          (cd gh_release_assets && sha256sum *.apk > ../SHA256SUMS.txt)
           cp SHA256SUMS.txt release_assets/SHA256SUMS.txt
+          cp SHA256SUMS.txt gh_release_assets/SHA256SUMS.txt
+
+          PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+          if [ -n "$PREV_TAG" ]; then
+            RAW_LOG=$(git log "${PREV_TAG}..HEAD" --pretty=format:"- %s" -n 12 2>/dev/null || true)
+          else
+            RAW_LOG=$(git log -n 8 --pretty=format:"- %s" 2>/dev/null || true)
+          fi
+          if [ -z "$RAW_LOG" ]; then
+            RAW_LOG="- Cải thiện hiệu năng, sửa lỗi OTA & tăng cường bảo mật."
+          fi
+          export RELEASE_LOG="$RAW_LOG"
+
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+
+          run_no = int(os.environ.get("RUN_NUMBER") or "4")
+          version_code = max(run_no, 4)
+          tag = f"v1.0.0-{version_code}"
+          repo = os.environ.get("REPO_SLUG") or "vu451/VuzTool-v2.1"
+          log_text = os.environ.get("RELEASE_LOG", "").strip()
+          if not log_text:
+              log_text = "- Cải thiện hiệu năng và sửa lỗi OTA."
+
+          gh_dir = pathlib.Path("gh_release_assets")
+          apks = sorted(gh_dir.glob("*.apk"))
+          assets_map = {}
+          default_asset = None
+
+          for apk in apks:
+              h = hashlib.sha256(apk.read_bytes()).hexdigest()
+              sz = apk.stat().st_size
+              url = f"https://github.com/{repo}/releases/download/{tag}/{apk.name}"
+              entry = {"name": apk.name, "url": url, "sha256": h, "sizeBytes": sz}
+              lname = apk.name.lower()
+              if "arm64-v8a" in lname:
+                  assets_map["arm64-v8a"] = entry
+              elif "armeabi-v7a" in lname:
+                  assets_map["armeabi-v7a"] = entry
+              elif "x86_64" in lname:
+                  assets_map["x86_64"] = entry
+              elif "universal" in lname:
+                  assets_map["universal"] = entry
+              if default_asset is None and ("universal" in lname or "arm64-v8a" in lname):
+                  default_asset = entry
+
+          if default_asset is None and apks:
+              apk = apks[0]
+              default_asset = {
+                  "name": apk.name,
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{apk.name}",
+                  "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
+                  "sizeBytes": apk.stat().st_size,
+              }
+
+          notes_vi = f"Phiên bản 1.0.0 (Build {version_code})\n{log_text}"
+          notes_en = f"Release 1.0.0 (Build {version_code})\n{log_text}"
+          manifest = {
+              "versionCode": version_code,
+              "versionName": f"1.0.0-{version_code}",
+              "mandatory": False,
+              "minVersionCode": 4,
+              "releaseNotesVi": notes_vi,
+              "releaseNotesEn": notes_en,
+              "sha256": default_asset["sha256"] if default_asset else "",
+              "apkUrl": default_asset["url"] if default_asset else "",
+              "sizeBytes": default_asset["sizeBytes"] if default_asset else 0,
+              "minSdk": 26,
+              "assets": assets_map,
+          }
+          payload = json.dumps(manifest, ensure_ascii=False, indent=2)
+          pathlib.Path("gh_release_assets/update.json").write_text(payload, encoding="utf-8")
+          pathlib.Path("release_assets/update.json").write_text(payload, encoding="utf-8")
+          pathlib.Path("release_notes_gen.md").write_text(f"### Kim Vũ {tag}\n\n{log_text}\n", encoding="utf-8")
+          print("Generated update.json for", tag, "assets:", list(assets_map.keys()))
+          PY
           cat SHA256SUMS.txt
 
-      - name: Upload APK Artifacts
+      - name: Upload Build Artifacts (APKs, AAB, update.json)
         uses: actions/upload-artifact@v4
         with:
           name: kim-vu-apks
@@ -187,9 +273,11 @@ jobs:
         with:
           tag_name: v1.0.0-${{ github.run_number }}
           name: Kim Vũ v1.0.0 (Build ${{ github.run_number }})
+          body_path: release_notes_gen.md
           draft: false
           prerelease: false
           make_latest: true
           files: |
-            release_assets/*.apk
-            SHA256SUMS.txt
+            gh_release_assets/*.apk
+            gh_release_assets/update.json
+            gh_release_assets/SHA256SUMS.txt

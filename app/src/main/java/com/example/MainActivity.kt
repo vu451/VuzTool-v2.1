@@ -31,21 +31,31 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.BuildConfig
+import com.example.core.config.RemoteConfigState
+import com.example.data.local.AppMode
 import com.example.data.model.*
+import com.example.security.ClipboardSafetyHelper
 import com.example.security.configureAppCheck
 import com.example.tools.PrivilegeAndTermuxBridge
 import com.example.tools.ReminderNotifier
 import com.example.ui.PersonalSyncViewModel
 import com.example.ui.VuzViewModel
+import com.example.ui.components.AppTopBar
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.GearVAnimatedEmblem
 import com.example.ui.components.LanguageToggleButton
 import com.example.ui.components.NeonBadge
+import com.example.ui.components.OtaUiState
 import com.example.ui.components.PulsingStatusDot
+import com.example.ui.components.SensitiveScreenEffect
+import com.example.ui.components.SignatureMigrationDialog
+import com.example.ui.components.VuzFormatters
 import com.example.ui.components.VuzLogoHeader
 import com.example.ui.screens.*
 import com.example.ui.theme.*
@@ -54,8 +64,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 private enum class MainDestination(val route: String, val icon: ImageVector, val showInBar: Boolean) {
-  HOME("dashboard", Icons.Filled.Dashboard, true),
-  PERSONAL("personal", Icons.Filled.Widgets, true),
+  HOME("dashboard", Icons.Filled.Home, true),
+  PERSONAL("personal", Icons.Filled.Widgets, false),
   TOOLS("tools", Icons.Filled.Build, true),
   AI("ai_hub", Icons.Filled.AutoAwesome, true),
   PROFILE("profile", Icons.Filled.AccountCircle, true),
@@ -83,6 +93,7 @@ class MainActivity : FragmentActivity() {
       VuzToolTheme(
         dynamicColor = rootSettings.dynamicColorEnabled,
         themePackId = rootSettings.selectedThemePackId,
+        themeMode = rootSettings.selectedThemeMode,
       ) {
         val pendingWidgetDest by widgetDestState.collectAsStateWithLifecycle()
         VuzToolApp(
@@ -168,7 +179,10 @@ fun VuzToolApp(
   val catalogSyncing by vm.catalogSyncing.collectAsStateWithLifecycle()
   val activeDownloadPluginId by vm.activeDownloadPluginId.collectAsStateWithLifecycle()
   val activeDownloadProgress by vm.activeDownloadProgress.collectAsStateWithLifecycle()
-  val otaDownloadProgress by vm.otaDownloadProgress.collectAsStateWithLifecycle()
+  val otaUiState by vm.otaUiState.collectAsStateWithLifecycle()
+  val signatureMigrationVisible by vm.signatureMigrationVisible.collectAsStateWithLifecycle()
+  val remoteConfig by vm.remoteConfigState.collectAsStateWithLifecycle()
+  val appMode = settings.appMode
 
   LaunchedEffect(session?.username) {
     syncVm.bindLocalUsername(session?.username)
@@ -217,7 +231,13 @@ fun VuzToolApp(
     }
   }
 
-  LaunchedEffect(isWorkspaceEntered, widgetDestination) {
+  LaunchedEffect(appMode, currentDest) {
+    if (appMode == AppMode.NORMAL && currentDest in setOf(MainDestination.DEV_STUDIO, MainDestination.ONLINE, MainDestination.CATEGORIES)) {
+      currentDest = MainDestination.HOME
+    }
+  }
+
+  LaunchedEffect(isWorkspaceEntered, widgetDestination, appMode) {
     val destKey = widgetDestination
     if (isWorkspaceEntered && !destKey.isNullOrBlank()) {
       when (destKey) {
@@ -228,10 +248,22 @@ fun VuzToolApp(
           currentDest = MainDestination.PERSONAL
         }
         VuzQuickWidgetProvider.DEST_CODE_STUDIO -> {
-          pendingStudioTab = StudioTab.EDITOR
-          currentDest = MainDestination.DEV_STUDIO
+          if (appMode == AppMode.DEVELOPER) {
+            pendingStudioTab = StudioTab.EDITOR
+            currentDest = MainDestination.DEV_STUDIO
+          } else {
+            currentDest = MainDestination.HOME
+            vm.postBanner(VuzStrings.t(language, "Bật Chế độ nhà phát triển trong Cài đặt để mở Code Studio.", "Enable Developer Mode in Settings to open Code Studio."))
+          }
         }
-        VuzQuickWidgetProvider.DEST_ONLINE_LAN -> currentDest = MainDestination.ONLINE
+        VuzQuickWidgetProvider.DEST_ONLINE_LAN -> {
+          if (appMode == AppMode.DEVELOPER) {
+            currentDest = MainDestination.ONLINE
+          } else {
+            currentDest = MainDestination.HOME
+            vm.postBanner(VuzStrings.t(language, "Bật Chế độ nhà phát triển trong Cài đặt để mở Trung tâm Mạng.", "Enable Developer Mode in Settings to open Network Center."))
+          }
+        }
         else -> currentDest = MainDestination.HOME
       }
       onConsumeWidgetDestination()
@@ -243,8 +275,18 @@ fun VuzToolApp(
   }
 
   Scaffold(
-    containerColor = ObsidianBg,
-    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+    containerColor = MaterialTheme.colorScheme.background,
+    snackbarHost = {
+      SnackbarHost(hostState = snackbarHostState) { data ->
+        Snackbar(
+          snackbarData = data,
+          containerColor = MaterialTheme.colorScheme.inverseSurface,
+          contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+          actionColor = MaterialTheme.colorScheme.inversePrimary,
+          shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+        )
+      }
+    },
     contentWindowInsets = WindowInsets.safeDrawing,
   ) { innerPadding ->
     val rootStage = when {
@@ -264,13 +306,13 @@ fun VuzToolApp(
     ) { stage ->
       when (stage) {
         "boot" -> Box(
-          modifier = Modifier.fillMaxSize().padding(innerPadding).background(ObsidianBg),
+          modifier = Modifier.fillMaxSize().padding(innerPadding).background(MaterialTheme.colorScheme.background),
           contentAlignment = Alignment.Center,
         ) {
           Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
             GearVAnimatedEmblem()
             VuzLogoHeader()
-            CircularProgressIndicator(color = NeonCyan)
+            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
           }
         }
 
@@ -314,14 +356,22 @@ fun VuzToolApp(
     )
     val isProUser = (license?.planCode != PlanType.FREE.code && license?.isActive == true) || activeSession.role != UserRole.USER
 
-    val barDestinations = remember { MainDestination.entries.filter { it.showInBar } }
-    val drawerDestinations = remember(session?.username) {
+    val barDestinations = remember(appMode) {
+      if (appMode == AppMode.DEVELOPER) {
+        listOf(MainDestination.HOME, MainDestination.TOOLS, MainDestination.AI, MainDestination.DEV_STUDIO, MainDestination.PROFILE)
+      } else {
+        MainDestination.entries.filter { it.showInBar }
+      }
+    }
+    val drawerDestinations = remember(session?.username, appMode) {
       buildList {
         add(MainDestination.HOME)
         add(MainDestination.PERSONAL)
-        add(MainDestination.DEV_STUDIO)
-        add(MainDestination.ONLINE)
-        add(MainDestination.CATEGORIES)
+        if (appMode == AppMode.DEVELOPER) {
+          add(MainDestination.DEV_STUDIO)
+          add(MainDestination.ONLINE)
+          add(MainDestination.CATEGORIES)
+        }
         add(MainDestination.TOOLS)
         add(MainDestination.AI)
         add(MainDestination.PROFILE)
@@ -350,13 +400,13 @@ fun VuzToolApp(
     ModalNavigationDrawer(
       drawerState = drawerState,
       drawerContent = {
-        ModalDrawerSheet(drawerContainerColor = SurfaceDark) {
+        ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surface) {
           Spacer(Modifier.height(16.dp))
           Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-            VuzLogoHeader(subtitle = "${activeSession.username} • ${if (networkStatus.isOnline) "ONLINE" else "OFFLINE"}")
+            VuzLogoHeader(subtitle = "${activeSession.username} • ${VuzFormatters.formatSyncTime(settings.lastCloudSyncAt, networkStatus.isOnline, language)}")
           }
           Spacer(Modifier.height(14.dp))
-          HorizontalDivider(color = SurfaceBorder)
+          HorizontalDivider(color = MaterialTheme.colorScheme.outline)
           Spacer(Modifier.height(8.dp))
           drawerDestinations.forEach { d ->
             NavigationDrawerItem(
@@ -377,12 +427,12 @@ fun VuzToolApp(
         modifier = Modifier
           .fillMaxSize()
           .padding(innerPadding)
-          .background(ObsidianBg),
+          .background(MaterialTheme.colorScheme.background),
       ) {
         val useRail = maxWidth >= 600.dp
         Row(modifier = Modifier.fillMaxSize()) {
           if (useRail) {
-            NavigationRail(containerColor = SurfaceDark) {
+            NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
               Spacer(Modifier.height(12.dp))
               barDestinations.forEach { d ->
                 NavigationRailItem(
@@ -397,50 +447,56 @@ fun VuzToolApp(
           }
 
           Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-            // Top Header Bar
-            Surface(color = SurfaceDark, tonalElevation = 2.dp) {
-              Row(
+            // Decluttered Top App Bar with plain sync status
+            AppTopBar(
+              title = "Kim Vũ",
+              syncText = VuzFormatters.formatSyncTime(settings.lastCloudSyncAt, networkStatus.isOnline, language),
+              isOnline = networkStatus.isOnline,
+              language = language,
+              onOpenMenu = { scope.launch { drawerState.open() } },
+              onOpenGuide = { showGuideDialog = true },
+              onToggleLanguage = vm::toggleLanguage,
+            )
+
+            if (appMode == AppMode.DEVELOPER) {
+              Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
                 modifier = Modifier
                   .fillMaxWidth()
-                  .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                  .testTag("developer_mode_active_banner"),
               ) {
                 Row(
-                  modifier = Modifier.weight(1f),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                  horizontalArrangement = Arrangement.SpaceBetween,
                   verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                  IconButton(
-                    onClick = { scope.launch { drawerState.open() } },
-                    modifier = Modifier.size(48.dp).testTag("open_drawer_button"),
-                  ) {
-                    Icon(Icons.Filled.Menu, contentDescription = "Menu", tint = NeonCyan)
-                  }
-                  VuzLogoHeader(
-                    subtitle = "${activeSession.username} • ${if (firebaseUser != null) "Cloud" else "Local"}",
-                  )
-                }
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                  PulsingStatusDot(online = networkStatus.isOnline)
-                  NeonBadge(
-                    text = if (networkStatus.isOnline) "ON" else "OFF",
-                    color = if (networkStatus.isOnline) EmeraldSuccess else AmberWarning,
-                  )
-                  IconButton(
-                    onClick = { showGuideDialog = true },
-                    modifier = Modifier.size(48.dp).testTag("hdsd_guide_button"),
+                  Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                   ) {
                     Icon(
-                      imageVector = Icons.AutoMirrored.Filled.HelpOutline,
-                      contentDescription = VuzStrings.t(language, "Hướng dẫn", "Guide"),
-                      tint = NeonCyan,
+                      imageVector = Icons.Filled.DeveloperMode,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.onErrorContainer,
+                      modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                      text = stringResource(R.string.dev_mode_banner),
+                      style = MaterialTheme.typography.labelLarge,
+                      color = MaterialTheme.colorScheme.onErrorContainer,
                     )
                   }
-                  LanguageToggleButton(language = language, onToggle = vm::toggleLanguage)
+                  FilledTonalButton(
+                    onClick = vm::disableDeveloperMode,
+                    modifier = Modifier
+                      .heightIn(min = 48.dp)
+                      .testTag("developer_mode_turn_off_button"),
+                  ) {
+                    Text(stringResource(R.string.dev_mode_turn_off))
+                  }
                 }
               }
             }
@@ -459,6 +515,8 @@ fun VuzToolApp(
                   session = activeSession,
                   language = language,
                   settings = settings,
+                  appMode = appMode,
+                  remoteConfig = remoteConfig,
                   license = license,
                   networkStatus = networkStatus,
                   pendingSyncCount = pendingSyncCount,
@@ -554,6 +612,7 @@ fun VuzToolApp(
 
                 MainDestination.TOOLS -> ToolCenterScreen(
                   language = language,
+                  appMode = appMode,
                   toolConfigs = toolConfigs,
                   history = userHistory,
                   plugins = plugins,
@@ -587,6 +646,8 @@ fun VuzToolApp(
 
                 MainDestination.AI -> AiAssistantScreen(
                   language = language,
+                  appMode = appMode,
+                  remoteConfig = remoteConfig,
                   aiConfigs = aiConfigs,
                   messages = aiMessages,
                   conversations = aiConversations,
@@ -595,6 +656,8 @@ fun VuzToolApp(
                   aiAdvancedMode = settings.aiAdvancedMode,
                   freeFirebaseDailyCount = settings.aiFirebaseDailyCount,
                   isProUser = isProUser,
+                  aiConsentAccepted = settings.aiConsentAccepted,
+                  onAcceptAiConsent = vm::acceptAiConsent,
                   isSending = aiSending,
                   streamingText = streamingAiText,
                   isOnline = networkStatus.isOnline,
@@ -710,6 +773,8 @@ fun VuzToolApp(
                   session = activeSession,
                   language = language,
                   settings = settings,
+                  appMode = appMode,
+                  remoteConfig = remoteConfig,
                   networkStatus = networkStatus,
                   cacheInfo = cacheInfo,
                   pendingSyncCount = pendingSyncCount,
@@ -718,6 +783,7 @@ fun VuzToolApp(
                   backendProbe = backendProbe,
                   onToggleLanguage = vm::toggleLanguage,
                   onSetDynamicColor = vm::setDynamicColorEnabled,
+                  onSetThemeMode = vm::setThemeMode,
                   onSetAiAdvancedMode = vm::setAiAdvancedMode,
                   onSetAiCloudSync = vm::setAiCloudSyncEnabled,
                   onSetDataSaver = syncVm::setDataSaverMode,
@@ -725,8 +791,16 @@ fun VuzToolApp(
                   onClearCache = syncVm::clearAppCache,
                   onExportPersonalUri = syncVm::exportPersonalDataToUri,
                   onDeleteAllPersonalData = syncVm::deleteAllPersonalData,
+                  onDeleteAccountAndAllData = {
+                    syncVm.deleteAccountAndAllData(context, session) {
+                      vm.resetAfterAccountDeletion()
+                    }
+                  },
                   onProbeBackend = vm::probeBackend,
                   onCheckBackendOta = vm::checkBackendOta,
+                  onUnlockDeveloperMode = vm::tryUnlockDeveloperMode,
+                  onDisableDeveloperMode = vm::disableDeveloperMode,
+                  onSyncRemoteConfig = { vm.syncRemoteConfig(silent = false) },
                   onPinHomeWidget = {
                     val (_, msg) = VuzQuickWidgetProvider.requestPinQuickWidget(context)
                     vm.postBanner(msg)
@@ -739,10 +813,10 @@ fun VuzToolApp(
 
             if (!useRail) {
               Surface(
-                color = SurfaceDark,
-                tonalElevation = 4.dp,
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceBorder.copy(alpha = 0.7f)),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 2.dp,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
               ) {
                 NavigationBar(
                   containerColor = androidx.compose.ui.graphics.Color.Transparent,
@@ -753,14 +827,21 @@ fun VuzToolApp(
                       selected = currentDest == d,
                       onClick = { currentDest = d },
                       colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = NeonCyan,
-                        selectedTextColor = NeonCyan,
-                        indicatorColor = ElectricPurple.copy(alpha = 0.24f),
-                        unselectedIconColor = TextSecondary,
-                        unselectedTextColor = TextMuted,
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                       ),
                       icon = { Icon(d.icon, contentDescription = destLabel(d)) },
-                      label = { Text(destLabel(d), maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                      label = {
+                        Text(
+                          text = destLabel(d),
+                          maxLines = 1,
+                          softWrap = false,
+                          style = MaterialTheme.typography.labelMedium,
+                        )
+                      },
                       modifier = Modifier.testTag("nav_${d.route}"),
                     )
                   }
@@ -777,6 +858,7 @@ fun VuzToolApp(
   }
 
   recoveryCodes?.let { codes ->
+    SensitiveScreenEffect(enabled = true)
     AlertDialog(
       onDismissRequest = vm::dismissRecoveryCodes,
       containerColor = SurfaceDark,
@@ -804,8 +886,7 @@ fun VuzToolApp(
       },
       confirmButton = {
         Button(onClick = {
-          val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-          cm.setPrimaryClip(ClipData.newPlainText("vuz_recovery_codes", codes.joinToString("\n")))
+          ClipboardSafetyHelper.copySensitive(context, "vuz_recovery_codes", codes.joinToString("\n"), clearAfterMs = 60_000L)
           vm.dismissRecoveryCodes()
         }) {
           Text(VuzStrings.t(language, "Sao chép & Đóng", "Copy & Close"))
@@ -870,117 +951,27 @@ fun VuzToolApp(
   }
 
   if (updateDialogVisible && availableUpdate?.hasUpdate == true) {
-    val upd = availableUpdate!!
-    val isForced = BuildConfig.VERSION_CODE < upd.minVersionCode
-    AlertDialog(
-      onDismissRequest = { if (!isForced) vm.dismissUpdateDialog() },
-      properties = DialogProperties(
-        dismissOnBackPress = !isForced,
-        dismissOnClickOutside = !isForced,
-      ),
-      containerColor = SurfaceDark,
-      title = {
-        Text(
-          text = if (isForced) {
-            VuzStrings.t(language, "Bắt buộc cập nhật v${upd.latestVersion}", "Mandatory Update: v${upd.latestVersion}")
-          } else {
-            VuzStrings.t(language, "Có bản cập nhật mới v${upd.latestVersion}", "Update Available: v${upd.latestVersion}")
-          },
-          color = if (isForced) AmberWarning else NeonCyan,
-        )
-      },
-      text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text(
-            VuzStrings.t(
-              language,
-              "Hiện tại: v${upd.currentVersion} (code ${BuildConfig.VERSION_CODE}) → Mới nhất: v${upd.latestVersion} (${upd.source})",
-              "Current: v${upd.currentVersion} (code ${BuildConfig.VERSION_CODE}) → Latest: v${upd.latestVersion} (${upd.source})",
-            ),
-            style = MaterialTheme.typography.labelMedium,
-            color = EmeraldSuccess,
-          )
-          if (isForced) {
-            Text(
-              VuzStrings.t(
-                language,
-                "Phiên bản hiện tại thấp hơn mức tối thiểu (${upd.minVersionCode}). Vui lòng cập nhật để tiếp tục sử dụng đầy đủ tính năng.",
-                "Current versionCode is below required minimum (${upd.minVersionCode}). Please update to continue.",
-              ),
-              style = MaterialTheme.typography.bodySmall,
-              color = AmberWarning,
-            )
-          }
-          if (upd.releaseNotes.isNotBlank()) {
-            Text(
-              text = upd.releaseNotes,
-              style = MaterialTheme.typography.bodySmall,
-              color = TextPrimary,
-              modifier = Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
-            )
-          }
-          if (upd.sha256.isNotBlank()) {
-            Text(
-              text = "SHA-256: ${upd.sha256.take(28)}...",
-              style = MaterialTheme.typography.labelSmall,
-              color = TextSecondary,
-            )
-          }
-          otaDownloadProgress?.let { pct ->
-            LinearProgressIndicator(
-              progress = { pct / 100f },
-              modifier = Modifier.fillMaxWidth(),
-              color = NeonCyan,
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-              Text(VuzStrings.t(language, "Đang tải APK & kiểm tra chữ ký: $pct%", "Downloading & verifying APK: $pct%"), style = MaterialTheme.typography.labelSmall, color = NeonCyan)
-              TextButton(onClick = vm::cancelOtaDownload) {
-                Text(VuzStrings.t(language, "Hủy", "Cancel"), color = RoseDanger)
-              }
-            }
-          }
-        }
-      },
-      confirmButton = {
-        Button(
-          onClick = {
-            if (upd.sha256.isNotBlank()) {
-              val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-              cm.setPrimaryClip(ClipData.newPlainText("kimvu_apk_sha256", upd.sha256))
-            }
-            if (upd.downloadUrl.endsWith(".apk", ignoreCase = true) && upd.downloadUrl.startsWith("https://")) {
-              vm.startOtaDownloadAndInstall(upd)
-            } else {
-              runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.releasePageUrl)))
-              }
-              if (!isForced) vm.dismissUpdateDialog()
-            }
-          },
-          enabled = otaDownloadProgress == null,
-          modifier = Modifier.testTag("in_app_update_now_button"),
-        ) {
-          Text(VuzStrings.t(language, "Tải & Cài đặt ngay", "Download & Install"))
-        }
-      },
-      dismissButton = {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-          TextButton(
-            onClick = {
-              runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.releasePageUrl)))
-              }
-            }
-          ) {
-            Text("GitHub")
-          }
-          if (!isForced) {
-            TextButton(onClick = vm::dismissUpdateDialog) {
-              Text(VuzStrings.t(language, "Để sau", "Later"))
-            }
-          }
-        }
-      },
+    AppUpdateDialog(
+      update = availableUpdate!!,
+      otaUiState = otaUiState,
+      language = language,
+      onStartDownload = vm::startOtaDownloadAndInstall,
+      onCancelDownload = vm::cancelOtaDownload,
+      onDismissLater = vm::dismissUpdateDialog,
+      onOpenMigrationWizard = vm::openSignatureMigrationWizard,
+      onDismissFailure = vm::dismissOtaFailure,
+    )
+  }
+
+  if (signatureMigrationVisible) {
+    val mismatch = otaUiState as? OtaUiState.SignatureMismatch
+    SignatureMigrationDialog(
+      language = language,
+      releaseUrl = availableUpdate?.releasePageUrl ?: "https://github.com/vu451/VuzTool-v2.1/releases/latest",
+      runningSignerSha = mismatch?.runningSignerSha256.orEmpty(),
+      otaSignerSha = mismatch?.otaSignerSha256.orEmpty(),
+      onExportEncryptedBackup = vm::exportBackup,
+      onDismiss = vm::dismissSignatureMigrationWizard,
     )
   }
 }

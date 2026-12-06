@@ -61,6 +61,20 @@ class ApkInstallStatusReceiver : BroadcastReceiver() {
       PackageInstaller.STATUS_FAILURE_ABORTED -> {
         ApkInstallManager.updateInstallStatus("Người dùng đã hủy cài đặt APK.")
       }
+      PackageInstaller.STATUS_FAILURE_CONFLICT -> {
+        ApkInstallManager.updateInstallStatus(
+          "Không thể cài đè vì chữ ký APK khác bản đang chạy (conflict). Vui lòng sao lưu, gỡ bản cũ rồi cài bản mới."
+        )
+      }
+      PackageInstaller.STATUS_FAILURE_STORAGE -> {
+        ApkInstallManager.updateInstallStatus("Bộ nhớ thiết bị không đủ để cài đặt APK.")
+      }
+      PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> {
+        ApkInstallManager.updateInstallStatus("Gói APK không tương thích phiên bản Android hoặc CPU của thiết bị.")
+      }
+      PackageInstaller.STATUS_FAILURE_BLOCKED -> {
+        ApkInstallManager.updateInstallStatus("Cài đặt bị hệ thống hoặc Play Protect chặn. Hãy kiểm tra quyền cài ứng dụng.")
+      }
       else -> {
         ApkInstallManager.updateInstallStatus("Trình cài đặt hệ thống: ${msg.ifBlank { "Mã trạng thái $status" }}")
       }
@@ -161,20 +175,48 @@ object ApkInstallManager {
     } else ""
   }
 
+  data class OtaSignatureCheck(
+    val ok: Boolean,
+    val reason: String,
+    val mismatchDetected: Boolean = false,
+    val runningSignerSha256: String = "",
+    val otaSignerSha256: String = "",
+  )
+
+  fun checkOtaSignature(context: Context, otaApkFile: File): OtaSignatureCheck {
+    if (!otaApkFile.exists()) return OtaSignatureCheck(false, "Không tìm thấy tệp APK OTA.")
+    val (pkgName, apkCertSha) = extractApkSignerSha256(context.packageManager, otaApkFile)
+    if (pkgName.isNotBlank() && pkgName != context.packageName) {
+      return OtaSignatureCheck(
+        ok = false,
+        reason = "Package name APK OTA ($pkgName) không khớp ứng dụng hiện tại (${context.packageName}).",
+      )
+    }
+    val runningCertSha = getRunningAppSignerSha256(context)
+    if (runningCertSha.isNotBlank() && apkCertSha.isNotBlank() && !runningCertSha.equals(apkCertSha, ignoreCase = true)) {
+      return OtaSignatureCheck(
+        ok = false,
+        reason = "Chữ ký APK OTA không khớp chữ ký bản đang chạy. Bạn cần sao lưu dữ liệu, gỡ bản cũ rồi cài bản Release mới.",
+        mismatchDetected = true,
+        runningSignerSha256 = runningCertSha,
+        otaSignerSha256 = apkCertSha,
+      )
+    }
+    return OtaSignatureCheck(
+      ok = true,
+      reason = "Chữ ký APK OTA hợp lệ.",
+      mismatchDetected = false,
+      runningSignerSha256 = runningCertSha,
+      otaSignerSha256 = apkCertSha,
+    )
+  }
+
   /**
    * Verifies OTA APK signing certificate matches currently running app signature.
    */
   fun verifyOtaApkMatchesRunningAppSignature(context: Context, otaApkFile: File): Pair<Boolean, String> {
-    if (!otaApkFile.exists()) return false to "Không tìm thấy tệp APK OTA."
-    val (pkgName, apkCertSha) = extractApkSignerSha256(context.packageManager, otaApkFile)
-    if (pkgName.isNotBlank() && pkgName != context.packageName) {
-      return false to "Package name APK OTA ($pkgName) không khớp ứng dụng hiện tại (${context.packageName})."
-    }
-    val runningCertSha = getRunningAppSignerSha256(context)
-    if (runningCertSha.isNotBlank() && apkCertSha.isNotBlank() && !runningCertSha.equals(apkCertSha, ignoreCase = true)) {
-      return false to "Chữ ký APK OTA không khớp chữ ký bản đang chạy. Đã hủy cài để chống giả mạo."
-    }
-    return true to "Chữ ký APK OTA hợp lệ."
+    val res = checkOtaSignature(context, otaApkFile)
+    return res.ok to res.reason
   }
 
   /**

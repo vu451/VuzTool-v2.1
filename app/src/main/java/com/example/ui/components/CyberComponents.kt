@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,23 +56,23 @@ fun VuzLogoHeader(
       modifier = Modifier
         .size(38.dp)
         .clip(RoundedCornerShape(11.dp))
-        .border(1.dp, ElectricPurple.copy(alpha = 0.65f), RoundedCornerShape(11.dp)),
+        .border(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f), RoundedCornerShape(11.dp)),
     )
     Column {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
           text = "KIM VŨ",
           style = MaterialTheme.typography.titleMedium,
-          color = TextPrimary,
+          color = MaterialTheme.colorScheme.onSurface,
           fontWeight = FontWeight.Bold,
         )
-        NeonBadge(text = "v${com.example.BuildConfig.VERSION_NAME}", color = NeonCyan)
+        NeonBadge(text = "v${com.example.BuildConfig.VERSION_NAME}", color = MaterialTheme.colorScheme.primary)
       }
       if (!subtitle.isNullOrBlank()) {
         Text(
           text = subtitle,
           style = MaterialTheme.typography.labelSmall,
-          color = TextSecondary,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
@@ -85,7 +86,8 @@ fun PulsingStatusDot(
   online: Boolean,
   modifier: Modifier = Modifier,
 ) {
-  val color = if (online) EmeraldSuccess else AmberWarning
+  val vuzColors = LocalVuzColors.current
+  val color = if (online) vuzColors.success else vuzColors.warning
   val transition = rememberInfiniteTransition(label = "status_pulse")
   val pulseAlpha by transition.animateFloat(
     initialValue = 0.45f,
@@ -114,11 +116,11 @@ fun LanguageToggleButton(
   Surface(
     onClick = onToggle,
     modifier = modifier
-      .heightIn(min = 42.dp)
+      .heightIn(min = 48.dp)
       .testTag("language_toggle_button"),
     shape = RoundedCornerShape(50),
-    color = SurfaceElevated,
-    border = BorderStroke(1.dp, SurfaceBorder),
+    color = MaterialTheme.colorScheme.surfaceVariant,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
   ) {
     Row(
       modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -127,14 +129,14 @@ fun LanguageToggleButton(
     ) {
       Icon(
         imageVector = Icons.Filled.Translate,
-        contentDescription = "Switch Language",
-        tint = NeonCyan,
+        contentDescription = VuzStrings.t(language, "Đổi ngôn ngữ", "Switch Language"),
+        tint = MaterialTheme.colorScheme.primary,
         modifier = Modifier.size(16.dp),
       )
       Text(
         text = language.label,
         style = MaterialTheme.typography.labelMedium,
-        color = TextPrimary,
+        color = MaterialTheme.colorScheme.onSurface,
         fontWeight = FontWeight.SemiBold,
       )
     }
@@ -152,10 +154,11 @@ fun AutonovaGradientPillButton(
 ) {
   val pillShape = RoundedCornerShape(50)
   val brush = if (enabled) {
-    Brush.horizontalGradient(listOf(ElectricPurple, ElectricPurpleDim.copy(alpha = 0.95f), NeonCyanDim))
+    Brush.horizontalGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary))
   } else {
-    Brush.horizontalGradient(listOf(SurfaceElevated, SurfaceElevated))
+    Brush.horizontalGradient(listOf(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.surfaceVariant))
   }
+  val contentTint = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
   Surface(
     modifier = modifier
       .fillMaxWidth()
@@ -165,7 +168,7 @@ fun AutonovaGradientPillButton(
       .clickable(enabled = enabled && !isLoading, onClick = onClick),
     color = Color.Transparent,
     shape = pillShape,
-    border = BorderStroke(1.dp, if (enabled) NeonCyan.copy(alpha = 0.45f) else SurfaceBorder),
+    border = BorderStroke(1.dp, if (enabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline),
   ) {
     Row(
       modifier = Modifier
@@ -183,14 +186,14 @@ fun AutonovaGradientPillButton(
           Icon(
             imageVector = leadingIcon,
             contentDescription = null,
-            tint = TextPrimary,
+            tint = contentTint,
             modifier = Modifier.size(20.dp),
           )
         }
         Text(
           text = text,
           style = MaterialTheme.typography.titleSmall,
-          color = if (enabled) TextPrimary else TextMuted,
+          color = contentTint,
           fontWeight = FontWeight.Bold,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
@@ -198,7 +201,7 @@ fun AutonovaGradientPillButton(
       }
       Surface(
         shape = CircleShape,
-        color = TextPrimary,
+        color = MaterialTheme.colorScheme.surface,
         modifier = Modifier.size(38.dp),
       ) {
         Box(contentAlignment = Alignment.Center) {
@@ -206,13 +209,13 @@ fun AutonovaGradientPillButton(
             CircularProgressIndicator(
               modifier = Modifier.size(18.dp),
               strokeWidth = 2.dp,
-              color = ElectricPurpleDim,
+              color = MaterialTheme.colorScheme.primary,
             )
           } else {
             Icon(
               imageVector = Icons.AutoMirrored.Filled.ArrowForward,
               contentDescription = null,
-              tint = ObsidianBg,
+              tint = MaterialTheme.colorScheme.onSurface,
               modifier = Modifier.size(18.dp),
             )
           }
@@ -234,12 +237,15 @@ fun WorkflowPipelineCard(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val vuzColors = LocalVuzColors.current
+  val primary = MaterialTheme.colorScheme.primary
+  val secondary = MaterialTheme.colorScheme.secondary
   Surface(
     onClick = onClick,
     modifier = modifier.fillMaxWidth(),
     shape = RoundedCornerShape(22.dp),
-    color = SurfaceDark,
-    border = BorderStroke(1.dp, ElectricPurple.copy(alpha = 0.4f)),
+    color = MaterialTheme.colorScheme.surface,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
   ) {
     Column(modifier = Modifier.padding(16.dp)) {
       Row(
@@ -247,17 +253,17 @@ fun WorkflowPipelineCard(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        NeonBadge(text = badge, color = ElectricPurple)
+        NeonBadge(text = badge, color = secondary)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text(actionLabel, style = MaterialTheme.typography.labelMedium, color = NeonCyan, fontWeight = FontWeight.SemiBold)
-          Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(15.dp))
+          Text(actionLabel, style = MaterialTheme.typography.labelMedium, color = primary, fontWeight = FontWeight.SemiBold)
+          Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, tint = primary, modifier = Modifier.size(15.dp))
         }
       }
       Spacer(Modifier.height(12.dp))
       Surface(
-        color = VioletDeep.copy(alpha = 0.65f),
+        color = MaterialTheme.colorScheme.surfaceVariant,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, SurfaceBorder),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth(),
       ) {
         Box(
@@ -268,7 +274,7 @@ fun WorkflowPipelineCard(
         ) {
           Canvas(modifier = Modifier.fillMaxWidth().height(2.dp)) {
             drawLine(
-              brush = Brush.horizontalGradient(listOf(ElectricPurple, NeonCyan, ElectricPurple)),
+              brush = Brush.horizontalGradient(listOf(secondary, primary, secondary)),
               start = Offset(0f, size.height / 2f),
               end = Offset(size.width, size.height / 2f),
               strokeWidth = 2.dp.toPx(),
@@ -280,28 +286,28 @@ fun WorkflowPipelineCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Surface(shape = CircleShape, color = SurfaceElevated, border = BorderStroke(1.dp, SurfaceBorder), modifier = Modifier.size(40.dp)) {
+            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline), modifier = Modifier.size(40.dp)) {
               Box(contentAlignment = Alignment.Center) {
-                Icon(leftIcon, contentDescription = null, tint = ElectricPurple, modifier = Modifier.size(20.dp))
+                Icon(leftIcon, contentDescription = null, tint = secondary, modifier = Modifier.size(20.dp))
               }
             }
-            Surface(shape = CircleShape, color = NeonCyan.copy(alpha = 0.16f), border = BorderStroke(1.5.dp, NeonCyan), modifier = Modifier.size(50.dp)) {
+            Surface(shape = CircleShape, color = primary.copy(alpha = 0.16f), border = BorderStroke(1.5.dp, primary), modifier = Modifier.size(50.dp)) {
               Box(contentAlignment = Alignment.Center) {
-                Icon(centerIcon, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(26.dp))
+                Icon(centerIcon, contentDescription = null, tint = primary, modifier = Modifier.size(26.dp))
               }
             }
-            Surface(shape = CircleShape, color = SurfaceElevated, border = BorderStroke(1.dp, SurfaceBorder), modifier = Modifier.size(40.dp)) {
+            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline), modifier = Modifier.size(40.dp)) {
               Box(contentAlignment = Alignment.Center) {
-                Icon(rightIcon, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(20.dp))
+                Icon(rightIcon, contentDescription = null, tint = vuzColors.success, modifier = Modifier.size(20.dp))
               }
             }
           }
         }
       }
       Spacer(Modifier.height(12.dp))
-      Text(title, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
+      Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
       Spacer(Modifier.height(2.dp))
-      Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+      Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
   }
 }
@@ -309,20 +315,23 @@ fun WorkflowPipelineCard(
 @Composable
 fun CyberCard(
   modifier: Modifier = Modifier,
-  accentColor: Color = SurfaceBorder,
+  accentColor: Color = Color.Unspecified,
   content: @Composable ColumnScope.() -> Unit,
 ) {
+  val outline = MaterialTheme.colorScheme.outline
+  val resolvedAccent = if (accentColor == Color.Unspecified || accentColor == SurfaceBorder) outline else accentColor
+  val borderAlpha = if (resolvedAccent == outline) 0.9f else 0.45f
   Surface(
     modifier = modifier
       .fillMaxWidth()
       .animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)),
-    color = SurfaceDark,
-    shape = RoundedCornerShape(20.dp),
-    border = BorderStroke(1.dp, accentColor.copy(alpha = if (accentColor == SurfaceBorder) 0.72f else 0.36f)),
+    color = MaterialTheme.colorScheme.surface,
+    shape = RoundedCornerShape(18.dp),
+    border = BorderStroke(1.dp, resolvedAccent.copy(alpha = borderAlpha)),
     tonalElevation = 1.dp,
   ) {
     Column(
-      modifier = Modifier.padding(15.dp),
+      modifier = Modifier.padding(16.dp),
       content = content,
     )
   }
@@ -334,11 +343,14 @@ fun NeonBadge(
   color: Color,
   modifier: Modifier = Modifier,
 ) {
+  val vuzColors = LocalVuzColors.current
+  val bgAlpha = if (vuzColors.isDark) 0.14f else 0.12f
+  val borderAlpha = if (vuzColors.isDark) 0.36f else 0.40f
   Surface(
-    modifier = modifier,
-    color = color.copy(alpha = 0.14f),
+    modifier = modifier.semantics(mergeDescendants = true) {},
+    color = color.copy(alpha = bgAlpha),
     shape = RoundedCornerShape(50),
-    border = BorderStroke(1.dp, color.copy(alpha = 0.34f)),
+    border = BorderStroke(1.dp, color.copy(alpha = borderAlpha)),
   ) {
     Text(
       text = text,
@@ -354,11 +366,12 @@ fun NeonBadge(
 
 @Composable
 fun RiskBadge(risk: RiskLevel, lang: AppLanguage) {
+  val vuzColors = LocalVuzColors.current
   val color = when (risk) {
-    RiskLevel.SAFE -> EmeraldSuccess
-    RiskLevel.LOW -> NeonCyan
-    RiskLevel.MEDIUM -> AmberWarning
-    RiskLevel.HIGH, RiskLevel.CRITICAL -> RoseDanger
+    RiskLevel.SAFE -> vuzColors.success
+    RiskLevel.LOW -> MaterialTheme.colorScheme.primary
+    RiskLevel.MEDIUM -> vuzColors.warning
+    RiskLevel.HIGH, RiskLevel.CRITICAL -> vuzColors.danger
   }
   val label = if (lang == AppLanguage.VI) risk.labelVi else risk.labelEn
   NeonBadge(text = label, color = color)
@@ -369,7 +382,7 @@ fun CyberBarChart(
   title: String,
   entries: List<Pair<String, Int>>,
   modifier: Modifier = Modifier,
-  barColor: Color = NeonCyan,
+  barColor: Color = Color.Unspecified,
 ) {
   var revealed by remember { mutableStateOf(false) }
   LaunchedEffect(Unit) { revealed = true }
@@ -378,9 +391,11 @@ fun CyberBarChart(
     animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessLow),
     label = "bar_chart_reveal",
   )
+  val resolvedBarColor = if (barColor == Color.Unspecified) MaterialTheme.colorScheme.primary else barColor
+  val secondaryColor = MaterialTheme.colorScheme.secondary
 
-  CyberCard(modifier = modifier, accentColor = SurfaceBorder) {
-    Text(text = title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+  CyberCard(modifier = modifier) {
+    Text(text = title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
     Spacer(Modifier.height(10.dp))
     val maxVal = (entries.maxOfOrNull { it.second } ?: 1).coerceAtLeast(1)
     Canvas(
@@ -398,7 +413,7 @@ fun CyberBarChart(
         val x = spacing + idx * (barWidth + spacing)
         val y = size.height - barH
         drawRoundRect(
-          brush = Brush.verticalGradient(listOf(barColor, ElectricPurple)),
+          brush = Brush.verticalGradient(listOf(resolvedBarColor, secondaryColor)),
           topLeft = Offset(x, y),
           size = Size(barWidth, barH),
           cornerRadius = CornerRadius(6f, 6f),
@@ -412,11 +427,11 @@ fun CyberBarChart(
     ) {
       entries.forEach { (label, value) ->
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-          Text(text = "$value", style = MaterialTheme.typography.labelSmall, color = barColor)
+          Text(text = "$value", style = MaterialTheme.typography.labelSmall, color = resolvedBarColor)
           Text(
             text = label.take(7),
             style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
           )
         }
@@ -432,13 +447,14 @@ fun TerminalOutputBox(
   rawOutput: String,
   modifier: Modifier = Modifier,
 ) {
+  val vuzColors = LocalVuzColors.current
   Surface(
     modifier = modifier
       .fillMaxWidth()
       .animateContentSize(animationSpec = spring(dampingRatio = 0.85f)),
-    color = ObsidianBg,
+    color = vuzColors.terminalBg,
     shape = RoundedCornerShape(14.dp),
-    border = BorderStroke(1.dp, SurfaceBorder),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
   ) {
     Column(modifier = Modifier.padding(12.dp)) {
       Row(
@@ -463,17 +479,17 @@ fun TerminalOutputBox(
             Text(
               text = k,
               style = MaterialTheme.typography.labelSmall,
-              color = TextSecondary,
+              color = DarkTextSecondary,
               modifier = Modifier.weight(0.42f),
             )
             Text(
               text = v,
               style = MaterialTheme.typography.labelSmall,
-              color = TextPrimary,
+              color = DarkTextPrimary,
               modifier = Modifier.weight(0.58f),
             )
           }
-          HorizontalDivider(color = SurfaceBorder.copy(alpha = 0.4f))
+          HorizontalDivider(color = DarkBorder.copy(alpha = 0.45f))
         }
       }
       if (rawOutput.isNotBlank()) {
@@ -501,7 +517,7 @@ fun GearVAnimatedEmblem(modifier: Modifier = Modifier) {
     modifier = modifier
       .size(88.dp)
       .clip(RoundedCornerShape(22.dp))
-      .border(2.dp, NeonCyan.copy(alpha = glowAlpha), RoundedCornerShape(22.dp)),
+      .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = glowAlpha), RoundedCornerShape(22.dp)),
     contentAlignment = Alignment.Center,
   ) {
     Image(
@@ -519,17 +535,18 @@ fun TelemetrySparkline(
   values: List<Float>,
   unit: String,
   modifier: Modifier = Modifier,
-  lineColor: Color = NeonCyan,
+  lineColor: Color = Color.Unspecified,
 ) {
-  CyberCard(modifier = modifier, accentColor = SurfaceBorder) {
+  val resolvedLine = if (lineColor == Color.Unspecified) MaterialTheme.colorScheme.primary else lineColor
+  CyberCard(modifier = modifier) {
     Row(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      Text(title, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+      Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
       val latest = values.lastOrNull() ?: 0f
-      NeonBadge(text = "${"%.1f".format(latest)}$unit", color = lineColor)
+      NeonBadge(text = "${"%.1f".format(latest)}$unit", color = resolvedLine)
     }
     Spacer(Modifier.height(8.dp))
     Canvas(modifier = Modifier.fillMaxWidth().height(54.dp)) {
@@ -543,7 +560,7 @@ fun TelemetrySparkline(
       }
       for (i in 0 until pts.size - 1) {
         drawLine(
-          color = lineColor,
+          color = resolvedLine,
           start = pts[i],
           end = pts[i + 1],
           strokeWidth = 3f,

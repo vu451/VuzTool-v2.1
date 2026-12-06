@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS users (
   failed_attempts INTEGER NOT NULL DEFAULT 0,
   lockout_until INTEGER NOT NULL DEFAULT 0,
   recovery_hashes_json TEXT NOT NULL DEFAULT '[]',
+  totp_secret TEXT NOT NULL DEFAULT '',
+  totp_enabled INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 
@@ -141,12 +143,15 @@ CREATE TABLE IF NOT EXISTS plugins (
 CREATE TABLE IF NOT EXISTS ota_releases (
   channel TEXT PRIMARY KEY CHECK (channel IN ('Stable', 'Beta', 'Dev')),
   version TEXT NOT NULL,
+  version_code INTEGER NOT NULL DEFAULT 1,
   min_version_code INTEGER NOT NULL DEFAULT 1,
   apk_url TEXT NOT NULL,
   apk_sha256 TEXT NOT NULL,
   termux_version TEXT NOT NULL,
   release_notes TEXT NOT NULL,
   is_paused INTEGER NOT NULL DEFAULT 0,
+  rollout_pct INTEGER NOT NULL DEFAULT 100,
+  is_mandatory INTEGER NOT NULL DEFAULT 0,
   published_at INTEGER NOT NULL,
   published_by TEXT NOT NULL
 );
@@ -179,6 +184,45 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   details TEXT NOT NULL,
   severity TEXT NOT NULL DEFAULT 'INFO'
 );
+
+CREATE TABLE IF NOT EXISTS remote_config_state (
+  env TEXT PRIMARY KEY CHECK (env IN ('production', 'staging')),
+  config_version INTEGER NOT NULL DEFAULT 1,
+  payload_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  updated_by TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS remote_config_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  env TEXT NOT NULL CHECK (env IN ('production', 'staging')),
+  config_version INTEGER NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  created_by TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS feature_flags (
+  flag_key TEXT NOT NULL,
+  env TEXT NOT NULL CHECK (env IN ('production', 'staging')),
+  enabled INTEGER NOT NULL DEFAULT 1,
+  kill_switch INTEGER NOT NULL DEFAULT 0,
+  min_version_code INTEGER NOT NULL DEFAULT 1,
+  rollout_pct INTEGER NOT NULL DEFAULT 100,
+  target TEXT NOT NULL DEFAULT 'all',
+  region TEXT NOT NULL DEFAULT 'ALL',
+  description TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (flag_key, env)
+);
+
+CREATE TABLE IF NOT EXISTS user_dev_overrides (
+  username TEXT PRIMARY KEY,
+  dev_allowed INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL,
+  updated_by TEXT NOT NULL
+);
 """
 
 
@@ -206,10 +250,15 @@ class Database:
             for alter in (
                 "ALTER TABLE user_licenses ADD COLUMN bound_device_hashes_json TEXT NOT NULL DEFAULT '[]'",
                 "ALTER TABLE ota_releases ADD COLUMN min_version_code INTEGER NOT NULL DEFAULT 1",
+                "ALTER TABLE ota_releases ADD COLUMN version_code INTEGER NOT NULL DEFAULT 1",
+                "ALTER TABLE ota_releases ADD COLUMN rollout_pct INTEGER NOT NULL DEFAULT 100",
+                "ALTER TABLE ota_releases ADD COLUMN is_mandatory INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE plugins ADD COLUMN plugin_type TEXT NOT NULL DEFAULT 'DECLARATIVE'",
                 "ALTER TABLE plugins ADD COLUMN download_url TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE plugins ADD COLUMN signer_cert_sha256 TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE plugins ADD COLUMN is_revoked INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0",
             ):
                 try:
                     conn.execute(alter)
@@ -271,6 +320,43 @@ class Database:
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?)""",
                     ("https_status_probe", "HTTPS Status Probe", "1.0.0", "Verify TLS/HTTP health for HTTPS domains", "Vuz Core", "network", sha256_hex(manifest), manifest, now_ms()),
                 )
+
+            default_remote_cfg = json.dumps(
+                {
+                    "developer_mode_allowed": True,
+                    "ai_enabled": True,
+                    "default_ai_model": "gemini-2.5-flash",
+                    "free_ai_daily_quota": 20,
+                    "blocked_keywords": [],
+                    "maintenance_message": "",
+                }
+            )
+            ts_cfg = now_ms()
+            for env_name in ("production", "staging"):
+                if conn.execute("SELECT 1 FROM remote_config_state WHERE env=?", (env_name,)).fetchone() is None:
+                    conn.execute(
+                        """INSERT INTO remote_config_state(env, config_version, payload_json, updated_at, updated_by)
+                           VALUES (?, 1, ?, ?, 'system')""",
+                        (env_name, default_remote_cfg, ts_cfg),
+                    )
+                    conn.execute(
+                        """INSERT INTO remote_config_history(env, config_version, payload_json, created_at, created_by, note)
+                           VALUES (?, 1, ?, ?, 'system', 'Initial default remote configuration')""",
+                        (env_name, default_remote_cfg, ts_cfg),
+                    )
+                if conn.execute("SELECT 1 FROM feature_flags WHERE env=?", (env_name,)).fetchone() is None:
+                    default_flags = [
+                        ("ai_assistant", env_name, 1, 0, 1, 100, "all", "ALL", "Enable everyday AI Assistant", ts_cfg),
+                        ("daily_vault", env_name, 1, 0, 1, 100, "all", "ALL", "Enable encrypted Password Vault", ts_cfg),
+                        ("developer_mode_unlock", env_name, 1, 0, 1, 100, "all", "ALL", "Allow 7-tap Developer Mode unlock", ts_cfg),
+                        ("ota_self_update", env_name, 1, 0, 1, 100, "direct", "ALL", "Allow direct-channel self OTA check", ts_cfg),
+                    ]
+                    conn.executemany(
+                        """INSERT INTO feature_flags(
+                            flag_key, env, enabled, kill_switch, min_version_code, rollout_pct, target, region, description, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        default_flags,
+                    )
 
     def audit(self, actor: str, action: str, target: str, details: str, severity: str = "INFO") -> None:
         with self.connect() as conn:

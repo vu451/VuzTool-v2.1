@@ -66,4 +66,8 @@ class SecureByokStore(private val context: Context) {
       }
     }
   }
+
+  suspend fun clearAll() {
+    context.byokSecureStore.edit { it.clear() }
+  }
 }

@@ -370,8 +370,16 @@ private fun CameraQrPreviewBox(
         val preview = Preview.Builder().build().also {
           it.setSurfaceProvider(previewView.surfaceProvider)
         }
+        val resolutionSelector = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+          .setResolutionStrategy(
+            androidx.camera.core.resolutionselector.ResolutionStrategy(
+              Size(640, 480),
+              androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+            )
+          )
+          .build()
         val analysis = ImageAnalysis.Builder()
-          .setTargetResolution(Size(640, 480))
+          .setResolutionSelector(resolutionSelector)
           .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
           .build()
         analysis.setAnalyzer(cameraExecutor) { imageProxy ->

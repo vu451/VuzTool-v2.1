@@ -36,6 +36,7 @@ data class FloatingHudState(
 
 /**
  * Draggable SYSTEM_ALERT_WINDOW Floating Performance HUD showing RAM, CPU, Battery °C/mA, and DNS VPN status.
+ * Stage 3: Clamped within safe screen bounds (never hides off-screen or overlaps bottom navigation bar) with a clear Hide/Close button.
  */
 class FloatingHudService : Service() {
 
@@ -111,10 +112,22 @@ class FloatingHudService : Service() {
     }
     return NotificationCompat.Builder(this, CHANNEL_ID)
       .setSmallIcon(android.R.drawable.ic_menu_info_details)
-      .setContentTitle("Vuz Performance HUD")
+      .setContentTitle("Kim Vũ Performance HUD")
       .setContentText("Monitoring RAM / Battery / DNS")
       .setOngoing(true)
       .build()
+  }
+
+  private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+  private fun screenBoundsPx(windowMgr: WindowManager): Pair<Int, Int> {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      val b = windowMgr.currentWindowMetrics.bounds
+      b.width() to b.height()
+    } else {
+      val dm = resources.displayMetrics
+      dm.widthPixels to dm.heightPixels
+    }
   }
 
   private fun attachOverlay(opacity: Float) {
@@ -127,6 +140,12 @@ class FloatingHudService : Service() {
       WindowManager.LayoutParams.TYPE_PHONE
     }
 
+    val (screenW, screenH) = screenBoundsPx(windowMgr)
+    val marginSide = dp(12)
+    val safeTopY = dp(88)
+    val maxBubbleW = dp(172)
+    val safeBottomMargin = dp(136)
+
     val params = WindowManager.LayoutParams(
       WindowManager.LayoutParams.WRAP_CONTENT,
       WindowManager.LayoutParams.WRAP_CONTENT,
@@ -135,18 +154,18 @@ class FloatingHudService : Service() {
       PixelFormat.TRANSLUCENT,
     ).apply {
       gravity = Gravity.TOP or Gravity.START
-      x = 36
-      y = 140
+      x = (screenW - maxBubbleW - marginSide).coerceAtLeast(marginSide)
+      y = safeTopY
     }
 
     val container = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
-      setPadding(24, 16, 24, 16)
+      setPadding(dp(12), dp(8), dp(12), dp(8))
       alpha = opacity
       background = GradientDrawable().apply {
-        setColor(Color.parseColor("#E60B101B"))
-        cornerRadius = 24f
-        setStroke(2, Color.parseColor("#00E5FF"))
+        setColor(Color.parseColor("#EB0F1115"))
+        cornerRadius = dp(16).toFloat()
+        setStroke(dp(1), Color.parseColor("#4FD8EB"))
       }
     }
 
@@ -155,17 +174,21 @@ class FloatingHudService : Service() {
       gravity = Gravity.CENTER_VERTICAL
     }
     val header = TextView(this).apply {
-      text = "VUZ HUD  "
+      text = "VUZ HUD"
       textSize = 11f
       typeface = Typeface.MONOSPACE
-      setTextColor(Color.parseColor("#00E5FF"))
+      setTextColor(Color.parseColor("#4FD8EB"))
     }
     val closeBtn = TextView(this).apply {
-      text = "[X]"
+      text = "✕ Ẩn"
       textSize = 11f
       typeface = Typeface.MONOSPACE
       setTextColor(Color.parseColor("#FB7185"))
-      setPadding(12, 0, 0, 0)
+      contentDescription = "Đóng cửa sổ nổi HUD"
+      setPadding(dp(12), dp(4), dp(4), dp(4))
+      minWidth = dp(48)
+      minHeight = dp(32)
+      gravity = Gravity.END or Gravity.CENTER_VERTICAL
       setOnClickListener {
         removeOverlay()
         stopSelf()
@@ -177,8 +200,9 @@ class FloatingHudService : Service() {
     val info = TextView(this).apply {
       textSize = 11f
       typeface = Typeface.MONOSPACE
-      setTextColor(Color.parseColor("#F0F4F8"))
+      setTextColor(Color.parseColor("#F2F4F8"))
       text = "Loading..."
+      maxWidth = dp(156)
     }
     telemetryLabel = info
     container.addView(titleRow)
@@ -198,8 +222,12 @@ class FloatingHudService : Service() {
           true
         }
         MotionEvent.ACTION_MOVE -> {
-          params.x = initX + (event.rawX - touchX).toInt()
-          params.y = initY + (event.rawY - touchY).toInt()
+          val w = container.width.takeIf { it > 0 } ?: maxBubbleW
+          val h = container.height.takeIf { it > 0 } ?: dp(90)
+          val maxX = (screenW - w - marginSide).coerceAtLeast(marginSide)
+          val maxY = (screenH - h - safeBottomMargin).coerceAtLeast(safeTopY)
+          params.x = (initX + (event.rawX - touchX).toInt()).coerceIn(marginSide, maxX)
+          params.y = (initY + (event.rawY - touchY).toInt()).coerceIn(safeTopY / 2, maxY)
           runCatching { windowMgr.updateViewLayout(container, params) }
           true
         }

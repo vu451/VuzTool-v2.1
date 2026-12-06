@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path name="shared_cache" path="." />
-    <files-path name="shared_files" path="." />
+    <cache-path name="qr_exports" path="qr_exports/" />
+    <files-path name="vuz_exports" path="vuz_exports/" />
+    <files-path name="verified_ota" path="verified_ota/" />
 </paths>

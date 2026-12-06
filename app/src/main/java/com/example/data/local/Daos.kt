@@ -29,6 +29,9 @@ interface UserDao {
 
   @Update
   suspend fun update(user: UserEntity)
+
+  @Query("DELETE FROM users WHERE id = :id")
+  suspend fun deleteById(id: Long)
 }
 
 @Dao
@@ -47,6 +50,9 @@ interface SessionDao {
 
   @Query("UPDATE sessions SET isRevoked = 1 WHERE userId = :userId")
   suspend fun revokeUserSessions(userId: Long)
+
+  @Query("DELETE FROM sessions WHERE userId = :userId")
+  suspend fun deleteUserSessions(userId: Long)
 }
 
 @Dao
@@ -80,6 +86,9 @@ interface LicenseDao {
 
   @Query("UPDATE user_licenses SET isRevoked = 1 WHERE userId = :userId AND isRevoked = 0")
   suspend fun revokeActiveForUser(userId: Long)
+
+  @Query("DELETE FROM user_licenses WHERE userId = :userId")
+  suspend fun deleteUserLicenses(userId: Long)
 }
 
 @Dao
@@ -116,6 +125,9 @@ interface PaymentDao {
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertCampaign(campaign: CampaignEntity): Long
+
+  @Query("DELETE FROM payment_requests WHERE userId = :userId")
+  suspend fun deleteUserPayments(userId: Long)
 }
 
 @Dao
@@ -209,6 +221,12 @@ interface AiDao {
 
   @Query("DELETE FROM ai_conversations WHERE id = :id")
   suspend fun deleteConversationById(id: Long)
+
+  @Query("DELETE FROM ai_conversations WHERE userId = :userId")
+  suspend fun clearConversationsForUser(userId: Long)
+
+  @Query("UPDATE ai_key_configs SET keyMask = '', testStatus = ''")
+  suspend fun clearAllKeyMetadata()
 
   @Query("SELECT * FROM ai_prompt_presets ORDER BY isCustom ASC, id ASC")
   fun observePromptPresets(): Flow<List<AiPromptPresetEntity>>
@@ -353,4 +371,7 @@ interface VaultDao {
 
   @Query("DELETE FROM vault_entries WHERE id = :id")
   suspend fun delete(id: String)
+
+  @Query("DELETE FROM vault_entries WHERE ownerKey = :ownerKey")
+  suspend fun deleteAllForOwner(ownerKey: String)
 }

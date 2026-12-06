@@ -16,8 +16,13 @@ android {
     applicationId = "com.aistudio.vuztool.kxmpzq"
     minSdk = 26
     targetSdk = 36
-    versionCode = 4
+    val ciBuildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+    versionCode = (ciBuildNumber?.coerceAtLeast(4)) ?: 4
     versionName = "1.0.0"
+
+    val distChannel = (project.findProperty("distributionChannel") as? String ?: "direct")
+      .trim().lowercase().let { if (it == "store") "store" else "direct" }
+    buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"$distChannel\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

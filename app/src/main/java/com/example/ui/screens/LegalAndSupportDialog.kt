@@ -115,7 +115,7 @@ fun LegalAndSupportDialog(
 
             LegalTab.PRIVACY -> {
               Text(
-                VuzStrings.t(language, "CHÍNH SÁCH QUYỀN RIÊNG TƯ", "PRIVACY POLICY"),
+                VuzStrings.t(language, "CHÍNH SÁCH QUYỀN RIÊNG TƯ & NGHỊ ĐỊNH 13/2023", "PRIVACY POLICY & DATA SAFETY"),
                 fontWeight = FontWeight.Bold,
                 color = EmeraldSuccess,
                 style = MaterialTheme.typography.labelLarge,
@@ -124,16 +124,16 @@ fun LegalAndSupportDialog(
                 VuzStrings.t(
                   language,
                   """
-                  1. Nguyên tắc Local-First: Ghi chú, Việc cần làm, Chi tiêu, Pomodoro và Két mật khẩu được lưu cục bộ trên máy bằng Room SQLite. Không theo dõi quảng cáo bên thứ ba.
-                  2. Mã hóa phần cứng: Khóa API (BYOK), Bot Token và mật khẩu trong Két được mã hóa AES-256-GCM thông qua Android Keystore. Không ghi khóa bí mật vào log.
-                  3. Mã định danh thiết bị: Chỉ lưu giá trị băm SHA-256 của mã thiết bị để kiểm soát giới hạn tối đa 2 máy mỗi giấy phép Pro.
-                  4. Quyền người dùng: Bạn có quyền xuất toàn bộ dữ liệu JSON hoặc xóa sạch dữ liệu cục bộ bất kỳ lúc nào tại mục Cài đặt.
+                  1. Nguyên tắc Local-First: Ghi chú, Việc cần làm, Chi tiêu, Pomodoro và Két mật khẩu được lưu cục bộ trên máy bằng Room SQLite. Không theo dõi quảng cáo bên thứ ba và không bán dữ liệu.
+                  2. Mã hóa & Truyền tải an toàn: Khóa API (BYOK), Bot Token và Két mật khẩu được mã hóa AES-256-GCM bởi Android Keystore. Mọi kết nối mạng đều dùng HTTPS/TLS; khóa không bị ghi log và Clipboard nhạy cảm tự xóa sau 30 giây.
+                  3. Quyền tối thiểu (Data Safety): Không thu thập vị trí nền hay quyền đọc toàn bộ ảnh/video (dùng Android Photo Picker không cần quyền). Chỉ lưu giá trị băm SHA-256 mã thiết bị cho giới hạn 2 máy Pro.
+                  4. Quyền chủ thể dữ liệu (Nghị định 13/2023/NĐ-CP): Bạn có toàn quyền biết, đồng ý rõ ràng (trước khi gửi prompt AI), truy cập, xuất JSON và XÓA VĨNH VIỄN tài khoản + toàn bộ dữ liệu ngay trong Cài đặt → Quyền riêng tư & Xóa tài khoản, hoặc liên hệ $KIM_VU_SUPPORT_EMAIL.
                   """.trimIndent(),
                   """
-                  1. Local-First Principle: Notes, To-dos, Expenses, Pomodoro, and Password Vault entries are stored locally in Room SQLite with zero third-party ad tracking.
-                  2. Hardware Encryption: BYOK API keys, Bot tokens, and Vault secrets are encrypted with AES-256-GCM backed by Android Keystore. Secrets are never logged.
-                  3. Device Identifiers: Only SHA-256 hashed device identifiers are stored to enforce the 2-device Pro license limit.
-                  4. User Control: You can export your personal data as JSON or wipe all local personal data anytime in Settings.
+                  1. Local-First Storage: Notes, To-dos, Expenses, Pomodoro, and Password Vault entries are stored locally in Room SQLite with zero ad tracking and zero data selling.
+                  2. Hardware Encryption & Transit Security: BYOK API keys, Bot tokens, and Vault secrets use Android Keystore AES-256-GCM. Network calls enforce HTTPS/TLS, secrets are never logged, and sensitive clipboard items auto-clear after 30s.
+                  3. Play Data Safety & Least-Privilege: Zero background location or broad storage permissions (uses zero-permission Android Photo Picker). Only SHA-256 hashed device IDs are stored for 2-device licensing.
+                  4. Data Subject Rights (VN Decree 13/2023): You have the right to notice, explicit AI consent, JSON export, and instant PERMANENT ACCOUNT & DATA DELETION in Settings → Delete Account & All Data, or via $KIM_VU_SUPPORT_EMAIL.
                   """.trimIndent(),
                 ),
                 style = MaterialTheme.typography.bodySmall,

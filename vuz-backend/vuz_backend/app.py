@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import hmac
+import io
 import json
 import mimetypes
 import os
+import re
 import secrets
 import time
 import urllib.parse
@@ -24,10 +27,13 @@ from .security import (
     compute_request_hmac,
     generate_activation_code,
     generate_recovery_codes,
+    generate_totp_secret,
     hash_password,
     password_problem,
     sha256_hex,
+    totp_provisioning_uri,
     verify_password,
+    verify_totp,
 )
 
 
@@ -388,6 +394,50 @@ class VuzBackendApp:
                 row = conn.execute("SELECT * FROM ota_releases WHERE channel=?", (ch,)).fetchone()
             return self._json_resp(200, {"ok": True, "release": dict(row) if row else None})
 
+        if path == "/api/ota/update.json" and method == "GET":
+            ch = (query.get("channel", ["Stable"])[0] or "Stable").capitalize()
+            if ch not in ("Stable", "Beta", "Dev"):
+                ch = "Stable"
+            with self.db.connect() as conn:
+                row = conn.execute("SELECT * FROM ota_releases WHERE channel=?", (ch,)).fetchone()
+            if row is None:
+                raise HttpError(404, f"No OTA release found for {ch}", "NOT_FOUND")
+            vc = int(row["version_code"]) if "version_code" in row.keys() and int(row["version_code"]) > 0 else int(row["min_version_code"])
+            return self._json_resp(
+                200,
+                {
+                    "latestVersion": row["version"],
+                    "latestVersionCode": vc,
+                    "apkUrl": row["apk_url"],
+                    "sha256": row["apk_sha256"],
+                    "mandatory": bool(row["is_mandatory"]) if "is_mandatory" in row.keys() else False,
+                    "minVersionCode": int(row["min_version_code"]),
+                    "rolloutPct": int(row["rollout_pct"]) if "rollout_pct" in row.keys() else 100,
+                    "paused": bool(row["is_paused"]),
+                    "releaseNotes": row["release_notes"] or "",
+                    "releaseNotesVi": row["release_notes"] or "",
+                    "releaseNotesEn": row["release_notes"] or "",
+                },
+            )
+
+        if path == "/api/config/remote" and method == "GET":
+            env_name = (query.get("env", ["production"])[0] or "production").strip().lower()
+            if env_name not in ("production", "staging"):
+                env_name = "production"
+            target_username = (query.get("username", [""])[0] or "").strip()
+            config_payload = self._build_remote_config_payload(env_name, target_username)
+            signed = self.keyring.sign_license_envelope(config_payload)
+            return self._json_resp(
+                200,
+                {
+                    "ok": True,
+                    "payload_b64": signed["payload_b64"],
+                    "signature_b64": signed["signature_ed25519_b64"],
+                    "public_key_hex": signed["public_key_hex"],
+                    "config": config_payload,
+                },
+            )
+
         if path == "/api/ai/policy" and method == "GET":
             with self.db.connect() as conn:
                 row = conn.execute("SELECT * FROM ai_policies WHERE id=1").fetchone()
@@ -487,6 +537,16 @@ class VuzBackendApp:
                     conn.execute("UPDATE users SET failed_attempts=?, lockout_until=? WHERE id=?", (attempts, lock_until, user["id"]))
                     self.db.audit(username, "auth.login_failed", username, f"attempt={attempts}", "ALERT" if attempts >= 5 else "WARN")
                     raise HttpError(401, f"Invalid credentials ({attempts}/5)", "INVALID_CREDENTIALS")
+                if user["role"] in ("admin", "super_admin") and int(user["totp_enabled"] if "totp_enabled" in user.keys() else 0) == 1:
+                    totp = str(data.get("totp_code", "") or data.get("otp", "")).strip()
+                    if not totp:
+                        raise HttpError(401, "2FA TOTP code required for admin login", "TOTP_REQUIRED")
+                    if not verify_totp(user["totp_secret"], totp):
+                        attempts = int(user["failed_attempts"]) + 1
+                        lock_until = ts + 60_000 if attempts >= 5 else 0
+                        conn.execute("UPDATE users SET failed_attempts=?, lockout_until=? WHERE id=?", (attempts, lock_until, user["id"]))
+                        self.db.audit(username, "auth.totp_failed", username, f"attempt={attempts}", "ALERT")
+                        raise HttpError(401, "Invalid 2FA TOTP code", "INVALID_TOTP")
                 conn.execute("UPDATE users SET failed_attempts=0, lockout_until=0 WHERE id=?", (user["id"],))
             self.db.audit(username, "auth.login", username, f"device={device_id}", "INFO")
             return self._json_resp(200, {"ok": True, **self._issue_session_tokens(user, device_id)})
@@ -580,6 +640,7 @@ class VuzBackendApp:
         if path == "/api/me" and method == "GET":
             dev_id = actor["device_id"] or "WEB-PORTAL"
             with self.db.connect() as conn:
+                u_row = conn.execute("SELECT totp_enabled FROM users WHERE id=?", (actor["user_id"],)).fetchone()
                 pays = [dict(r) for r in conn.execute("SELECT * FROM payment_requests WHERE user_id=? ORDER BY id DESC LIMIT 15", (actor["user_id"],)).fetchall()]
                 sessions = [
                     {"device_id": r["device_id"], "created_at": r["created_at"], "expires_at": r["expires_at"]}
@@ -594,6 +655,7 @@ class VuzBackendApp:
                         "username": actor["username"],
                         "role": actor["role"],
                         "permissions": sorted(actor["permissions"]),
+                        "totp_enabled": bool(u_row["totp_enabled"]) if u_row and "totp_enabled" in u_row.keys() else False,
                     },
                     "license_envelope": self._build_signed_license_envelope(actor["user_id"], dev_id),
                     "payments": pays,
@@ -997,31 +1059,287 @@ class VuzBackendApp:
                 if ch not in ("Stable", "Beta", "Dev"):
                     raise HttpError(400, "Invalid OTA channel", "BAD_CHANNEL")
                 min_vc = max(1, int(data.get("min_version_code", 1)))
+                ver_code = max(min_vc, int(data.get("version_code", min_vc)))
+                rollout_pct = min(100, max(0, int(data.get("rollout_pct", 100))))
+                is_mandatory = 1 if data.get("is_mandatory", False) else 0
+                is_paused = 1 if data.get("is_paused", False) else 0
                 with self.db.connect() as conn:
                     conn.execute(
-                        """INSERT OR REPLACE INTO ota_releases(channel, version, min_version_code, apk_url, apk_sha256, termux_version, release_notes, is_paused, published_at, published_by)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        """INSERT OR REPLACE INTO ota_releases(
+                            channel, version, version_code, min_version_code, apk_url, apk_sha256,
+                            termux_version, release_notes, is_paused, rollout_pct, is_mandatory, published_at, published_by
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         (
                             ch,
                             str(data.get("version", "1.0.0")),
+                            ver_code,
                             min_vc,
                             str(data.get("apk_url", "https://github.com/vu451/VuzTool-v2.1/releases/latest/download/kim-vu-universal.apk")),
                             str(data.get("apk_sha256", "")),
                             str(data.get("termux_version", "1.0.0")),
                             str(data.get("release_notes", "")),
-                            1 if data.get("is_paused", False) else 0,
+                            is_paused,
+                            rollout_pct,
+                            is_mandatory,
                             now_ms(),
                             actor["username"],
                         ),
                     )
-                self.db.audit(actor["username"], "ota.publish", ch, f"ver={data.get('version')},min_vc={min_vc}", "INFO")
+                self.db.audit(actor["username"], "ota.publish", ch, f"ver={data.get('version')},vc={ver_code},rollout={rollout_pct}%,mandatory={is_mandatory}", "INFO")
                 return self._json_resp(200, {"ok": True})
+
+            if path == "/api/admin/ota/revoke" and method == "POST":
+                self._require_perm(actor, "ota.manage")
+                data = self._parse_json(body)
+                ch = str(data.get("channel", "Stable")).capitalize()
+                if ch not in ("Stable", "Beta", "Dev"):
+                    raise HttpError(400, "Invalid OTA channel", "BAD_CHANNEL")
+                paused = 1 if data.get("paused", True) else 0
+                with self.db.connect() as conn:
+                    res = conn.execute("UPDATE ota_releases SET is_paused=? WHERE channel=?", (paused, ch))
+                    if res.rowcount == 0:
+                        raise HttpError(404, f"OTA channel not found: {ch}", "NOT_FOUND")
+                self.db.audit(actor["username"], "ota.revoke", ch, f"paused={paused}", "ALERT" if paused else "INFO")
+                return self._json_resp(200, {"ok": True, "channel": ch, "is_paused": bool(paused)})
+
+            if path == "/api/admin/2fa/setup" and method == "POST":
+                secret = generate_totp_secret()
+                with self.db.connect() as conn:
+                    row = conn.execute("SELECT totp_enabled FROM users WHERE id=?", (actor["user_id"],)).fetchone()
+                    if row and int(row["totp_enabled"]) == 1:
+                        raise HttpError(409, "2FA is already enabled; disable first before re-enrolling", "TOTP_ALREADY_ENABLED")
+                    conn.execute("UPDATE users SET totp_secret=? WHERE id=?", (secret, actor["user_id"]))
+                uri = totp_provisioning_uri(secret, actor["username"])
+                self.db.audit(actor["username"], "admin.2fa_setup", actor["username"], "Generated pending TOTP secret", "INFO")
+                return self._json_resp(200, {"ok": True, "secret": secret, "otpauth_uri": uri})
+
+            if path == "/api/admin/2fa/enable" and method == "POST":
+                data = self._parse_json(body)
+                code = str(data.get("totp_code", "")).strip()
+                with self.db.connect() as conn:
+                    row = conn.execute("SELECT totp_secret FROM users WHERE id=?", (actor["user_id"],)).fetchone()
+                    sec = row["totp_secret"] if row else ""
+                    if not sec:
+                        raise HttpError(400, "Call /api/admin/2fa/setup first", "TOTP_NOT_SETUP")
+                    if not verify_totp(sec, code):
+                        raise HttpError(401, "Invalid TOTP verification code", "INVALID_TOTP")
+                    conn.execute("UPDATE users SET totp_enabled=1 WHERE id=?", (actor["user_id"],))
+                self.db.audit(actor["username"], "admin.2fa_enabled", actor["username"], "2FA TOTP enabled", "INFO")
+                return self._json_resp(200, {"ok": True, "totp_enabled": True})
+
+            if path == "/api/admin/2fa/disable" and method == "POST":
+                data = self._parse_json(body)
+                code = str(data.get("totp_code", "")).strip()
+                with self.db.connect() as conn:
+                    row = conn.execute("SELECT totp_secret, totp_enabled FROM users WHERE id=?", (actor["user_id"],)).fetchone()
+                    if not row or int(row["totp_enabled"]) == 0:
+                        return self._json_resp(200, {"ok": True, "totp_enabled": False})
+                    if not verify_totp(row["totp_secret"], code):
+                        raise HttpError(401, "Valid TOTP code required to disable 2FA", "INVALID_TOTP")
+                    conn.execute("UPDATE users SET totp_enabled=0, totp_secret='' WHERE id=?", (actor["user_id"],))
+                self.db.audit(actor["username"], "admin.2fa_disabled", actor["username"], "2FA TOTP disabled", "WARN")
+                return self._json_resp(200, {"ok": True, "totp_enabled": False})
+
+            if path == "/api/admin/config" and method == "GET":
+                self._require_perm(actor, "config.manage")
+                env_name = self._normalize_env(query.get("env", ["production"])[0])
+                payload = self._build_remote_config_payload(env_name)
+                with self.db.connect() as conn:
+                    history = [
+                        {
+                            "id": r["id"],
+                            "env": r["env"],
+                            "config_version": r["config_version"],
+                            "payload": json.loads(r["payload_json"]),
+                            "created_at": r["created_at"],
+                            "created_by": r["created_by"],
+                            "note": r["note"],
+                        }
+                        for r in conn.execute(
+                            "SELECT * FROM remote_config_history WHERE env=? ORDER BY id DESC LIMIT 20",
+                            (env_name,),
+                        ).fetchall()
+                    ]
+                    overrides = [
+                        dict(r)
+                        for r in conn.execute("SELECT username, dev_allowed, updated_at, updated_by FROM user_dev_overrides ORDER BY updated_at DESC").fetchall()
+                    ]
+                return self._json_resp(200, {"ok": True, "env": env_name, "config": payload, "history": history, "user_dev_overrides": overrides})
+
+            if path == "/api/admin/config" and method == "POST":
+                self._require_perm(actor, "config.manage")
+                data = self._parse_json(body)
+                env_name = self._normalize_env(str(data.get("env", "production")))
+                ts = now_ms()
+                with self.db.connect() as conn:
+                    cur_row = conn.execute("SELECT * FROM remote_config_state WHERE env=?", (env_name,)).fetchone()
+                    cur_cfg = json.loads(cur_row["payload_json"]) if cur_row else {}
+                    cur_ver = int(cur_row["config_version"]) if cur_row else 0
+                    raw_kw = data.get("blocked_keywords", cur_cfg.get("blocked_keywords", []))
+                    if isinstance(raw_kw, str):
+                        kw_list = [k.strip() for k in re.split(r"[\n,]+", raw_kw) if k.strip()]
+                    elif isinstance(raw_kw, list):
+                        kw_list = [str(k).strip() for k in raw_kw if str(k).strip()]
+                    else:
+                        kw_list = list(cur_cfg.get("blocked_keywords", []))
+                    next_cfg = {
+                        "developer_mode_allowed": bool(data.get("developer_mode_allowed", cur_cfg.get("developer_mode_allowed", True))),
+                        "ai_enabled": bool(data.get("ai_enabled", cur_cfg.get("ai_enabled", True))),
+                        "default_ai_model": str(data.get("default_ai_model", cur_cfg.get("default_ai_model", "gemini-2.5-flash"))).strip() or "gemini-2.5-flash",
+                        "free_ai_daily_quota": max(0, min(5000, int(data.get("free_ai_daily_quota", cur_cfg.get("free_ai_daily_quota", 20))))),
+                        "blocked_keywords": kw_list[:50],
+                        "maintenance_message": str(data.get("maintenance_message", cur_cfg.get("maintenance_message", ""))).strip()[:300],
+                    }
+                    next_ver = cur_ver + 1
+                    payload_str = json.dumps(next_cfg, sort_keys=True)
+                    conn.execute(
+                        "INSERT OR REPLACE INTO remote_config_state(env, config_version, payload_json, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)",
+                        (env_name, next_ver, payload_str, ts, actor["username"]),
+                    )
+                    conn.execute(
+                        "INSERT INTO remote_config_history(env, config_version, payload_json, created_at, created_by, note) VALUES (?, ?, ?, ?, ?, ?)",
+                        (env_name, next_ver, payload_str, ts, actor["username"], str(data.get("note", "Manual update"))[:160]),
+                    )
+                    if env_name == "production":
+                        conn.execute(
+                            "UPDATE ai_policies SET daily_free_quota=?, updated_at=? WHERE id=1",
+                            (next_cfg["free_ai_daily_quota"], ts),
+                        )
+                self.db.audit(actor["username"], "config.update", env_name, f"v={next_ver},dev={next_cfg['developer_mode_allowed']},ai={next_cfg['ai_enabled']}", "INFO")
+                return self._json_resp(200, {"ok": True, "env": env_name, "config_version": next_ver, "config": self._build_remote_config_payload(env_name)})
+
+            if path == "/api/admin/config/promote" and method == "POST":
+                self._require_perm(actor, "config.manage")
+                ts = now_ms()
+                with self.db.connect() as conn:
+                    stg = conn.execute("SELECT * FROM remote_config_state WHERE env='staging'").fetchone()
+                    if stg is None:
+                        raise HttpError(404, "Staging config not initialized", "NOT_FOUND")
+                    prod = conn.execute("SELECT config_version FROM remote_config_state WHERE env='production'").fetchone()
+                    next_ver = (int(prod["config_version"]) if prod else 0) + 1
+                    conn.execute(
+                        "INSERT OR REPLACE INTO remote_config_state(env, config_version, payload_json, updated_at, updated_by) VALUES ('production', ?, ?, ?, ?)",
+                        (next_ver, stg["payload_json"], ts, actor["username"]),
+                    )
+                    conn.execute(
+                        "INSERT INTO remote_config_history(env, config_version, payload_json, created_at, created_by, note) VALUES ('production', ?, ?, ?, ?, ?)",
+                        (next_ver, stg["payload_json"], ts, actor["username"], f"Promoted from staging v{stg['config_version']}"),
+                    )
+                    stg_flags = conn.execute("SELECT * FROM feature_flags WHERE env='staging'").fetchall()
+                    conn.execute("DELETE FROM feature_flags WHERE env='production'")
+                    for f in stg_flags:
+                        conn.execute(
+                            """INSERT INTO feature_flags(flag_key, env, enabled, kill_switch, min_version_code, rollout_pct, target, region, description, updated_at)
+                               VALUES (?, 'production', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            (f["flag_key"], f["enabled"], f["kill_switch"], f["min_version_code"], f["rollout_pct"], f["target"], f["region"], f["description"], ts),
+                        )
+                self.db.audit(actor["username"], "config.promote", "staging->production", f"prod_v={next_ver}", "INFO")
+                return self._json_resp(200, {"ok": True, "config_version": next_ver, "config": self._build_remote_config_payload("production")})
+
+            if path == "/api/admin/config/rollback" and method == "POST":
+                self._require_perm(actor, "config.manage")
+                data = self._parse_json(body)
+                env_name = self._normalize_env(str(data.get("env", "production")))
+                hid = int(data.get("history_id", 0))
+                if hid <= 0:
+                    raise HttpError(400, "history_id required", "BAD_REQUEST")
+                ts = now_ms()
+                with self.db.connect() as conn:
+                    hist = conn.execute("SELECT * FROM remote_config_history WHERE id=? AND env=?", (hid, env_name)).fetchone()
+                    if hist is None:
+                        raise HttpError(404, "Config history snapshot not found", "NOT_FOUND")
+                    cur = conn.execute("SELECT config_version FROM remote_config_state WHERE env=?", (env_name,)).fetchone()
+                    next_ver = (int(cur["config_version"]) if cur else 0) + 1
+                    conn.execute(
+                        "INSERT OR REPLACE INTO remote_config_state(env, config_version, payload_json, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)",
+                        (env_name, next_ver, hist["payload_json"], ts, actor["username"]),
+                    )
+                    conn.execute(
+                        "INSERT INTO remote_config_history(env, config_version, payload_json, created_at, created_by, note) VALUES (?, ?, ?, ?, ?, ?)",
+                        (env_name, next_ver, hist["payload_json"], ts, actor["username"], f"Rollback to v{hist['config_version']}"),
+                    )
+                self.db.audit(actor["username"], "config.rollback", env_name, f"restored_v={hist['config_version']},new_v={next_ver}", "WARN")
+                return self._json_resp(200, {"ok": True, "env": env_name, "config_version": next_ver, "config": self._build_remote_config_payload(env_name)})
+
+            if path == "/api/admin/flags" and method == "POST":
+                self._require_perm(actor, "flags.manage")
+                data = self._parse_json(body)
+                env_name = self._normalize_env(str(data.get("env", "production")))
+                flag_key = str(data.get("flag_key", "")).strip().lower()
+                if not flag_key or not re.match(r"^[a-z0-9_]{2,48}$", flag_key):
+                    raise HttpError(400, "flag_key must be lowercase snake_case (2-48 chars)", "INVALID_FLAG")
+                enabled = 1 if data.get("enabled", True) else 0
+                kill_switch = 1 if data.get("kill_switch", False) else 0
+                min_vc = max(1, int(data.get("min_version_code", 1)))
+                rollout_pct = min(100, max(0, int(data.get("rollout_pct", 100))))
+                target = str(data.get("target", "all")).strip().lower() or "all"
+                region = str(data.get("region", "ALL")).strip().upper() or "ALL"
+                desc = str(data.get("description", "")).strip()[:200]
+                ts = now_ms()
+                with self.db.connect() as conn:
+                    conn.execute(
+                        """INSERT OR REPLACE INTO feature_flags(
+                            flag_key, env, enabled, kill_switch, min_version_code, rollout_pct, target, region, description, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (flag_key, env_name, enabled, kill_switch, min_vc, rollout_pct, target, region, desc, ts),
+                    )
+                    conn.execute(
+                        "UPDATE remote_config_state SET config_version = config_version + 1, updated_at=?, updated_by=? WHERE env=?",
+                        (ts, actor["username"], env_name),
+                    )
+                self.db.audit(actor["username"], "flag.upsert", f"{env_name}:{flag_key}", f"enabled={enabled},kill={kill_switch},pct={rollout_pct}", "WARN" if kill_switch else "INFO")
+                return self._json_resp(200, {"ok": True, "env": env_name, "flag_key": flag_key, "config": self._build_remote_config_payload(env_name)})
+
+            if path == "/api/admin/dev-mode/user" and method == "POST":
+                self._require_perm(actor, "config.manage")
+                data = self._parse_json(body)
+                target_user = str(data.get("username", "")).strip()
+                if not target_user:
+                    raise HttpError(400, "username required", "BAD_REQUEST")
+                dev_allowed = 1 if data.get("dev_allowed", True) else 0
+                ts = now_ms()
+                with self.db.connect() as conn:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO user_dev_overrides(username, dev_allowed, updated_at, updated_by) VALUES (?, ?, ?, ?)",
+                        (target_user, dev_allowed, ts, actor["username"]),
+                    )
+                    conn.execute(
+                        "UPDATE remote_config_state SET config_version = config_version + 1, updated_at=?, updated_by=? WHERE env='production'",
+                        (ts, actor["username"]),
+                    )
+                self.db.audit(actor["username"], "dev_mode.user_override", target_user, f"dev_allowed={bool(dev_allowed)}", "WARN" if not dev_allowed else "INFO")
+                return self._json_resp(200, {"ok": True, "username": target_user, "dev_allowed": bool(dev_allowed)})
 
             if path == "/api/admin/audit" and method == "GET":
                 self._require_perm(actor, "audit.view")
                 with self.db.connect() as conn:
                     rows = [dict(r) for r in conn.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT 100").fetchall()]
                 return self._json_resp(200, {"ok": True, "logs": rows})
+
+            if path == "/api/admin/audit/export" and method == "GET":
+                self._require_perm(actor, "audit.view")
+                with self.db.connect() as conn:
+                    rows = conn.execute("SELECT id, timestamp, actor, action, target, details, severity FROM audit_logs ORDER BY id DESC LIMIT 1000").fetchall()
+                buf = io.StringIO()
+                writer = csv.writer(buf)
+                writer.writerow(["id", "timestamp", "actor", "action", "target", "details", "severity"])
+                for r in rows:
+                    writer.writerow([
+                        r["id"],
+                        r["timestamp"],
+                        self._csv_safe(r["actor"]),
+                        self._csv_safe(r["action"]),
+                        self._csv_safe(r["target"]),
+                        self._csv_safe(r["details"]),
+                        self._csv_safe(r["severity"]),
+                    ])
+                self.db.audit(actor["username"], "audit.export_csv", "audit_logs", f"rows={len(rows)}", "INFO")
+                return 200, {
+                    "Content-Type": "text/csv; charset=utf-8",
+                    "Content-Disposition": 'attachment; filename="vuz_audit_logs.csv"',
+                    "X-Content-Type-Options": "nosniff",
+                    "Cache-Control": "no-store",
+                }, buf.getvalue().encode("utf-8")
 
             if path == "/api/admin/backup" and method == "GET":
                 if actor["role"] != "super_admin":
@@ -1034,8 +1352,60 @@ class VuzBackendApp:
                         "campaigns": [dict(r) for r in conn.execute("SELECT * FROM campaigns").fetchall()],
                         "ota_releases": [dict(r) for r in conn.execute("SELECT * FROM ota_releases").fetchall()],
                         "plugins": [dict(r) for r in conn.execute("SELECT id,name,version,sha256,is_trusted FROM plugins").fetchall()],
+                        "remote_config_state": [dict(r) for r in conn.execute("SELECT * FROM remote_config_state").fetchall()],
+                        "feature_flags": [dict(r) for r in conn.execute("SELECT * FROM feature_flags").fetchall()],
                     }
                 self.db.audit(actor["username"], "backup.export", "snapshot", "JSON backup exported", "INFO")
                 return self._json_resp(200, {"ok": True, "backup": snapshot})
 
         raise HttpError(404, f"Endpoint not found: {method} {path}", "NOT_FOUND")
+
+    def _normalize_env(self, raw: str) -> str:
+        clean = (raw or "production").strip().lower()
+        return clean if clean in ("production", "staging") else "production"
+
+    def _csv_safe(self, value: Any) -> str:
+        s = str(value or "")
+        if s.startswith(("=", "+", "-", "@", "\t", "\r")):
+            return "'" + s
+        return s
+
+    def _build_remote_config_payload(self, env_name: str, username: str = "") -> Dict[str, Any]:
+        env_clean = self._normalize_env(env_name)
+        with self.db.connect() as conn:
+            state = conn.execute("SELECT * FROM remote_config_state WHERE env=?", (env_clean,)).fetchone()
+            flags = conn.execute("SELECT * FROM feature_flags WHERE env=? ORDER BY flag_key ASC", (env_clean,)).fetchall()
+            override = (
+                conn.execute("SELECT dev_allowed FROM user_dev_overrides WHERE username=?", (username,)).fetchone()
+                if username
+                else None
+            )
+        cfg = json.loads(state["payload_json"]) if state else {}
+        cfg_version = int(state["config_version"]) if state else 1
+        global_dev = bool(cfg.get("developer_mode_allowed", True))
+        user_dev_ok = True if override is None else bool(override["dev_allowed"])
+        effective_dev = global_dev and user_dev_ok
+        return {
+            "env": env_clean,
+            "config_version": cfg_version,
+            "issued_at": now_ms(),
+            "developer_mode_allowed": effective_dev,
+            "global_developer_mode_allowed": global_dev,
+            "ai_enabled": bool(cfg.get("ai_enabled", True)),
+            "default_ai_model": str(cfg.get("default_ai_model", "gemini-2.5-flash")),
+            "free_ai_daily_quota": int(cfg.get("free_ai_daily_quota", 20)),
+            "blocked_keywords": list(cfg.get("blocked_keywords", [])),
+            "maintenance_message": str(cfg.get("maintenance_message", "")),
+            "feature_flags": {
+                r["flag_key"]: {
+                    "enabled": bool(r["enabled"]),
+                    "kill_switch": bool(r["kill_switch"]),
+                    "min_version_code": int(r["min_version_code"]),
+                    "rollout_pct": int(r["rollout_pct"]),
+                    "target": r["target"],
+                    "region": r["region"],
+                    "description": r["description"],
+                }
+                for r in flags
+            },
+        }

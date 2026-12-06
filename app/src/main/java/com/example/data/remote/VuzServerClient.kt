@@ -1,5 +1,7 @@
 package com.example.data.remote
 
+import android.os.Build
+import com.example.data.remote.VersionComparator.optCleanString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -32,6 +34,11 @@ data class OtaReleaseInfo(
   val releaseNotes: String,
   val isPaused: Boolean,
   val minVersionCode: Int = 1,
+  val versionCode: Long = 0L,
+  val mandatory: Boolean = false,
+  val releaseNotesEn: String = "",
+  val sizeBytes: Long = 0L,
+  val minSdk: Int = 26,
 )
 
 data class AppUpdateInfo(
@@ -45,6 +52,12 @@ data class AppUpdateInfo(
   val source: String,
   val isPaused: Boolean = false,
   val minVersionCode: Int = 1,
+  val currentVersionCode: Long = 0L,
+  val latestVersionCode: Long = 0L,
+  val mandatory: Boolean = false,
+  val releaseNotesEn: String = "",
+  val sizeBytes: Long = 0L,
+  val minSdk: Int = 26,
 )
 
 class VuzServerClient(
@@ -265,6 +278,31 @@ class VuzServerClient(
     }
   }
 
+  suspend fun fetchRemoteConfigJson(
+    baseUrl: String,
+    env: String = "production",
+    username: String = "",
+  ): Result<String> = withContext(Dispatchers.IO) {
+    val (ok, err) = isAllowedBackendUrl(baseUrl)
+    if (!ok) return@withContext Result.failure(IllegalArgumentException(err ?: "Invalid URL"))
+    val cleanBase = baseUrl.trimEnd('/')
+    val encodedUser = java.net.URLEncoder.encode(username.trim(), "UTF-8")
+    val url = "$cleanBase/api/config/remote?env=$env&username=$encodedUser"
+    runCatching {
+      val req = Request.Builder()
+        .url(url)
+        .header("Accept", "application/json")
+        .header("User-Agent", "KimVu-Android/1.0")
+        .get()
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val text = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) error("HTTP ${resp.code}: ${text.take(160)}")
+        text
+      }
+    }
+  }
+
   suspend fun fetchLatestOta(baseUrl: String, channel: String = "Stable"): Result<OtaReleaseInfo> =
     withContext(Dispatchers.IO) {
       val (ok, err) = isAllowedBackendUrl(baseUrl)
@@ -276,22 +314,53 @@ class VuzServerClient(
           val text = resp.body?.string().orEmpty()
           if (!resp.isSuccessful) error("HTTP ${resp.code}: ${text.take(180)}")
           val rel = JSONObject(text).optJSONObject("release") ?: error("No release found for $channel")
+          val notesVi = VersionComparator.sanitizeReleaseNotes(
+            rel.optCleanString("release_notes_vi").ifBlank { rel.optCleanString("release_notes") },
+          )
+          val notesEn = VersionComparator.sanitizeReleaseNotes(
+            rel.optCleanString("release_notes_en").ifBlank { notesVi },
+          )
+          val ver = rel.optCleanString("version", "1.0.0")
+          val vCode = rel.optLong("version_code", 0L)
+            .takeIf { it > 0L }
+            ?: rel.optLong("versionCode", 0L).takeIf { it > 0L }
+            ?: (VersionComparator.extractBuildNumberFromTag(ver) ?: 0L)
           OtaReleaseInfo(
-            channel = rel.optString("channel", channel),
-            version = rel.optString("version", "1.0.0"),
-            apkUrl = rel.optString("apk_url", ""),
-            apkSha256 = rel.optString("apk_sha256", ""),
-            termuxVersion = rel.optString("termux_version", "1.0.0"),
-            releaseNotes = rel.optString("release_notes", ""),
+            channel = rel.optCleanString("channel", channel),
+            version = ver,
+            apkUrl = rel.optCleanString("apk_url"),
+            apkSha256 = rel.optCleanString("apk_sha256").lowercase(),
+            termuxVersion = rel.optCleanString("termux_version", "1.0.0"),
+            releaseNotes = notesVi,
             isPaused = rel.optInt("is_paused", 0) == 1,
             minVersionCode = rel.optInt("min_version_code", 1),
+            versionCode = vCode,
+            mandatory = rel.optBoolean("mandatory", false) || rel.optInt("mandatory", 0) == 1,
+            releaseNotesEn = notesEn,
+            sizeBytes = rel.optLong("size_bytes", 0L).coerceAtLeast(0L),
+            minSdk = rel.optInt("min_sdk", 26).coerceAtLeast(21),
           )
         }
       }
     }
 
+  private fun fetchTextResource(url: String): String? =
+    runCatching {
+      if (!url.startsWith("https://")) return@runCatching null
+      val req = Request.Builder()
+        .url(url)
+        .header("User-Agent", "VuzTool-Android")
+        .get()
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        if (!resp.isSuccessful) return@use null
+        resp.body?.string()
+      }
+    }.getOrNull()
+
   suspend fun fetchLatestGithubRelease(
     repoSlug: String = "vu451/VuzTool-v2.1",
+    supportedAbis: List<String> = Build.SUPPORTED_ABIS.toList(),
   ): Result<OtaReleaseInfo> = withContext(Dispatchers.IO) {
     runCatching {
       val req = Request.Builder()
@@ -304,31 +373,66 @@ class VuzServerClient(
         val text = resp.body?.string().orEmpty()
         if (!resp.isSuccessful) error("GitHub HTTP ${resp.code}")
         val json = JSONObject(text)
-        val tag = json.optString("tag_name", "").removePrefix("v").ifBlank { "2.1.0" }
-        val htmlUrl = json.optString("html_url", "https://github.com/$repoSlug/releases/latest")
-        val body = json.optString("body", "").take(600)
+        val rawTag = json.optCleanString("tag_name").removePrefix("v").removePrefix("V")
+        val tag = rawTag.ifBlank { "1.0.0" }
+        val htmlUrl = json.optCleanString("html_url", "https://github.com/$repoSlug/releases/latest")
+        val body = VersionComparator.sanitizeReleaseNotes(json.optCleanString("body")).take(1200)
         val assets = json.optJSONArray("assets")
-        var apkUrl = htmlUrl
-        var sha = ""
+
+        var updateJsonUrl = ""
+        var sumsUrl = ""
         if (assets != null) {
           for (i in 0 until assets.length()) {
             val a = assets.optJSONObject(i) ?: continue
-            val name = a.optString("name", "")
-            if (name.endsWith(".apk", ignoreCase = true)) {
-              apkUrl = a.optString("browser_download_url", htmlUrl)
-              sha = a.optString("digest", "").removePrefix("sha256:")
-              break
+            val name = a.optCleanString("name")
+            if (name.equals("update.json", ignoreCase = true)) {
+              updateJsonUrl = a.optCleanString("browser_download_url")
+            } else if (name.equals("SHA256SUMS.txt", ignoreCase = true)) {
+              sumsUrl = a.optCleanString("browser_download_url")
             }
           }
         }
+
+        val manifest = if (updateJsonUrl.isNotBlank()) {
+          fetchTextResource(updateJsonUrl)?.let { VersionComparator.parseUpdateJson(it, supportedAbis) }
+        } else null
+
+        val bestApk = VersionComparator.selectBestApkAsset(assets, supportedAbis)
+        var resolvedApkUrl = manifest?.apkUrl?.takeIf { it.isNotBlank() }
+          ?: bestApk?.downloadUrl
+          ?: htmlUrl
+        var resolvedSha = manifest?.sha256?.takeIf { it.isNotBlank() }
+          ?: bestApk?.sha256.orEmpty()
+        if (resolvedSha.isBlank() && sumsUrl.isNotBlank() && bestApk != null) {
+          val sumsText = fetchTextResource(sumsUrl).orEmpty()
+          resolvedSha = VersionComparator.parseSha256FromSumsText(sumsText, bestApk.name)
+        }
+        val resolvedSize = manifest?.sizeBytes?.takeIf { it > 0L } ?: (bestApk?.sizeBytes ?: 0L)
+        val resolvedVersionCode = manifest?.versionCode?.takeIf { it > 0L }
+          ?: VersionComparator.extractBuildNumberFromTag(tag)
+          ?: 0L
+        val resolvedVersionName = manifest?.versionName?.takeIf { it.isNotBlank() } ?: tag
+        val notesVi = VersionComparator.sanitizeReleaseNotes(
+          manifest?.releaseNotesVi?.takeIf { it.isNotBlank() } ?: body,
+        )
+        val notesEn = VersionComparator.sanitizeReleaseNotes(
+          manifest?.releaseNotesEn?.takeIf { it.isNotBlank() } ?: notesVi,
+        )
+
         OtaReleaseInfo(
           channel = "GitHub",
-          version = tag,
-          apkUrl = apkUrl,
-          apkSha256 = sha,
-          termuxVersion = tag,
-          releaseNotes = body.ifBlank { "Bản phát hành mới từ GitHub Releases ($tag)" },
+          version = resolvedVersionName,
+          apkUrl = resolvedApkUrl,
+          apkSha256 = resolvedSha.lowercase(),
+          termuxVersion = resolvedVersionName,
+          releaseNotes = notesVi,
           isPaused = false,
+          minVersionCode = (manifest?.minVersionCode ?: 1L).toInt().coerceAtLeast(1),
+          versionCode = resolvedVersionCode,
+          mandatory = manifest?.mandatory ?: false,
+          releaseNotesEn = notesEn,
+          sizeBytes = resolvedSize,
+          minSdk = manifest?.minSdk ?: 26,
         )
       }
     }
@@ -338,18 +442,29 @@ class VuzServerClient(
     backendUrl: String,
     channel: String,
     currentVersion: String,
+    currentVersionCode: Long = 0L,
+    supportedAbis: List<String> = Build.SUPPORTED_ABIS.toList(),
   ): Result<AppUpdateInfo> {
     val backendRes = if (backendUrl.isNotBlank()) fetchLatestOta(backendUrl, channel) else Result.failure(IllegalStateException("No backend"))
     val releaseAndSource: Pair<OtaReleaseInfo, String> = if (backendRes.isSuccess) {
       backendRes.getOrThrow() to "Vuz OTA Server"
     } else {
-      val gh = fetchLatestGithubRelease().getOrElse { return Result.failure(it) }
+      val gh = fetchLatestGithubRelease(supportedAbis = supportedAbis).getOrElse { return Result.failure(it) }
       gh to "GitHub Releases"
     }
     val (rel, source) = releaseAndSource
-    val newer = !rel.isPaused && compareVersions(rel.version, currentVersion) > 0
+    val newer = VersionComparator.isUpdateAvailable(
+      candidateVersionCode = rel.versionCode,
+      runningVersionCode = currentVersionCode,
+      candidateVersionName = rel.version,
+      runningVersionName = currentVersion,
+      isPaused = rel.isPaused,
+    )
+    val isMandatory = rel.mandatory || (currentVersionCode in 1L until rel.minVersionCode.toLong())
     val fallbackPage = "https://github.com/vu451/VuzTool-v2.1/releases/latest"
     val targetUrl = rel.apkUrl.takeIf { it.startsWith("https://") } ?: fallbackPage
+    val cleanNotesVi = VersionComparator.sanitizeReleaseNotes(rel.releaseNotes)
+    val cleanNotesEn = VersionComparator.sanitizeReleaseNotes(rel.releaseNotesEn.ifBlank { cleanNotesVi })
     return Result.success(
       AppUpdateInfo(
         hasUpdate = newer,
@@ -358,10 +473,16 @@ class VuzServerClient(
         downloadUrl = targetUrl,
         releasePageUrl = fallbackPage,
         sha256 = rel.apkSha256,
-        releaseNotes = rel.releaseNotes,
+        releaseNotes = cleanNotesVi,
         source = source,
         isPaused = rel.isPaused,
         minVersionCode = rel.minVersionCode,
+        currentVersionCode = currentVersionCode,
+        latestVersionCode = rel.versionCode,
+        mandatory = isMandatory,
+        releaseNotesEn = cleanNotesEn,
+        sizeBytes = rel.sizeBytes,
+        minSdk = rel.minSdk,
       )
     )
   }

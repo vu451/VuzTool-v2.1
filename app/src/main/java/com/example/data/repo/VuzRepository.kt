@@ -20,8 +20,11 @@ import com.example.security.CryptoVault
 import com.example.security.Ed25519Verifier
 import com.example.tools.ToolDefinitions
 import com.example.tools.ToolEngine
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.tasks.await
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -1099,6 +1102,7 @@ class VuzRepository(private val context: Context) {
     saveToChat: Boolean = true,
     insertUserMessage: Boolean = true,
     ownerKey: String? = null,
+    freeAiDailyQuotaOverride: Int = AppPreferences.FREE_FIREBASE_AI_DAILY_LIMIT,
     onStreamingChunk: ((String) -> Unit)? = null,
   ): AiCompletionResponse {
     val currentSettings = prefs.settingsFlow.first()
@@ -1179,12 +1183,16 @@ class VuzRepository(private val context: Context) {
         )
       }
 
-      val (quotaAllowed, _) = prefs.tryConsumeFirebaseAiQuota(isProUser = isProUser)
+      val effectiveQuota = freeAiDailyQuotaOverride.coerceAtLeast(0)
+      val (quotaAllowed, _) = prefs.tryConsumeFirebaseAiQuota(
+        isProUser = isProUser,
+        dailyLimitOverride = effectiveQuota,
+      )
       if (!quotaAllowed) {
         val quotaMsg = runCatching {
-          context.getString(R.string.ai_free_quota_exhausted, AppPreferences.FREE_FIREBASE_AI_DAILY_LIMIT)
+          context.getString(R.string.ai_free_quota_exhausted, effectiveQuota)
         }.getOrElse {
-          "Đã hết ${AppPreferences.FREE_FIREBASE_AI_DAILY_LIMIT} lượt Firebase AI miễn phí hôm nay. Thêm Gemini API Key (BYOK) để dùng không giới hạn."
+          "Đã hết $effectiveQuota lượt AI miễn phí hôm nay."
         }
         return AiCompletionResponse(
           success = false,
@@ -1481,6 +1489,71 @@ class VuzRepository(private val context: Context) {
   suspend fun deleteVaultEntry(id: String) {
     db.vaultDao().delete(id)
     audit("vault", "vault.delete", id.take(16), "Deleted vault entry", "INFO")
+  }
+
+  /**
+   * Permanent in-app Account & All Data deletion (Google Play Data Safety & VN Decree 13/2023).
+   * Wipes Room tables, Keystore-encrypted BYOK/Bot stores, DataStore prefs, Firestore user subtree,
+   * and deletes the Firebase Auth account when signed in.
+   */
+  suspend fun deleteAccountAndAllData(
+    ownerKey: String,
+    localSession: AuthSessionState?,
+    firebaseUser: FirebaseUser?,
+  ): Result<String> {
+    var cloudNotice: String? = null
+    if (firebaseUser != null) {
+      val cloudDel = personalRepo.cloudSync.deleteAllUserCloudData(firebaseUser.uid)
+      if (cloudDel.isFailure) {
+        cloudNotice = cloudDel.exceptionOrNull()?.message
+      }
+      runCatching {
+        firebaseUser.delete().await()
+      }.onFailure { err ->
+        if (err is FirebaseAuthRecentLoginRequiredException) {
+          cloudNotice = "Cần đăng nhập lại gần đây để xóa hoàn toàn tài khoản Firebase Auth (dữ liệu trên thiết bị & Firestore đã được xóa)."
+        } else if (cloudNotice == null) {
+          cloudNotice = err.localizedMessage
+        }
+      }
+    }
+
+    // Clear personal records across active owner + guest bucket
+    listOf(ownerKey, "guest").distinct().forEach { key ->
+      db.personalDao().clearNotesForOwner(key)
+      db.personalDao().clearTodosForOwner(key)
+      db.personalDao().clearExpensesForOwner(key)
+      db.pomodoroDao().deleteAllForOwner(key)
+      db.vaultDao().deleteAllForOwner(key)
+    }
+
+    // Clear BYOK / Bot encrypted stores and AI/Tool history
+    byokStore.clearAll()
+    botConnectorStore.clearAll()
+    db.aiDao().clearAllKeyMetadata()
+
+    val uidList = listOfNotNull(localSession?.userId, 0L).distinct()
+    uidList.forEach { uid ->
+      db.aiDao().clearMessages(uid)
+      db.aiDao().clearConversationsForUser(uid)
+      db.toolDao().clearHistory(uid)
+    }
+
+    if (localSession != null && localSession.userId > 0L) {
+      db.sessionDao().deleteUserSessions(localSession.userId)
+      db.licenseDao().deleteUserLicenses(localSession.userId)
+      db.paymentDao().deleteUserPayments(localSession.userId)
+      db.userDao().deleteById(localSession.userId)
+    }
+
+    proEntitlementCache = null
+    prefs.clearAllPreferences()
+
+    return if (cloudNotice.isNullOrBlank()) {
+      Result.success("Đã xóa hoàn toàn tài khoản và toàn bộ dữ liệu cá nhân.")
+    } else {
+      Result.success("Đã xóa toàn bộ dữ liệu cục bộ. Lưu ý đám mây: $cloudNotice")
+    }
   }
 
   // ==================== INTERNAL HELPERS ====================

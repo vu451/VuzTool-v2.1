@@ -6,13 +6,20 @@ import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.core.ai.GeminiModelInfo
 import com.example.core.common.UiState
+import com.example.core.config.FeatureGate
+import com.example.core.config.RemoteConfigRepository
+import com.example.core.config.RemoteConfigState
+import com.example.core.config.RemoteConfigWorker
 import com.example.core.security.BotConnectorSummary
 import com.example.data.local.*
 import com.example.data.model.*
 import com.example.data.remote.AppUpdateInfo
 import com.example.data.remote.BackendProbeResult
 import com.example.data.remote.GoogleAuthHelper
+import com.example.data.remote.VersionComparator
 import com.example.data.repo.VuzRepository
+import com.example.security.DistributionPolicy
+import com.example.ui.theme.VuzStrings
 import com.example.tools.ApkInstallManager
 import com.example.tools.OtaDownloadWorker
 import com.example.tools.PluginDownloadWorker
@@ -20,6 +27,7 @@ import com.example.tools.SignedCatalogPlugin
 import com.example.tools.SignedPluginManager
 import com.example.tools.VerifiedPluginCatalog
 import com.example.tools.VuzPluginType
+import com.example.ui.components.OtaUiState
 import androidx.work.Data
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
@@ -107,6 +115,15 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
   private val _otaWorkId = MutableStateFlow<UUID?>(null)
   private val _otaDownloadProgress = MutableStateFlow<Int?>(null)
   val otaDownloadProgress: StateFlow<Int?> = _otaDownloadProgress.asStateFlow()
+
+  private val _otaUiState = MutableStateFlow<OtaUiState>(OtaUiState.Idle)
+  val otaUiState: StateFlow<OtaUiState> = _otaUiState.asStateFlow()
+
+  private val _signatureMigrationVisible = MutableStateFlow(false)
+  val signatureMigrationVisible: StateFlow<Boolean> = _signatureMigrationVisible.asStateFlow()
+
+  private val _remoteConfigState = MutableStateFlow(RemoteConfigState.SAFE_DEFAULT)
+  val remoteConfigState: StateFlow<RemoteConfigState> = _remoteConfigState.asStateFlow()
 
   private var autoUpdateChecked = false
 
@@ -200,17 +217,30 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
   init {
     viewModelScope.launch {
       repo.initialize()
+      val initialSettings = repo.observeSettings().first()
+      val cachedRc = RemoteConfigRepository.loadCachedState(
+        payloadB64OrEnvelope = initialSettings.remoteConfigPayloadJson,
+        signatureB64 = initialSettings.remoteConfigSignatureB64,
+        trustedPublicKeyHex = initialSettings.trustedBackendPublicKeyHex,
+        cachedVersion = initialSettings.remoteConfigVersion,
+      )
+      _remoteConfigState.value = cachedRc
+      if (!cachedRc.developerModeAllowed && initialSettings.appMode == AppMode.DEVELOPER) {
+        repo.prefs.setAppMode(AppMode.NORMAL)
+      }
       val restored = repo.restoreSession()
       _session.value = restored
       if (restored != null) {
-        repo.ensureConversationExists(restored.userId, settings.value.selectedAiConversationId)
+        repo.ensureConversationExists(restored.userId, initialSettings.selectedAiConversationId)
         _licenseSummary.value = repo.evaluateLicense(restored.userId)
       } else {
         GoogleAuthHelper.attemptAutoSignIn(application)
-        repo.ensureConversationExists(0L, settings.value.selectedAiConversationId)
+        repo.ensureConversationExists(0L, initialSettings.selectedAiConversationId)
         _licenseSummary.value = repo.evaluateLicense(0L)
       }
       _isBooting.value = false
+      RemoteConfigWorker.schedulePeriodicSync(application)
+      syncRemoteConfig(silent = true)
     }
   }
 
@@ -377,6 +407,12 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  fun setThemeMode(mode: String) {
+    viewModelScope.launch {
+      repo.prefs.setThemeMode(mode)
+    }
+  }
+
   fun recordPomodoroSession(label: String, focusMinutes: Int, breakMinutes: Int) {
     val owner = currentPersonalOwnerKey()
     viewModelScope.launch {
@@ -419,6 +455,17 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
 
   fun setAiCloudSyncEnabled(enabled: Boolean) {
     viewModelScope.launch { repo.prefs.setAiCloudSyncEnabled(enabled) }
+  }
+
+  fun acceptAiConsent() {
+    viewModelScope.launch { repo.prefs.setAiConsentAccepted(true) }
+  }
+
+  fun resetAfterAccountDeletion() {
+    _session.value = null
+    _licenseSummary.value = null
+    _availableUpdate.value = null
+    _updateDialogVisible.value = false
   }
 
   fun selectAiConversation(convId: Long) {
@@ -476,6 +523,14 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
   fun sendAiMessage(mode: AiMode, text: String) {
     val cur = effectiveWorkspaceSession()
     if (text.isBlank()) return
+    val lang = settings.value.language
+    val (allowed, denyReason) = RemoteConfigRepository.checkAiPromptAllowed(_remoteConfigState.value, text, lang)
+    if (!allowed) {
+      _statusBanner.value = denyReason
+      return
+    }
+    val effectiveMode = if (settings.value.appMode == AppMode.NORMAL) AiMode.CHAT else mode
+    val quotaLimit = _remoteConfigState.value.freeAiDailyQuota
     val convId = activeConversationId.value
     val owner = currentPersonalOwnerKey()
     viewModelScope.launch {
@@ -483,10 +538,11 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
       _streamingAiText.value = null
       repo.sendAiPrompt(
         session = cur,
-        mode = mode,
+        mode = effectiveMode,
         userText = text.trim(),
         conversationId = convId,
         ownerKey = owner,
+        freeAiDailyQuotaOverride = quotaLimit,
       ) { chunk ->
         _streamingAiText.value = chunk
       }
@@ -622,12 +678,118 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
   fun probeBackend(url: String) {
     viewModelScope.launch {
       repo.prefs.setBackendUrl(url)
-      _backendProbe.value = repo.serverClient.probeHealth(url)
+      val res = repo.serverClient.probeHealth(url)
+      _backendProbe.value = res
+      if (res.reachable && res.ed25519PublicKeyHex.length == 64) {
+        repo.prefs.setTrustedBackendPublicKeyHex(res.ed25519PublicKeyHex)
+        syncRemoteConfig(silent = true)
+      }
     }
   }
 
-  fun dismissUpdateDialog() {
+  fun syncRemoteConfig(silent: Boolean = false) {
+    viewModelScope.launch {
+      val curSettings = settings.value
+      if (curSettings.backendUrl.isBlank()) return@launch
+      val uname = _session.value?.username.orEmpty()
+      RemoteConfigRepository.syncRemoteConfig(
+        prefs = repo.prefs,
+        serverClient = repo.serverClient,
+        backendUrl = curSettings.backendUrl,
+        username = uname,
+      ).fold(
+        onSuccess = { verified ->
+          _remoteConfigState.value = verified
+          if (!silent) {
+            _statusBanner.value = VuzStrings.t(
+              curSettings.language,
+              "Đã đồng bộ cấu hình từ xa (v${verified.configVersion}).",
+              "Remote config synced (v${verified.configVersion}).",
+            )
+          }
+        },
+        onFailure = { err ->
+          if (!silent) {
+            _statusBanner.value = VuzStrings.t(
+              curSettings.language,
+              "Đang dùng cấu hình an toàn cục bộ (${err.message ?: "Offline"}).",
+              "Using safe cached config (${err.message ?: "Offline"}).",
+            )
+          }
+        },
+      )
+    }
+  }
+
+  fun tryUnlockDeveloperMode() {
+    viewModelScope.launch {
+      val curSettings = settings.value
+      val lang = curSettings.language
+      val curSession = effectiveWorkspaceSession()
+      val lic = _licenseSummary.value
+      val isPro = (lic?.planCode != PlanType.FREE.code && lic?.isActive == true) || curSession.role != UserRole.USER
+      val runtimeCode = VersionComparator.getRunningVersionCode(getApplication())
+        .takeIf { it > 0L } ?: BuildConfig.VERSION_CODE.toLong()
+      val canUnlock = FeatureGate.canUnlockDeveloperMode(
+        config = _remoteConfigState.value,
+        versionCode = runtimeCode,
+        isProUser = isPro,
+        distributionChannel = DistributionPolicy.channel.id,
+        rolloutSeed = curSession.username,
+      )
+      if (!canUnlock) {
+        _statusBanner.value = VuzStrings.t(
+          lang,
+          "Chế độ nhà phát triển đang bị khóa theo chính sách quản trị.",
+          "Developer Mode is restricted by administrator policy.",
+        )
+        return@launch
+      }
+      repo.prefs.setAppMode(AppMode.DEVELOPER)
+      repo.audit(curSession.username, "dev_mode.unlock", curSession.deviceId, "Unlocked via 7x About tap", "INFO")
+      _statusBanner.value = VuzStrings.t(
+        lang,
+        "Đã bật Chế độ nhà phát triển. Có thể tắt lại bất kỳ lúc nào.",
+        "Developer Mode enabled. You can turn it off anytime.",
+      )
+    }
+  }
+
+  fun disableDeveloperMode() {
+    viewModelScope.launch {
+      val lang = settings.value.language
+      val curSession = effectiveWorkspaceSession()
+      repo.prefs.setAppMode(AppMode.NORMAL)
+      repo.prefs.setAiAdvancedMode(false)
+      repo.audit(curSession.username, "dev_mode.disable", curSession.deviceId, "Switched back to Normal Mode", "INFO")
+      _statusBanner.value = VuzStrings.t(
+        lang,
+        "Đã quay về Chế độ người dùng chuẩn.",
+        "Switched back to Normal Mode.",
+      )
+    }
+  }
+
+  fun dismissUpdateDialog(upd: AppUpdateInfo? = _availableUpdate.value) {
     _updateDialogVisible.value = false
+    val codeToDismiss = upd?.latestVersionCode ?: 0L
+    if (codeToDismiss > 0L && upd?.mandatory != true) {
+      viewModelScope.launch {
+        repo.prefs.setDismissedUpdateVersionCode(codeToDismiss)
+      }
+    }
+  }
+
+  fun dismissOtaFailure() {
+    _otaUiState.value = OtaUiState.Idle
+  }
+
+  fun openSignatureMigrationWizard() {
+    _signatureMigrationVisible.value = true
+  }
+
+  fun dismissSignatureMigrationWizard() {
+    _signatureMigrationVisible.value = false
   }
 
   fun showUpdateDialog() {
@@ -638,13 +800,26 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
 
   fun startOtaDownloadAndInstall(upd: AppUpdateInfo) {
     val app = getApplication<Application>()
+    if (!DistributionPolicy.allowSelfOtaUpdates) {
+      _otaUiState.value = OtaUiState.Failed(
+        "STORE_POLICY",
+        "Phiên bản Google Play cập nhật trực tiếp qua Google Play Store.",
+      )
+      _statusBanner.value = "Cập nhật qua Google Play Store."
+      return
+    }
     if (!SignedPluginManager.isAllowedHttpsUrl(upd.downloadUrl) || !upd.downloadUrl.endsWith(".apk", ignoreCase = true)) {
-      _statusBanner.value = "Liên kết OTA không trỏ tới tệp .apk HTTPS hợp lệ — hãy mở trang GitHub Releases."
+      _otaUiState.value = OtaUiState.Failed(
+        OtaDownloadWorker.ERR_INVALID_URL,
+        "Liên kết OTA không trỏ tới tệp .apk HTTPS hợp lệ — hãy mở trang GitHub Releases.",
+      )
+      _statusBanner.value = "Liên kết OTA không trỏ tới tệp .apk HTTPS hợp lệ."
       return
     }
     val data = Data.Builder()
       .putString(OtaDownloadWorker.KEY_URL, upd.downloadUrl)
       .putString(OtaDownloadWorker.KEY_EXPECTED_SHA256, upd.sha256)
+      .putLong(OtaDownloadWorker.KEY_EXPECTED_SIZE, upd.sizeBytes)
       .putString(OtaDownloadWorker.KEY_VERSION, upd.latestVersion)
       .build()
     val req = OneTimeWorkRequestBuilder<OtaDownloadWorker>()
@@ -653,6 +828,7 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     val wm = WorkManager.getInstance(app)
     _otaWorkId.value = req.id
     _otaDownloadProgress.value = 0
+    _otaUiState.value = OtaUiState.Downloading(0, 0L, upd.sizeBytes)
     wm.enqueue(req)
 
     viewModelScope.launch {
@@ -660,22 +836,51 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
         if (info == null) return@collect
         when (info.state) {
           WorkInfo.State.RUNNING -> {
-            _otaDownloadProgress.value = info.progress.getInt(OtaDownloadWorker.KEY_PROGRESS, 0)
+            val pct = info.progress.getInt(OtaDownloadWorker.KEY_PROGRESS, 0)
+            val bytes = info.progress.getLong(OtaDownloadWorker.KEY_BYTES, 0L)
+            val total = info.progress.getLong(OtaDownloadWorker.KEY_TOTAL_BYTES, upd.sizeBytes)
+            val stage = info.progress.getString(OtaDownloadWorker.KEY_STAGE)
+            _otaDownloadProgress.value = pct
+            _otaUiState.value = if (stage == OtaDownloadWorker.STAGE_VERIFYING) {
+              OtaUiState.Verifying
+            } else {
+              OtaUiState.Downloading(pct, bytes, total)
+            }
           }
           WorkInfo.State.SUCCEEDED -> {
             val path = info.outputData.getString(OtaDownloadWorker.KEY_FILE_PATH).orEmpty()
             _otaDownloadProgress.value = null
             _otaWorkId.value = null
             if (path.isNotBlank()) {
-              val (_, msg) = ApkInstallManager.installApkViaPackageInstaller(app, File(path))
+              _otaUiState.value = OtaUiState.Installing
+              val (started, msg) = ApkInstallManager.installApkViaPackageInstaller(app, File(path))
+              _otaUiState.value = if (started) OtaUiState.Idle else OtaUiState.Failed("INSTALL_PERMISSION", msg)
               _statusBanner.value = msg
+            } else {
+              _otaUiState.value = OtaUiState.Idle
             }
           }
-          WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> {
+          WorkInfo.State.FAILED -> {
+            val err = info.outputData.getString(OtaDownloadWorker.KEY_ERROR) ?: "Lỗi tải bản cập nhật OTA."
+            val errCode = info.outputData.getString(OtaDownloadWorker.KEY_ERROR_CODE).orEmpty()
+            _otaDownloadProgress.value = null
+            _otaWorkId.value = null
+            if (errCode == OtaDownloadWorker.ERR_SIGNATURE_MISMATCH) {
+              val runSigner = info.outputData.getString(OtaDownloadWorker.KEY_RUNNING_SIGNER).orEmpty()
+              val otaSigner = info.outputData.getString(OtaDownloadWorker.KEY_OTA_SIGNER).orEmpty()
+              _otaUiState.value = OtaUiState.SignatureMismatch(err, runSigner, otaSigner)
+              _signatureMigrationVisible.value = true
+            } else {
+              _otaUiState.value = OtaUiState.Failed(errCode, err)
+            }
+            _statusBanner.value = err
+          }
+          WorkInfo.State.CANCELLED -> {
             val err = info.outputData.getString(OtaDownloadWorker.KEY_ERROR)
             _otaDownloadProgress.value = null
             _otaWorkId.value = null
-            _statusBanner.value = err ?: "Đã hủy tải bản cập nhật OTA."
+            _otaUiState.value = OtaUiState.Idle
+            _statusBanner.value = err ?: "Đã tạm dừng tải bản cập nhật OTA."
           }
           else -> Unit
         }
@@ -688,6 +893,7 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     WorkManager.getInstance(getApplication()).cancelWorkById(id)
     _otaDownloadProgress.value = null
     _otaWorkId.value = null
+    _otaUiState.value = OtaUiState.Idle
   }
 
   fun checkForAppUpdate(
@@ -696,6 +902,12 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     channelOverride: String? = null,
     onResult: ((String) -> Unit)? = null,
   ) {
+    if (!DistributionPolicy.allowSelfOtaUpdates) {
+      if (!silent) {
+        onResult?.invoke("Bản phân phối Store nhận cập nhật tự động qua Google Play.")
+      }
+      return
+    }
     if (_checkingUpdate.value) return
     if (silent && autoUpdateChecked) return
     viewModelScope.launch {
@@ -704,15 +916,25 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
       val url = urlOverride ?: settings.value.backendUrl
       val channel = channelOverride ?: settings.value.updateChannel
       val currentVer = BuildConfig.VERSION_NAME
-      repo.serverClient.checkForAppUpdate(url, channel, currentVer).fold(
+      val runtimeCode = VersionComparator.getRunningVersionCode(getApplication())
+      val currentCode = runtimeCode.takeIf { it > 0L } ?: BuildConfig.VERSION_CODE.toLong()
+      repo.serverClient.checkForAppUpdate(url, channel, currentVer, currentVersionCode = currentCode).fold(
         onSuccess = { info ->
           _availableUpdate.value = info
           if (info.hasUpdate) {
             repo.prefs.publishUpdateRelease(info.latestVersion, info.source, info.releaseNotes, info.isPaused)
-            _updateDialogVisible.value = true
+            val dismissedCode = settings.value.dismissedUpdateVersionCode
+            val isDismissedForThisBuild = silent && !info.mandatory &&
+              info.latestVersionCode > 0L && info.latestVersionCode <= dismissedCode
+            if (!isDismissedForThisBuild) {
+              _updateDialogVisible.value = true
+            }
             onResult?.invoke("Phiên bản mới v${info.latestVersion} (${info.source}) đã sẵn sàng!")
-          } else if (!silent) {
-            onResult?.invoke("Bạn đang dùng bản mới nhất v$currentVer (${info.source}: v${info.latestVersion}).")
+          } else {
+            _updateDialogVisible.value = false
+            if (!silent) {
+              onResult?.invoke("Bạn đang dùng bản mới nhất v$currentVer (code $currentCode).")
+            }
           }
         },
         onFailure = { err ->
@@ -834,6 +1056,10 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
 
   fun startCatalogApkDownloadAndInstall(item: SignedCatalogPlugin) {
     val app = getApplication<Application>()
+    if (!DistributionPolicy.allowThirdPartyApkInstallers) {
+      _statusBanner.value = "Bản Google Play chỉ hỗ trợ WebApp Sandbox & Theme (không cài APK ngoài)."
+      return
+    }
     if (!SignedPluginManager.isAllowedHttpsUrl(item.downloadUrl)) {
       _statusBanner.value = "URL tải APK phải dùng HTTPS."
       return
@@ -1039,7 +1265,7 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun exportBackup(passphrase: String, onEncrypted: (String) -> Unit) {
-    val cur = _session.value ?: return
+    val cur = effectiveWorkspaceSession()
     viewModelScope.launch {
       repo.exportEncryptedBackup(cur, passphrase).fold(
         onSuccess = { onEncrypted(it) },
@@ -1049,7 +1275,7 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun restoreBackup(encryptedJson: String, passphrase: String) {
-    val cur = _session.value ?: return
+    val cur = effectiveWorkspaceSession()
     viewModelScope.launch {
       repo.restoreEncryptedBackup(cur, encryptedJson, passphrase).fold(
         onSuccess = { _statusBanner.value = it },

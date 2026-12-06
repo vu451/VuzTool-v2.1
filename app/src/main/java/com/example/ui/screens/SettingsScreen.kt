@@ -1,9 +1,16 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -15,15 +22,22 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.BuildConfig
+import com.example.core.config.RemoteConfigState
+import com.example.data.local.AppMode
 import com.example.data.local.SystemSettingsState
 import com.example.data.model.AppLanguage
 import com.example.data.model.AuthSessionState
 import com.example.data.remote.BackendProbeResult
 import com.example.data.remote.NetworkStatus
+import com.example.security.DistributionPolicy
 import com.example.tools.CacheCleanupInfo
+import com.example.tools.FloatingHudService
+import com.example.tools.VuzDnsVpnService
 import com.example.ui.components.CyberCard
 import com.example.ui.components.LanguageToggleButton
 import com.example.ui.components.NeonBadge
@@ -34,6 +48,8 @@ fun SettingsScreen(
   session: AuthSessionState,
   language: AppLanguage,
   settings: SystemSettingsState,
+  appMode: AppMode = AppMode.NORMAL,
+  remoteConfig: RemoteConfigState = RemoteConfigState.SAFE_DEFAULT,
   networkStatus: NetworkStatus,
   cacheInfo: CacheCleanupInfo,
   pendingSyncCount: Int,
@@ -42,6 +58,7 @@ fun SettingsScreen(
   backendProbe: BackendProbeResult?,
   onToggleLanguage: () -> Unit,
   onSetDynamicColor: (Boolean) -> Unit = {},
+  onSetThemeMode: (String) -> Unit = {},
   onSetAiAdvancedMode: (Boolean) -> Unit = {},
   onSetAiCloudSync: (Boolean) -> Unit = {},
   onSetDataSaver: (Boolean) -> Unit,
@@ -49,18 +66,35 @@ fun SettingsScreen(
   onClearCache: () -> Unit,
   onExportPersonalUri: (Uri) -> Unit,
   onDeleteAllPersonalData: () -> Unit,
+  onDeleteAccountAndAllData: () -> Unit = {},
   onProbeBackend: (String) -> Unit,
   onCheckBackendOta: (String, String, (String) -> Unit) -> Unit = { _, _, cb -> cb("v${BuildConfig.VERSION_NAME} (Local)") },
+  onUnlockDeveloperMode: () -> Unit = {},
+  onDisableDeveloperMode: () -> Unit = {},
+  onSyncRemoteConfig: () -> Unit = {},
   onPinHomeWidget: () -> Unit = {},
   onSignOutGoogle: () -> Unit,
   onLogout: () -> Unit,
 ) {
+  val context = LocalContext.current
   var backendUrl by remember(settings.backendUrl) { mutableStateOf(settings.backendUrl) }
   var updateCheckMessage by remember { mutableStateOf<String?>(null) }
+  var versionTapCount by remember { mutableIntStateOf(0) }
   var showDeleteConfirm by remember { mutableStateOf(false) }
+  var showDeleteAccountConfirm by remember { mutableStateOf(false) }
+  var deleteAccountTypedConfirm by remember { mutableStateOf("") }
   var showFirebaseGuide by remember { mutableStateOf(false) }
   var showLegalDialog by remember { mutableStateOf(false) }
   var legalInitialTab by remember { mutableStateOf(LegalTab.TERMS) }
+  val vpnState by VuzDnsVpnService.state.collectAsState()
+  val hudState by FloatingHudService.state.collectAsState()
+  val cameraGranted = remember(context) {
+    ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+  }
+  val notifGranted = remember(context) {
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+      ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+  }
 
   val exportLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/json")
@@ -73,20 +107,34 @@ fun SettingsScreen(
   LazyColumn(
     modifier = Modifier
       .fillMaxSize()
-      .background(ObsidianBg)
+      .background(MaterialTheme.colorScheme.background)
       .padding(horizontal = 16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
     contentPadding = PaddingValues(vertical = 12.dp),
   ) {
     item {
-      CyberCard(accentColor = SurfaceBorder) {
+      CyberCard {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-          Text(VuzStrings.t(language, "Ngôn ngữ", "Language"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          Text(VuzStrings.t(language, "Ngôn ngữ", "Language"), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
           LanguageToggleButton(language = language, onToggle = onToggleLanguage)
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(VuzStrings.t(language, "Chế độ giao diện", "Appearance Mode"), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+        Spacer(Modifier.height(6.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          VuzThemeMode.entries.forEach { mode ->
+            val selected = settings.selectedThemeMode.equals(mode.code, ignoreCase = true)
+            FilterChip(
+              selected = selected,
+              onClick = { onSetThemeMode(mode.code) },
+              label = { Text(VuzStrings.t(language, mode.labelVi, mode.labelEn), maxLines = 1) },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("theme_mode_${mode.code}"),
+            )
+          }
         }
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-          Text(VuzStrings.t(language, "Màu động (Material You)", "Dynamic Color (Material You)"), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+          Text(VuzStrings.t(language, "Màu động (Material You)", "Dynamic Color (Material You)"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
           Switch(
             checked = settings.dynamicColorEnabled,
             onCheckedChange = onSetDynamicColor,
@@ -98,20 +146,22 @@ fun SettingsScreen(
 
     item {
       CyberCard(accentColor = NeonCyan.copy(alpha = 0.5f)) {
-        Text(VuzStrings.t(language, "AI Hub & Đồng bộ", "AI Hub & Sync"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Text(VuzStrings.t(language, "Trợ lý AI & Đồng bộ", "AI & Cloud Sync"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text(VuzStrings.t(language, "Chế độ AI Nâng cao", "AI Advanced Mode"), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-            Text(VuzStrings.t(language, "Bật tab Terminal & Agent gọi công cụ", "Show Terminal & Tool-calling Agent tabs"), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        if (appMode == AppMode.DEVELOPER) {
+          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(VuzStrings.t(language, "Chế độ AI Nâng cao", "AI Advanced Mode"), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+              Text(VuzStrings.t(language, "Bật tab Terminal & Agent gọi công cụ", "Show Terminal & Tool-calling Agent tabs"), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            }
+            Switch(
+              checked = settings.aiAdvancedMode,
+              onCheckedChange = onSetAiAdvancedMode,
+              modifier = Modifier.testTag("settings_ai_advanced_switch"),
+            )
           }
-          Switch(
-            checked = settings.aiAdvancedMode,
-            onCheckedChange = onSetAiAdvancedMode,
-            modifier = Modifier.testTag("settings_ai_advanced_switch"),
-          )
+          Spacer(Modifier.height(4.dp))
         }
-        Spacer(Modifier.height(4.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
           Column(modifier = Modifier.weight(1f)) {
             Text(VuzStrings.t(language, "Đồng bộ lịch sử AI", "Sync AI History"), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
@@ -176,7 +226,75 @@ fun SettingsScreen(
           ) {
             Icon(Icons.Filled.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text(VuzStrings.t(language, "Xóa hết", "Wipe"), maxLines = 1)
+            Text(VuzStrings.t(language, "Xóa dữ liệu", "Wipe Data"), maxLines = 1)
+          }
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+          onClick = {
+            deleteAccountTypedConfirm = ""
+            showDeleteAccountConfirm = true
+          },
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("delete_account_and_data_button"),
+          colors = ButtonDefaults.outlinedButtonColors(contentColor = RoseDanger),
+        ) {
+          Icon(Icons.Filled.PersonRemove, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text(
+            VuzStrings.t(language, "Xóa tài khoản & toàn bộ dữ liệu", "Delete Account & All Data"),
+            maxLines = 1,
+          )
+        }
+      }
+    }
+
+    item {
+      CyberCard(accentColor = SurfaceBorder) {
+        Text(VuzStrings.t(language, "Quyền & Tắt nhanh dịch vụ nền", "Permissions & Quick-Off"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            "Camera: ${if (cameraGranted) VuzStrings.t(language, "Đã cấp", "Granted") else VuzStrings.t(language, "Chưa cấp", "Denied")} • " +
+              "Thông báo: ${if (notifGranted) VuzStrings.t(language, "Bật", "On") else VuzStrings.t(language, "Tắt", "Off")}",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+            modifier = Modifier.weight(1f),
+          )
+          TextButton(
+            onClick = {
+              runCatching {
+                context.startActivity(
+                  Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+              }
+            },
+            modifier = Modifier.heightIn(min = 48.dp),
+          ) {
+            Text(VuzStrings.t(language, "Cài đặt", "App Info"))
+          }
+        }
+        if (vpnState.running || hudState.running) {
+          Spacer(Modifier.height(6.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            if (vpnState.running) {
+              OutlinedButton(
+                onClick = { VuzDnsVpnService.stop(context) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = AmberWarning),
+              ) {
+                Text(VuzStrings.t(language, "Tắt nhanh VPN", "Stop VPN"), maxLines = 1)
+              }
+            }
+            if (hudState.running) {
+              OutlinedButton(
+                onClick = { FloatingHudService.stop(context) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = AmberWarning),
+              ) {
+                Text(VuzStrings.t(language, "Tắt nhanh HUD", "Hide HUD"), maxLines = 1)
+              }
+            }
           }
         }
       }
@@ -205,27 +323,127 @@ fun SettingsScreen(
     }
 
     item {
-      CyberCard(accentColor = SurfaceBorder) {
-        Text(VuzStrings.t(language, "Phiên bản & Firebase", "Version & Firebase"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+      CyberCard(accentColor = if (appMode == AppMode.DEVELOPER) AmberWarning else SurfaceBorder) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = if (appMode == AppMode.DEVELOPER) {
+              VuzStrings.t(language, "Phiên bản & Nhà phát triển", "About & Developer Mode")
+            } else {
+              VuzStrings.t(language, "Thông tin phiên bản", "App Version & Updates")
+            },
+            style = MaterialTheme.typography.titleMedium,
+            color = TextPrimary,
+          )
+          if (appMode == AppMode.DEVELOPER) {
+            NeonBadge("DEV ON", AmberWarning)
+          }
+        }
         Spacer(Modifier.height(4.dp))
-        Text("v${BuildConfig.VERSION_NAME} • ${settings.updateChannel}", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
-        Spacer(Modifier.height(8.dp))
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+              if (appMode == AppMode.NORMAL) {
+                versionTapCount += 1
+                if (versionTapCount >= 7) {
+                  versionTapCount = 0
+                  onUnlockDeveloperMode()
+                } else if (versionTapCount >= 3) {
+                  val left = 7 - versionTapCount
+                  Toast.makeText(
+                    context,
+                    VuzStrings.t(
+                      language,
+                      "Còn $left lần chạm để bật Chế độ nhà phát triển",
+                      "$left taps left to unlock Developer Mode",
+                    ),
+                    Toast.LENGTH_SHORT,
+                  ).show()
+                }
+              }
+            }
+            .padding(vertical = 8.dp)
+            .testTag("settings_version_tap_row"),
+        ) {
+          Text(
+            text = "Kim Vũ v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+            style = MaterialTheme.typography.bodyMedium,
+            color = NeonCyan,
+          )
+          Text(
+            text = if (appMode == AppMode.DEVELOPER) {
+              "Channel: ${settings.updateChannel} (${DistributionPolicy.channel.id}) • Remote Config v${remoteConfig.configVersion} (${remoteConfig.source})"
+            } else {
+              VuzStrings.t(
+                language,
+                "Kênh ${settings.updateChannel} • Chạm 7 lần để mở tùy chọn nâng cao",
+                "${settings.updateChannel} channel • Tap 7x for advanced options",
+              )
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+          )
+        }
+        Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           Button(
             onClick = {
-              onCheckBackendOta(backendUrl, settings.updateChannel) { msg ->
-                updateCheckMessage = msg
+              if (DistributionPolicy.allowSelfOtaUpdates) {
+                onCheckBackendOta(backendUrl, settings.updateChannel) { msg ->
+                  updateCheckMessage = msg
+                }
+              } else {
+                updateCheckMessage = VuzStrings.t(
+                  language,
+                  "Phiên bản Store tự động cập nhật qua Google Play.",
+                  "Store edition updates automatically via Google Play.",
+                )
               }
             },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
           ) {
-            Text(VuzStrings.t(language, "Cập nhật", "Update"), maxLines = 1)
+            Text(
+              if (DistributionPolicy.allowSelfOtaUpdates) VuzStrings.t(language, "Kiểm tra cập nhật", "Check Updates")
+              else "Google Play",
+              maxLines = 1,
+            )
           }
-          OutlinedButton(
-            onClick = { showFirebaseGuide = true },
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-          ) {
-            Text("Firebase", maxLines = 1)
+          if (appMode == AppMode.DEVELOPER) {
+            OutlinedButton(
+              onClick = { showFirebaseGuide = true },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) {
+              Text("Firebase", maxLines = 1)
+            }
+          }
+        }
+        if (appMode == AppMode.DEVELOPER) {
+          Spacer(Modifier.height(8.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+              onClick = onSyncRemoteConfig,
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_sync_remote_config_button"),
+            ) {
+              Icon(Icons.Filled.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text(VuzStrings.t(language, "Đồng bộ Config", "Sync Config"), maxLines = 1)
+            }
+            FilledTonalButton(
+              onClick = onDisableDeveloperMode,
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_disable_dev_mode_button"),
+              colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+              ),
+            ) {
+              Icon(Icons.Filled.DeveloperMode, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text(VuzStrings.t(language, "Tắt Dev Mode", "Turn Off Dev"), maxLines = 1)
+            }
           }
         }
         updateCheckMessage?.let {
@@ -297,27 +515,29 @@ fun SettingsScreen(
       }
     }
 
-    item {
-      CyberCard(accentColor = SurfaceBorder) {
-        Text("Kim Vũ Server (Termux)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-        Spacer(Modifier.height(6.dp))
-        OutlinedTextField(
-          value = backendUrl,
-          onValueChange = { backendUrl = it },
-          label = { Text("URL") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          Button(onClick = { onProbeBackend(backendUrl) }) {
-            Text(VuzStrings.t(language, "Kiểm tra", "Ping"))
-          }
-          backendProbe?.let { p ->
-            NeonBadge(
-              text = if (p.reachable) "OK (${p.latencyMs}ms)" else "OFFLINE",
-              color = if (p.reachable) EmeraldSuccess else AmberWarning,
-            )
+    if (appMode == AppMode.DEVELOPER) {
+      item {
+        CyberCard(accentColor = SurfaceBorder) {
+          Text("Kim Vũ Server (Termux)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          Spacer(Modifier.height(6.dp))
+          OutlinedTextField(
+            value = backendUrl,
+            onValueChange = { backendUrl = it },
+            label = { Text("URL") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          Spacer(Modifier.height(8.dp))
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(onClick = { onProbeBackend(backendUrl) }) {
+              Text(VuzStrings.t(language, "Kiểm tra", "Ping"))
+            }
+            backendProbe?.let { p ->
+              NeonBadge(
+                text = if (p.reachable) "OK (${p.latencyMs}ms)" else "OFFLINE",
+                color = if (p.reachable) EmeraldSuccess else AmberWarning,
+              )
+            }
           }
         }
       }
@@ -359,7 +579,7 @@ fun SettingsScreen(
       title = { Text(VuzStrings.t(language, "Xóa toàn bộ dữ liệu?", "Wipe All Data?"), color = RoseDanger) },
       text = {
         Text(
-          VuzStrings.t(language, "Xóa toàn bộ ghi chú, công việc và chi tiêu cá nhân.", "Deletes all personal notes, to-dos, and expenses."),
+          VuzStrings.t(language, "Xóa toàn bộ ghi chú, công việc, chi tiêu, Pomodoro và Két mật khẩu của tài khoản này.", "Deletes all personal notes, to-dos, expenses, Pomodoro logs, and Vault entries for this account."),
           color = TextSecondary,
         )
       },
@@ -376,6 +596,58 @@ fun SettingsScreen(
       },
       dismissButton = {
         TextButton(onClick = { showDeleteConfirm = false }) { Text(VuzStrings.t(language, "Hủy", "Cancel")) }
+      },
+    )
+  }
+
+  if (showDeleteAccountConfirm) {
+    val confirmReady = deleteAccountTypedConfirm.trim().uppercase() in setOf("XOA", "XÓA", "DELETE")
+    AlertDialog(
+      onDismissRequest = { showDeleteAccountConfirm = false },
+      containerColor = SurfaceDark,
+      title = {
+        Text(
+          VuzStrings.t(language, "Xóa vĩnh viễn tài khoản & dữ liệu?", "Permanently Delete Account & Data?"),
+          color = RoseDanger,
+        )
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text(
+            VuzStrings.t(
+              language,
+              "Hành động này không thể hoàn tác: sẽ xóa tài khoản Google/Local, toàn bộ dữ liệu trên Firestore, Room SQLite, khóa BYOK/Bot và Két mật khẩu.\n\nNhập \"XOA\" (hoặc \"DELETE\") để xác nhận:",
+              "This permanently deletes your Firebase/Local account, Firestore cloud data, Room SQLite database, encrypted BYOK/Bot keys, and Password Vault.\n\nType \"DELETE\" (or \"XOA\") to confirm:",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+          )
+          OutlinedTextField(
+            value = deleteAccountTypedConfirm,
+            onValueChange = { deleteAccountTypedConfirm = it },
+            label = { Text(VuzStrings.t(language, "Nhập XOA hoặc DELETE", "Type DELETE or XOA")) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("delete_account_confirm_input"),
+          )
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showDeleteAccountConfirm = false
+            onDeleteAccountAndAllData()
+          },
+          enabled = confirmReady,
+          colors = ButtonDefaults.buttonColors(containerColor = RoseDanger),
+          modifier = Modifier.heightIn(min = 48.dp).testTag("delete_account_confirm_button"),
+        ) {
+          Text(VuzStrings.t(language, "Xóa vĩnh viễn", "Delete Forever"))
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showDeleteAccountConfirm = false }, modifier = Modifier.heightIn(min = 48.dp)) {
+          Text(VuzStrings.t(language, "Hủy", "Cancel"))
+        }
       },
     )
   }

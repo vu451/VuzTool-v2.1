@@ -50,7 +50,7 @@ fun LicensePaymentScreen(
   var selectedPayMethod by remember { mutableStateOf("BANK_TRANSFER") }
   var showLegalDialog by remember { mutableStateOf(false) }
   var legalTab by remember { mutableStateOf(LegalTab.TERMS) }
-  val vndFmt = remember { NumberFormat.getNumberInstance(Locale("vi", "VN")) }
+  val vndFmt = remember { NumberFormat.getNumberInstance(Locale.forLanguageTag("vi-VN")) }
   val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
 
   val visiblePlans = remember(plans) {

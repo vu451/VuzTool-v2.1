@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -103,7 +104,7 @@ fun EverydayLifeUtilityCard(
   var discountRaw by remember { mutableStateOf("10") }
   var tipRaw by remember { mutableStateOf("0") }
   var peopleCount by remember { mutableIntStateOf(2) }
-  val numFmt = remember { NumberFormat.getNumberInstance(Locale.US) }
+  val numFmt = remember { NumberFormat.getNumberInstance(Locale.forLanguageTag("vi-VN")) }
 
   LaunchedEffect(sosActive) {
     if (!sosActive) return@LaunchedEffect
@@ -192,8 +193,8 @@ fun EverydayLifeUtilityCard(
           },
           enabled = hasFlash,
           colors = ButtonDefaults.buttonColors(
-            containerColor = if (torchOn) NeonCyan else SurfaceElevated,
-            contentColor = if (torchOn) ObsidianBg else TextPrimary,
+            containerColor = if (torchOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = if (torchOn) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
           ),
           modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("everyday_torch_toggle_button"),
         ) {
@@ -234,7 +235,7 @@ fun EverydayLifeUtilityCard(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          Icon(Icons.Filled.ReceiptLong, contentDescription = null, tint = ElectricPurple)
+          Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null, tint = ElectricPurple)
           Text(
             text = VuzStrings.t(language, "Chia hóa đơn & Giảm giá", "Bill Splitter & Discount"),
             style = MaterialTheme.typography.titleMedium,
@@ -302,9 +303,9 @@ fun EverydayLifeUtilityCard(
 
       Spacer(Modifier.height(10.dp))
       Surface(
-        color = ObsidianBg,
+        color = MaterialTheme.colorScheme.surfaceVariant,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, SurfaceBorder),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth(),
       ) {
         Row(

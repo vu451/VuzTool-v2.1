@@ -16,6 +16,16 @@ import java.time.LocalDate
 
 private val Context.vuzPrefs by preferencesDataStore(name = "vuz_tool_prefs")
 
+enum class AppMode(val code: String) {
+  NORMAL("normal"),
+  DEVELOPER("developer");
+
+  companion object {
+    fun fromCode(code: String?): AppMode =
+      entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: NORMAL
+  }
+}
+
 data class SystemSettingsState(
   val language: AppLanguage = AppLanguage.VI,
   val currentSessionToken: String = "",
@@ -45,6 +55,15 @@ data class SystemSettingsState(
   val clipboardHistoryRaw: String = "",
   val maxSeenClockMs: Long = 0L,
   val selectedThemePackId: String = "default_obsidian",
+  val selectedThemeMode: String = "dark",
+  val dismissedUpdateVersionCode: Long = 0L,
+  val aiConsentAccepted: Boolean = false,
+  val appMode: AppMode = AppMode.NORMAL,
+  val remoteConfigPayloadJson: String = "",
+  val remoteConfigSignatureB64: String = "",
+  val remoteConfigVersion: Long = 0L,
+  val remoteConfigLastSyncAt: Long = 0L,
+  val trustedBackendPublicKeyHex: String = "",
 )
 
 class AppPreferences(private val context: Context) {
@@ -81,6 +100,15 @@ class AppPreferences(private val context: Context) {
     val CLIPBOARD_HIST = stringPreferencesKey("clipboard_history_raw")
     val MAX_SEEN_CLOCK_MS = longPreferencesKey("max_seen_clock_ms")
     val SELECTED_THEME_PACK_ID = stringPreferencesKey("selected_theme_pack_id")
+    val SELECTED_THEME_MODE = stringPreferencesKey("selected_theme_mode")
+    val DISMISSED_UPDATE_CODE = longPreferencesKey("dismissed_update_version_code")
+    val AI_CONSENT_ACCEPTED = booleanPreferencesKey("ai_consent_accepted")
+    val APP_MODE = stringPreferencesKey("app_mode")
+    val REMOTE_CFG_PAYLOAD = stringPreferencesKey("remote_config_payload_b64")
+    val REMOTE_CFG_SIG = stringPreferencesKey("remote_config_signature_b64")
+    val REMOTE_CFG_VER = longPreferencesKey("remote_config_version")
+    val REMOTE_CFG_SYNC_AT = longPreferencesKey("remote_config_last_sync_at")
+    val TRUSTED_BACKEND_PUB_HEX = stringPreferencesKey("trusted_backend_public_key_hex")
   }
 
   val settingsFlow: Flow<SystemSettingsState> = context.vuzPrefs.data.map { p ->
@@ -117,6 +145,15 @@ class AppPreferences(private val context: Context) {
       clipboardHistoryRaw = p[Keys.CLIPBOARD_HIST] ?: "",
       maxSeenClockMs = p[Keys.MAX_SEEN_CLOCK_MS] ?: 0L,
       selectedThemePackId = p[Keys.SELECTED_THEME_PACK_ID] ?: "default_obsidian",
+      selectedThemeMode = p[Keys.SELECTED_THEME_MODE] ?: "dark",
+      dismissedUpdateVersionCode = p[Keys.DISMISSED_UPDATE_CODE] ?: 0L,
+      aiConsentAccepted = p[Keys.AI_CONSENT_ACCEPTED] ?: false,
+      appMode = AppMode.fromCode(p[Keys.APP_MODE]),
+      remoteConfigPayloadJson = p[Keys.REMOTE_CFG_PAYLOAD] ?: "",
+      remoteConfigSignatureB64 = p[Keys.REMOTE_CFG_SIG] ?: "",
+      remoteConfigVersion = p[Keys.REMOTE_CFG_VER] ?: 0L,
+      remoteConfigLastSyncAt = p[Keys.REMOTE_CFG_SYNC_AT] ?: 0L,
+      trustedBackendPublicKeyHex = p[Keys.TRUSTED_BACKEND_PUB_HEX] ?: "",
     )
   }
 
@@ -174,19 +211,21 @@ class AppPreferences(private val context: Context) {
   suspend fun tryConsumeFirebaseAiQuota(
     isProUser: Boolean,
     todayDate: String = LocalDate.now().toString(),
+    dailyLimitOverride: Int = FREE_FIREBASE_AI_DAILY_LIMIT,
   ): Pair<Boolean, Int> {
     if (isProUser) return true to Int.MAX_VALUE
+    val effectiveLimit = dailyLimitOverride.coerceAtLeast(0)
     var allowed = false
     var remaining = 0
     context.vuzPrefs.edit { prefs ->
       val prevDate = prefs[Keys.AI_FB_DAILY_DATE] ?: ""
       val current = if (prevDate == todayDate) (prefs[Keys.AI_FB_DAILY_COUNT] ?: 0) else 0
-      if (current < FREE_FIREBASE_AI_DAILY_LIMIT) {
+      if (current < effectiveLimit) {
         val next = current + 1
         prefs[Keys.AI_FB_DAILY_DATE] = todayDate
         prefs[Keys.AI_FB_DAILY_COUNT] = next
         allowed = true
-        remaining = (FREE_FIREBASE_AI_DAILY_LIMIT - next).coerceAtLeast(0)
+        remaining = (effectiveLimit - next).coerceAtLeast(0)
       } else {
         prefs[Keys.AI_FB_DAILY_DATE] = todayDate
         prefs[Keys.AI_FB_DAILY_COUNT] = current
@@ -263,5 +302,43 @@ class AppPreferences(private val context: Context) {
 
   suspend fun setSelectedThemePackId(packId: String) {
     context.vuzPrefs.edit { it[Keys.SELECTED_THEME_PACK_ID] = packId.ifBlank { "default_obsidian" } }
+  }
+
+  suspend fun setThemeMode(mode: String) {
+    context.vuzPrefs.edit { it[Keys.SELECTED_THEME_MODE] = mode.ifBlank { "dark" } }
+  }
+
+  suspend fun setDismissedUpdateVersionCode(versionCode: Long) {
+    context.vuzPrefs.edit { it[Keys.DISMISSED_UPDATE_CODE] = versionCode.coerceAtLeast(0L) }
+  }
+
+  suspend fun setAiConsentAccepted(accepted: Boolean) {
+    context.vuzPrefs.edit { it[Keys.AI_CONSENT_ACCEPTED] = accepted }
+  }
+
+  suspend fun setAppMode(mode: AppMode) {
+    context.vuzPrefs.edit { it[Keys.APP_MODE] = mode.code }
+  }
+
+  suspend fun setTrustedBackendPublicKeyHex(hex: String) {
+    context.vuzPrefs.edit { it[Keys.TRUSTED_BACKEND_PUB_HEX] = hex.trim() }
+  }
+
+  suspend fun saveVerifiedRemoteConfig(
+    payloadB64: String,
+    signatureB64: String,
+    configVersion: Long,
+    syncedAt: Long,
+  ) {
+    context.vuzPrefs.edit {
+      it[Keys.REMOTE_CFG_PAYLOAD] = payloadB64
+      it[Keys.REMOTE_CFG_SIG] = signatureB64
+      it[Keys.REMOTE_CFG_VER] = configVersion
+      it[Keys.REMOTE_CFG_SYNC_AT] = syncedAt
+    }
+  }
+
+  suspend fun clearAllPreferences() {
+    context.vuzPrefs.edit { it.clear() }
   }
 }

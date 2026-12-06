@@ -10,8 +10,10 @@ import json
 import os
 import re
 import secrets
+import struct
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -34,10 +36,75 @@ ADMIN_PERMISSIONS = (
     "codes.manage",
     "ota.manage",
     "audit.view",
+    "config.manage",
+    "flags.manage",
+    "ai.manage",
 )
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.]{3,32}$")
 RESERVED_USERNAMES = {"root", "system", "administrator", "null", "undefined"}
+
+
+def generate_totp_secret(length_bytes: int = 20) -> str:
+    raw = secrets.token_bytes(max(10, length_bytes))
+    return base64.b32encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_base32_secret(secret_b32: str) -> bytes:
+    clean = re.sub(r"[\s\-]+", "", secret_b32.strip().upper())
+    if not clean:
+        raise ValueError("Empty TOTP secret")
+    pad = "=" * ((8 - len(clean) % 8) % 8)
+    return base64.b32decode(clean + pad, casefold=True)
+
+
+def totp_code(
+    secret_b32: str,
+    for_time: Optional[int] = None,
+    step_seconds: int = 30,
+    digits: int = 6,
+) -> str:
+    key = _decode_base32_secret(secret_b32)
+    ts = int(time.time()) if for_time is None else int(for_time)
+    counter = ts // step_seconds
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    binary = (
+        ((digest[offset] & 0x7F) << 24)
+        | ((digest[offset + 1] & 0xFF) << 16)
+        | ((digest[offset + 2] & 0xFF) << 8)
+        | (digest[offset + 3] & 0xFF)
+    )
+    return str(binary % (10 ** digits)).zfill(digits)
+
+
+def verify_totp(
+    secret_b32: str,
+    code: str,
+    window: int = 1,
+    for_time: Optional[int] = None,
+    step_seconds: int = 30,
+) -> bool:
+    clean_code = re.sub(r"[\s\-]+", "", str(code or "").strip())
+    if not clean_code.isdigit() or len(clean_code) != 6 or not secret_b32.strip():
+        return False
+    ts = int(time.time()) if for_time is None else int(for_time)
+    try:
+        for delta in range(-window, window + 1):
+            expected = totp_code(secret_b32, for_time=ts + delta * step_seconds, step_seconds=step_seconds)
+            if hmac.compare_digest(expected, clean_code):
+                return True
+        return False
+    except Exception:
+        return False
+
+
+def totp_provisioning_uri(secret_b32: str, username: str, issuer: str = "KimVuAdmin") -> str:
+    clean_sec = re.sub(r"[\s\-]+", "", secret_b32.strip().upper())
+    label = urllib.parse.quote(f"{issuer}:{username}")
+    q_issuer = urllib.parse.quote(issuer)
+    return f"otpauth://totp/{label}?secret={clean_sec}&issuer={q_issuer}&digits=6&period=30"
 
 
 def b64u_encode(raw: bytes) -> str:

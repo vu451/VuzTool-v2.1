@@ -29,10 +29,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.core.config.FeatureGate
+import com.example.data.local.AppMode
 import com.example.data.local.PluginEntity
 import com.example.data.local.ToolConfigEntity
 import com.example.data.local.ToolHistoryEntity
 import com.example.data.model.*
+import com.example.security.DistributionPolicy
 import com.example.tools.*
 import com.example.ui.ToolRunUiState
 import com.example.ui.components.*
@@ -45,6 +48,7 @@ private enum class ToolCenterTab { TOOLS, PLUGINS, HISTORY, PERMISSIONS }
 @Composable
 fun ToolCenterScreen(
   language: AppLanguage,
+  appMode: AppMode = AppMode.NORMAL,
   toolConfigs: List<ToolConfigEntity>,
   history: List<ToolHistoryEntity>,
   plugins: List<PluginEntity>,
@@ -83,6 +87,12 @@ fun ToolCenterScreen(
   var activeTool by remember { mutableStateOf<ToolDefinition?>(null) }
   var proLockPromptTool by remember { mutableStateOf<ToolDefinition?>(null) }
 
+  LaunchedEffect(appMode) {
+    if (appMode == AppMode.NORMAL && subTab != ToolCenterTab.TOOLS) {
+      subTab = ToolCenterTab.TOOLS
+    }
+  }
+
   LaunchedEffect(selectedToolToOpen) {
     if (selectedToolToOpen != null) {
       if (selectedToolToOpen.minTier != PlanType.FREE && !isProUser) {
@@ -101,9 +111,13 @@ fun ToolCenterScreen(
     }
   }
 
+  val baseTools = remember(appMode) { FeatureGate.visibleTools(ToolDefinitions.allTools, appMode) }
+  val visibleCategories = remember(baseTools) {
+    ToolCategory.entries.filter { cat -> baseTools.any { it.category == cat } }
+  }
   val configMap = remember(toolConfigs) { toolConfigs.associateBy { it.toolId } }
-  val filteredTools = remember(searchQuery, selectedCategory, onlyFavorites, configMap, language) {
-    ToolDefinitions.allTools.filter { tool ->
+  val filteredTools = remember(baseTools, searchQuery, selectedCategory, onlyFavorites, configMap, language) {
+    baseTools.filter { tool ->
       val cfg = configMap[tool.id]
       val matchesCat = selectedCategory == null || tool.category == selectedCategory
       val matchesFav = !onlyFavorites || (cfg?.isFavorite == true)
@@ -120,28 +134,30 @@ fun ToolCenterScreen(
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .background(ObsidianBg)
+      .background(MaterialTheme.colorScheme.background)
       .padding(horizontal = 16.dp),
   ) {
     Spacer(Modifier.height(8.dp))
-    val totalTools = ToolDefinitions.allTools.size
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-      val tabs = listOf(
-        ToolCenterTab.TOOLS to VuzStrings.t(language, "$totalTools Công cụ", "$totalTools Tools"),
-        ToolCenterTab.PLUGINS to VuzStrings.t(language, "Plugin Store", "Plugin Store"),
-        ToolCenterTab.HISTORY to VuzStrings.t(language, "Lịch sử", "History"),
-        ToolCenterTab.PERMISSIONS to VuzStrings.t(language, "Quyền", "Perms"),
-      )
-      tabs.forEachIndexed { idx, (item, label) ->
-        SegmentedButton(
-          selected = subTab == item,
-          onClick = { subTab = item },
-          shape = SegmentedButtonDefaults.itemShape(index = idx, count = tabs.size),
-          label = { Text(label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+    val totalTools = baseTools.size
+    if (appMode == AppMode.DEVELOPER) {
+      SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+        val tabs = listOf(
+          ToolCenterTab.TOOLS to VuzStrings.t(language, "$totalTools Công cụ", "$totalTools Tools"),
+          ToolCenterTab.PLUGINS to VuzStrings.t(language, "Plugin Store", "Plugin Store"),
+          ToolCenterTab.HISTORY to VuzStrings.t(language, "Lịch sử", "History"),
+          ToolCenterTab.PERMISSIONS to VuzStrings.t(language, "Quyền", "Perms"),
         )
+        tabs.forEachIndexed { idx, (item, label) ->
+          SegmentedButton(
+            selected = subTab == item,
+            onClick = { subTab = item },
+            shape = SegmentedButtonDefaults.itemShape(index = idx, count = tabs.size),
+            label = { Text(label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+          )
+        }
       }
+      Spacer(Modifier.height(10.dp))
     }
-    Spacer(Modifier.height(10.dp))
 
     when (subTab) {
       ToolCenterTab.TOOLS -> {
@@ -156,7 +172,15 @@ fun ToolCenterScreen(
               }
             }
           },
-          placeholder = { Text(VuzStrings.t(language, "Tìm trong $totalTools công cụ...", "Search $totalTools tools...")) },
+          placeholder = {
+            Text(
+              if (appMode == AppMode.NORMAL) {
+                VuzStrings.t(language, "Tìm trong $totalTools công cụ thiết yếu...", "Search $totalTools essential tools...")
+              } else {
+                VuzStrings.t(language, "Tìm trong $totalTools công cụ...", "Search $totalTools tools...")
+              },
+            )
+          },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("tool_search_input"),
         )
@@ -177,7 +201,7 @@ fun ToolCenterScreen(
               label = { Text(VuzStrings.t(language, "Yêu thích", "Favorites")) },
             )
           }
-          items(ToolCategory.entries) { cat ->
+          items(visibleCategories) { cat ->
             FilterChip(
               selected = selectedCategory == cat,
               onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
@@ -190,6 +214,25 @@ fun ToolCenterScreen(
           verticalArrangement = Arrangement.spacedBy(10.dp),
           contentPadding = PaddingValues(bottom = 20.dp),
         ) {
+          if (filteredTools.isEmpty()) {
+            item {
+              EmptyState(
+                icon = Icons.Filled.SearchOff,
+                title = VuzStrings.t(language, "Không tìm thấy công cụ", "No matching tools"),
+                message = VuzStrings.t(
+                  language,
+                  "Thử từ khóa khác hoặc đặt lại bộ lọc danh mục.",
+                  "Try another keyword or clear your category filter.",
+                ),
+                actionLabel = VuzStrings.t(language, "Xóa bộ lọc", "Clear filters"),
+                onAction = {
+                  searchQuery = ""
+                  selectedCategory = null
+                  onlyFavorites = false
+                },
+              )
+            }
+          }
           items(filteredTools, key = { it.id }) { tool ->
             val cfg = configMap[tool.id]
             val enabled = cfg?.isEnabled ?: true
@@ -216,12 +259,14 @@ fun ToolCenterScreen(
                     text = if (language == AppLanguage.VI) tool.category.labelVi else tool.category.labelEn,
                     color = NeonCyan,
                   )
-                  RiskBadge(risk = tool.risk, lang = language)
-                  if (tool.minTier != PlanType.FREE) {
-                    NeonBadge(
-                      text = if (isLocked) "PRO 🔒" else "PRO",
-                      color = ElectricPurple,
-                    )
+                  if (appMode == AppMode.DEVELOPER) {
+                    RiskBadge(risk = tool.risk, lang = language)
+                    if (tool.minTier != PlanType.FREE) {
+                      NeonBadge(
+                        text = if (isLocked) "PRO 🔒" else "PRO",
+                        color = ElectricPurple,
+                      )
+                    }
                   }
                   if (!enabled) {
                     NeonBadge(text = "DISABLED", color = RoseDanger)
@@ -249,18 +294,20 @@ fun ToolCenterScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
               )
-              Spacer(Modifier.height(6.dp))
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Text(text = tool.id, style = MaterialTheme.typography.labelSmall, color = TextMuted)
-                Text(
-                  text = "${cfg?.runCount ?: 0} ${VuzStrings.t(language, "lượt chạy", "runs")}",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = NeonCyanDim,
-                )
+              if (appMode == AppMode.DEVELOPER) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(text = tool.id, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                  Text(
+                    text = "${cfg?.runCount ?: 0} ${VuzStrings.t(language, "lượt chạy", "runs")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NeonCyanDim,
+                  )
+                }
               }
             }
           }
@@ -295,9 +342,15 @@ fun ToolCenterScreen(
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
           if (history.isEmpty()) {
             item {
-              CyberCard {
-                Text(VuzStrings.t(language, "Chưa có lịch sử thực thi công cụ.", "No tool execution history yet."), color = TextSecondary)
-              }
+              EmptyState(
+                icon = Icons.Filled.History,
+                title = VuzStrings.t(language, "Chưa có lịch sử chạy", "No execution history"),
+                message = VuzStrings.t(
+                  language,
+                  "Các công cụ bạn chạy sẽ được lưu tóm tắt tại đây.",
+                  "Tools you run will appear here for quick reference.",
+                ),
+              )
             }
           } else {
             items(history, key = { it.id }) { h ->
@@ -784,6 +837,7 @@ private fun PluginManagerView(
             }
           } else {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              val isStoreBlockedApk = item.pluginType == VuzPluginType.APK && !DistributionPolicy.allowThirdPartyApkInstallers
               Button(
                 onClick = {
                   if (item.permissions.isNotEmpty()) {
@@ -792,12 +846,13 @@ private fun PluginManagerView(
                     onInstallSignedPlugin(item)
                   }
                 },
-                enabled = !isScriptNext,
+                enabled = !isScriptNext && !isStoreBlockedApk,
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("install_signed_${item.id}"),
               ) {
                 Text(
                   when {
                     isScriptNext -> VuzStrings.t(language, "Mở ở cổng sau", "Next Gate")
+                    isStoreBlockedApk -> VuzStrings.t(language, "Chỉ bản Direct APK", "Direct APK Only")
                     item.pluginType == VuzPluginType.APK -> VuzStrings.t(language, "Tải HTTPS & Cài APK", "Download & Install APK")
                     item.pluginType == VuzPluginType.THEME -> VuzStrings.t(language, "Cài & Áp dụng Theme", "Install & Apply Theme")
                     else -> VuzStrings.t(language, "Cài đặt", "Install")

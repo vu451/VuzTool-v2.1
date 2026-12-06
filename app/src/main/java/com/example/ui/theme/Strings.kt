@@ -30,12 +30,12 @@ object VuzStrings {
     if (lang == AppLanguage.VI) vi else en
 
   // Navigation tabs (resolved from strings.xml / values-en/strings.xml when Context initialized)
-  fun navHome(l: AppLanguage) = res(l, R.string.nav_home, "Tổng quan", "Dashboard")
+  fun navHome(l: AppLanguage) = res(l, R.string.nav_home, "Trang chủ", "Home")
   fun navDaily(l: AppLanguage) = res(l, R.string.nav_daily, "Hằng ngày", "Daily")
   fun navTools(l: AppLanguage) = res(l, R.string.nav_tools, "Công cụ", "Tools")
-  fun navAi(l: AppLanguage) = res(l, R.string.nav_ai, "Trợ lý AI", "AI Hub")
-  fun navProfile(l: AppLanguage) = res(l, R.string.nav_profile, "Tài khoản", "Profile")
-  fun navDevStudio(l: AppLanguage) = res(l, R.string.nav_dev_studio, "Dev Studio & Quyền", "Dev Studio & Power")
+  fun navAi(l: AppLanguage) = res(l, R.string.nav_ai, "AI", "AI")
+  fun navProfile(l: AppLanguage) = res(l, R.string.nav_profile, "Tôi", "Me")
+  fun navDevStudio(l: AppLanguage) = res(l, R.string.nav_dev_studio, "Dev", "Dev")
   fun navCategories(l: AppLanguage) = res(l, R.string.nav_categories, "Danh mục", "Categories")
   fun navOnline(l: AppLanguage) = res(l, R.string.nav_online, "Trực tuyến", "Online")
   fun navLicenses(l: AppLanguage) = res(l, R.string.nav_licenses, "Giấy phép", "Licenses")

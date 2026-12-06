@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -380,7 +381,7 @@ fun OnlineCenterScreen(
             CyberCard(accentColor = ElectricPurple) {
               Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                  Icon(Icons.Filled.Send, contentDescription = null, tint = ElectricPurple)
+                  Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
                   Text(VuzStrings.t(language, "Kết nối Bot Telegram & Webhook", "Telegram Bot & HTTPS Webhook"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                 }
                 NeonBadge("AES-GCM", EmeraldSuccess)

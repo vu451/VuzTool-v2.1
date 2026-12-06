@@ -15,7 +15,10 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,35 +66,35 @@ fun OnboardingScreen(
 ) {
   val pages = listOf(
     OnboardingPage(
-      badge = "DAILY + 74 TOOLS",
-      titleVi = "Tiện ích & 74 công cụ",
-      titleEn = "Daily & 74 Pro Tools",
-      descVi = "Ghi chú, việc làm, chi tiêu, đèn pin, chia bill và QR trong một ứng dụng.",
-      descEn = "Notes, to-dos, budget, flashlight, bill splitter, and QR in one workspace.",
-      highlightsVi = listOf("Kho ghi chú AES-GCM", "Ngân sách, Lịch & Nhắc việc", "Quét QR, Đèn pin & Máy tính"),
-      highlightsEn = listOf("AES-GCM Vault Notes", "Budget, Calendar & Reminders", "QR Scanner, Torch & Calc"),
+      badge = "EVERYDAY UTILITIES",
+      titleVi = "Tiện ích cá nhân thông minh",
+      titleEn = "Smart Daily Workspace",
+      descVi = "Ghi chú, việc làm, chi tiêu, đèn pin, chia hóa đơn và quét QR trong một ứng dụng gọn gàng.",
+      descEn = "Notes, to-dos, budget, flashlight, bill splitter, and QR scanner in one clean app.",
+      highlightsVi = listOf("Ghi chú & Việc làm hằng ngày", "Quản lý thu chi & Nhắc việc", "Quét QR, Đèn pin & Máy tính"),
+      highlightsEn = listOf("Daily Notes & To-do lists", "Monthly Budget & Reminders", "QR Scanner, Torch & Calc"),
       icon = Icons.Filled.Widgets,
       accent = NeonCyan,
     ),
     OnboardingPage(
-      badge = "OFFLINE + ONLINE",
-      titleVi = "Chạy mượt cả Offline",
-      titleEn = "Offline-First & Online",
-      descVi = "Lưu cục bộ bằng Room. Kết nối mạng để đo tốc độ và tra cứu.",
-      descEn = "Stored locally via Room. Test speed and inspect network online.",
-      highlightsVi = listOf("Nhận diện Wi-Fi / 4G", "Chế độ Tiết kiệm dữ liệu", "Không quảng cáo"),
-      highlightsEn = listOf("Wi-Fi / Cellular status", "Data Saver mode", "Zero ads"),
+      badge = "OFFLINE-FIRST",
+      titleVi = "Chạy mượt cả khi ngoại tuyến",
+      titleEn = "Smooth Even Offline",
+      descVi = "Dữ liệu lưu an toàn trên thiết bị. Tự động tối ưu khi dùng 4G/5G và hoàn toàn không quảng cáo.",
+      descEn = "Stored safely on your device. Data Saver friendly on mobile networks and zero ads.",
+      highlightsVi = listOf("Tự nhận diện Wi-Fi / 4G", "Chế độ Tiết kiệm dữ liệu", "Hoàn toàn không quảng cáo"),
+      highlightsEn = listOf("Wi-Fi / Cellular aware", "Built-in Data Saver mode", "Zero ads"),
       icon = Icons.Filled.CloudSync,
       accent = ElectricPurple,
     ),
     OnboardingPage(
-      badge = "FIREBASE + AI",
-      titleVi = "Đồng bộ & Trợ lý AI",
-      titleEn = "Sync & AI Assistant",
-      descVi = "Đăng nhập Google để đồng bộ, hoặc dùng AI ngay không cần khóa.",
-      descEn = "Google Sign-In for cloud sync, plus zero-key Firebase AI.",
-      highlightsVi = listOf("Dùng không cần đăng nhập", "Firebase AI & BYOK", "Xuất / Xóa dữ liệu 1 chạm"),
-      highlightsEn = listOf("Guest Offline ready", "Firebase AI & BYOK", "1-tap JSON Export & Wipe"),
+      badge = "SMART AI & SYNC",
+      titleVi = "Trợ lý AI thông minh & Đồng bộ",
+      titleEn = "Smart AI & Secure Sync",
+      descVi = "Dùng ngay không cần đăng nhập, hoặc đăng nhập Google để đồng bộ dữ liệu an toàn.",
+      descEn = "Start immediately as a guest, or sign in with Google to keep everything synced.",
+      highlightsVi = listOf("Dùng ngay không cần đăng nhập", "Hỏi đáp AI miễn phí hằng ngày", "Xuất & Xóa dữ liệu 1 chạm"),
+      highlightsEn = listOf("Ready without sign-in", "Daily free AI assistant", "1-tap Export & Wipe"),
       icon = Icons.Filled.AutoAwesome,
       accent = EmeraldSuccess,
     ),
@@ -99,6 +102,7 @@ fun OnboardingScreen(
 
   val pagerState = rememberPagerState(pageCount = { pages.size })
   val scope = rememberCoroutineScope()
+  var showLegalDialog by remember { mutableStateOf(false) }
   val infiniteTransition = rememberInfiniteTransition(label = "onboarding_pulse")
   val iconScale by infiniteTransition.animateFloat(
     initialValue = 0.95f,
@@ -276,6 +280,24 @@ fun OnboardingScreen(
       modifier = Modifier
         .widthIn(max = 560.dp)
         .testTag("onboarding_primary_button"),
+    )
+    TextButton(
+      onClick = { showLegalDialog = true },
+      modifier = Modifier.heightIn(min = 48.dp).testTag("onboarding_legal_button"),
+    ) {
+      Text(
+        text = VuzStrings.t(language, "Điều khoản, Quyền riêng tư & Nghị định 13/2023", "Terms, Privacy & Data Safety"),
+        style = MaterialTheme.typography.labelMedium,
+        color = TextSecondary,
+      )
+    }
+  }
+
+  if (showLegalDialog) {
+    LegalAndSupportDialog(
+      language = language,
+      initialTab = LegalTab.PRIVACY,
+      onDismiss = { showLegalDialog = false },
     )
   }
 }

@@ -34,10 +34,13 @@ import androidx.fragment.app.FragmentActivity
 import com.example.data.local.PomodoroSessionEntity
 import com.example.data.local.VaultEntryEntity
 import com.example.data.model.AppLanguage
+import android.provider.Settings
+import com.example.security.ClipboardSafetyHelper
 import com.example.security.CryptoVault
 import com.example.tools.ReminderNotifier
 import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonBadge
+import com.example.ui.components.SensitiveScreenEffect
 import com.example.ui.components.TerminalOutputBox
 import com.example.ui.theme.*
 import kotlinx.coroutines.delay
@@ -314,12 +317,21 @@ fun PasswordVaultCard(
     val bm = BiometricManager.from(context)
     bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS
   }
-  var vaultUnlocked by remember { mutableStateOf(!canUseBiometric) }
+  var vaultUnlocked by remember { mutableStateOf(false) }
+  var showNoLockWarning by remember { mutableStateOf(false) }
   var search by remember { mutableStateOf("") }
   var selectedCat by remember { mutableStateOf("ALL") }
   var showEditor by remember { mutableStateOf(false) }
   var editing by remember { mutableStateOf<VaultEntryEntity?>(null) }
   val revealedIds = remember { mutableStateMapOf<String, Boolean>() }
+
+  SensitiveScreenEffect(enabled = vaultUnlocked)
+  DisposableEffect(Unit) {
+    onDispose {
+      vaultUnlocked = false
+      revealedIds.clear()
+    }
+  }
 
   val filtered = remember(entries, search, selectedCat) {
     entries.filter { e ->
@@ -365,38 +377,69 @@ fun PasswordVaultCard(
       }
 
       if (!vaultUnlocked) {
-        Button(
-          onClick = {
-            val act = context.findFragmentActivity()
-            if (act == null) {
-              vaultUnlocked = true
-            } else {
-              val executor = ContextCompat.getMainExecutor(context)
-              val prompt = BiometricPrompt(
-                act,
-                executor,
-                object : BiometricPrompt.AuthenticationCallback() {
-                  override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    vaultUnlocked = true
-                  }
-                  override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    onShowBanner("Xác thực sinh trắc: $errString")
-                  }
+        if (!canUseBiometric) {
+          Text(
+            text = VuzStrings.t(
+              language,
+              "Thiết bị chưa bật khóa màn hình (PIN/Vân tay). Khuyên bạn bật khóa thiết bị trước khi mở Két mật khẩu.",
+              "Device screen lock (PIN/Biometric) is disabled. Enable a screen lock in Android Settings to protect your Vault.",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = AmberWarning,
+          )
+          Spacer(Modifier.height(8.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+              onClick = {
+                runCatching {
+                  context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
-              )
-              val info = BiometricPrompt.PromptInfo.Builder()
-                .setTitle(VuzStrings.t(language, "Mở khóa Két Mật Khẩu", "Unlock Password Vault"))
-                .setSubtitle(VuzStrings.t(language, "Xác thực vân tay / PIN thiết bị", "Verify fingerprint or device PIN"))
-                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
-                .build()
-              prompt.authenticate(info)
+              },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) {
+              Text(VuzStrings.t(language, "Cài đặt khóa máy", "Device Security"), maxLines = 1)
             }
-          },
-          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("unlock_vault_biometric_button"),
-        ) {
-          Icon(Icons.Filled.Fingerprint, contentDescription = null)
-          Spacer(Modifier.width(6.dp))
-          Text(VuzStrings.t(language, "Mở khóa bằng Sinh trắc / PIN", "Unlock with Biometric / PIN"))
+            OutlinedButton(
+              onClick = { showNoLockWarning = true },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("unlock_vault_biometric_button"),
+            ) {
+              Text(VuzStrings.t(language, "Mở tạm", "Open Anyway"), maxLines = 1)
+            }
+          }
+        } else {
+          Button(
+            onClick = {
+              val act = context.findFragmentActivity()
+              if (act == null) {
+                onShowBanner(VuzStrings.t(language, "Không thể khởi chạy xác thực sinh trắc trên màn hình này.", "Cannot launch biometric prompt in this context."))
+              } else {
+                val executor = ContextCompat.getMainExecutor(context)
+                val prompt = BiometricPrompt(
+                  act,
+                  executor,
+                  object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                      vaultUnlocked = true
+                    }
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                      onShowBanner("Xác thực sinh trắc: $errString")
+                    }
+                  }
+                )
+                val info = BiometricPrompt.PromptInfo.Builder()
+                  .setTitle(VuzStrings.t(language, "Mở khóa Két Mật Khẩu", "Unlock Password Vault"))
+                  .setSubtitle(VuzStrings.t(language, "Xác thực vân tay / PIN thiết bị", "Verify fingerprint or device PIN"))
+                  .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                  .build()
+                prompt.authenticate(info)
+              }
+            },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("unlock_vault_biometric_button"),
+          ) {
+            Icon(Icons.Filled.Fingerprint, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text(VuzStrings.t(language, "Mở khóa bằng Sinh trắc / PIN", "Unlock with Biometric / PIN"))
+          }
         }
       } else {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -411,7 +454,7 @@ fun PasswordVaultCard(
             onClick = { editing = null; showEditor = true },
             modifier = Modifier.heightIn(min = 52.dp).testTag("add_vault_entry_button"),
           ) {
-            Icon(Icons.Filled.Add, contentDescription = null)
+            Icon(Icons.Filled.Add, contentDescription = VuzStrings.t(language, "Thêm mật khẩu", "Add secret"))
           }
         }
         Spacer(Modifier.height(8.dp))
@@ -421,17 +464,29 @@ fun PasswordVaultCard(
           }
         }
         Spacer(Modifier.height(6.dp))
-        OutlinedButton(
-          onClick = {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("", ""))
-            onShowBanner(VuzStrings.t(language, "Đã xóa sạch Clipboard an toàn.", "Clipboard sanitized."))
-          },
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(6.dp))
-          Text(VuzStrings.t(language, "Xóa sạch Clipboard", "Clear Clipboard"))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+          OutlinedButton(
+            onClick = {
+              ClipboardSafetyHelper.clearNow(context)
+              onShowBanner(VuzStrings.t(language, "Đã xóa sạch Clipboard an toàn.", "Clipboard sanitized."))
+            },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+          ) {
+            Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(VuzStrings.t(language, "Xóa Clipboard", "Clear Clip"), maxLines = 1)
+          }
+          OutlinedButton(
+            onClick = {
+              vaultUnlocked = false
+              revealedIds.clear()
+            },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("lock_vault_button"),
+          ) {
+            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(VuzStrings.t(language, "Khóa", "Lock"), maxLines = 1)
+          }
         }
       }
     }
@@ -477,9 +532,14 @@ fun PasswordVaultCard(
               OutlinedButton(
                 onClick = {
                   val secret = decryptSecret(e)
-                  val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                  cm.setPrimaryClip(ClipData.newPlainText("kimvu_vault_secret", secret))
-                  onShowBanner(VuzStrings.t(language, "Đã sao chép mật khẩu (nhớ xóa Clipboard sau khi dán).", "Secret copied (clear clipboard after use)."))
+                  ClipboardSafetyHelper.copySensitive(context, "kimvu_vault_secret", secret, clearAfterMs = 30_000L)
+                  onShowBanner(
+                    VuzStrings.t(
+                      language,
+                      "Đã sao chép mật khẩu (ẩn nhạy cảm & tự xóa sau 30 giây).",
+                      "Secret copied (sensitive flag, auto-clears in 30s).",
+                    )
+                  )
                 },
                 modifier = Modifier.weight(1f),
               ) {
@@ -496,6 +556,36 @@ fun PasswordVaultCard(
         }
       }
     }
+  }
+
+  if (showNoLockWarning) {
+    AlertDialog(
+      onDismissRequest = { showNoLockWarning = false },
+      containerColor = SurfaceDark,
+      title = { Text(VuzStrings.t(language, "Thiết bị chưa có khóa màn hình", "No Device Screen Lock"), color = AmberWarning) },
+      text = {
+        Text(
+          VuzStrings.t(
+            language,
+            "Máy chưa cài mã PIN hoặc sinh trắc học. Bất kỳ ai cầm máy đều có thể mở Két nếu bạn tiếp tục. Dữ liệu vẫn được mã hóa AES-256-GCM trong bộ nhớ ứng dụng.",
+            "No PIN or Biometric lock is configured on this device. Anyone with unlocked access to this phone could view the Vault if you continue.",
+          ),
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary,
+        )
+      },
+      confirmButton = {
+        Button(onClick = {
+          showNoLockWarning = false
+          vaultUnlocked = true
+        }) {
+          Text(VuzStrings.t(language, "Tôi hiểu & Mở khóa", "I Understand & Open"))
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showNoLockWarning = false }) { Text(VuzStrings.t(language, "Hủy", "Cancel")) }
+      },
+    )
   }
 
   if (showEditor) {

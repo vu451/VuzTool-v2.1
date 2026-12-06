@@ -82,4 +82,8 @@ class BotConnectorStore(private val context: Context) {
       webhookPreview = prefs[keyWebhookPreview].orEmpty(),
     )
   }
+
+  suspend fun clearAll() {
+    context.botConnectorStore.edit { it.clear() }
+  }
 }

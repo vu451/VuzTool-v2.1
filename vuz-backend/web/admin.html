@@ -18,15 +18,19 @@
   <main class="container">
     <section id="adminLogin" class="card" style="max-width:460px; margin:20px auto;">
       <h2>Admin / Super Admin Sign In</h2>
-      <p class="muted">Quản trị tách biệt hoàn toàn khỏi APK người dùng. Hỗ trợ duyệt Momo/VietQR, sửa giá gói, reset 2 thiết bị, plugin ký số & OTA.</p>
+      <p class="muted">Quản trị tách biệt hoàn toàn khỏi APK người dùng. Hỗ trợ 2FA TOTP, Remote Config ký số Ed25519, Feature Flags, duyệt Momo/VietQR & OTA.</p>
       <input id="adUser" placeholder="Super Admin / Admin username" />
       <input id="adPass" type="password" placeholder="Password" />
+      <div id="totpWrap" class="hidden">
+        <input id="adTotp" inputmode="numeric" maxlength="6" placeholder="Mã 2FA TOTP (6 chữ số)" />
+      </div>
       <button id="btnAdLogin" class="btn btn-violet" style="width:100%; justify-content:center;">Truy cập Web Admin</button>
     </section>
 
     <section id="adminApp" class="hidden">
       <div class="tabs">
         <button class="btn tab-btn active" data-tab="tOverview">Telemetry</button>
+        <button class="btn tab-btn" data-tab="tConfig">Remote Config & Flags</button>
         <button class="btn tab-btn" data-tab="tUsers">Users & 2-Device</button>
         <button class="btn tab-btn" data-tab="tPayments">Payments & Pricing</button>
         <button class="btn tab-btn" data-tab="tPlugins">Signed Plugins & OTA</button>
@@ -39,6 +43,110 @@
         <div class="card" style="margin-top:16px;">
           <h3>Realtime Telemetry Chart (SVG)</h3>
           <svg id="telemetrySvg" viewBox="0 0 600 130" style="width:100%; max-height:150px;"></svg>
+        </div>
+        <div class="card" style="margin-top:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <h3>Bảo mật 2 lớp Admin (2FA TOTP RFC 6238)</h3>
+            <span id="totpStatusBadge" class="badge">CHECKING</span>
+          </div>
+          <p class="muted" style="margin:6px 0 12px;">Khuyên bật 2FA cho Super Admin & Delegated Admin để bảo vệ điều khiển từ xa và OTA.</p>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <button id="btnSetup2fa" class="btn btn-violet">Khởi tạo 2FA Secret</button>
+            <input id="inp2faCode" inputmode="numeric" maxlength="6" placeholder="Nhập mã 6 số từ Authenticator" style="max-width:220px; margin:0;" />
+            <button id="btnEnable2fa" class="btn btn-primary">Xác nhận bật 2FA</button>
+            <button id="btnDisable2fa" class="btn btn-danger">Tắt 2FA</button>
+          </div>
+          <pre id="totpSetupOut" class="mono muted hidden" style="margin-top:10px; white-space:pre-wrap;"></pre>
+        </div>
+      </div>
+
+      <div id="tConfig" class="tab-panel hidden">
+        <div class="card" style="margin-bottom:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <div>
+              <h3>Cấu hình từ xa ký số Ed25519 (Remote Config & AI Policy)</h3>
+              <div class="muted" id="cfgVersionMeta">Version: -</div>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <select id="cfgEnv" style="width:auto; margin:0;">
+                <option value="production">production</option>
+                <option value="staging">staging</option>
+              </select>
+              <button id="btnPromoteConfig" class="btn btn-primary">Promote Staging → Production</button>
+            </div>
+          </div>
+          <div class="grid" style="margin-top:12px;">
+            <label style="display:flex; align-items:center; gap:8px;">
+              <input id="cfgDevAllowed" type="checkbox" style="width:auto; margin:0;" />
+              <span>Cho phép mở Developer Mode (Global)</span>
+            </label>
+            <label style="display:flex; align-items:center; gap:8px;">
+              <input id="cfgAiEnabled" type="checkbox" style="width:auto; margin:0;" />
+              <span>Bật Trợ lý AI (ai_enabled)</span>
+            </label>
+            <div>
+              <label class="muted" style="font-size:12px;">Model AI mặc định</label>
+              <input id="cfgAiModel" value="gemini-2.5-flash" placeholder="gemini-2.5-flash" />
+            </div>
+            <div>
+              <label class="muted" style="font-size:12px;">Quota AI miễn phí / ngày</label>
+              <input id="cfgAiQuota" type="number" value="20" min="0" max="5000" />
+            </div>
+          </div>
+          <label class="muted" style="font-size:12px;">Từ khóa AI bị chặn (phân tách bằng dấu phẩy hoặc xuống dòng)</label>
+          <textarea id="cfgBlockedKw" rows="2" placeholder="vd: exploit, keygen"></textarea>
+          <div class="grid">
+            <input id="cfgMaintMsg" placeholder="Thông báo bảo trì toàn app (để trống nếu bình thường)" />
+            <input id="cfgSaveNote" placeholder="Ghi chú thay đổi (cho lịch sử & rollback)" />
+          </div>
+          <button id="btnSaveConfig" class="btn btn-violet">Lưu & Ký số Remote Config</button>
+        </div>
+
+        <div class="grid">
+          <div class="card">
+            <h3>Feature Flags & Kill Switch</h3>
+            <div class="grid">
+              <input id="flKey" placeholder="flag_key (vd: ai_assistant)" />
+              <select id="flTarget">
+                <option value="all">all</option>
+                <option value="free">free</option>
+                <option value="pro">pro</option>
+                <option value="direct">direct</option>
+                <option value="store">store</option>
+              </select>
+              <input id="flMinVc" type="number" value="1" min="1" placeholder="min_version_code" />
+              <input id="flPct" type="number" value="100" min="0" max="100" placeholder="rollout_pct (0-100)" />
+              <input id="flRegion" value="ALL" placeholder="region (ALL / VN)" />
+              <input id="flDesc" placeholder="Mô tả flag" />
+            </div>
+            <div style="display:flex; gap:14px; flex-wrap:wrap; margin:8px 0 12px;">
+              <label style="display:inline-flex; align-items:center; gap:6px;"><input id="flEnabled" type="checkbox" checked style="width:auto; margin:0;" /> Enabled</label>
+              <label style="display:inline-flex; align-items:center; gap:6px;"><input id="flKill" type="checkbox" style="width:auto; margin:0;" /> Kill Switch (tắt khẩn cấp)</label>
+            </div>
+            <button id="btnSaveFlag" class="btn btn-primary">Lưu Feature Flag</button>
+            <div class="table-wrap" style="margin-top:12px;">
+              <table><thead><tr><th>Flag</th><th>State</th><th>Rollout</th><th>Target</th><th>Action</th></tr></thead><tbody id="tblFlags"></tbody></table>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Developer Mode theo User & Rollback 1 chạm</h3>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+              <input id="devOvUser" placeholder="Username" style="flex:1; min-width:140px; margin:0;" />
+              <select id="devOvAllow" style="width:auto; margin:0;">
+                <option value="true">Cho phép Dev Mode</option>
+                <option value="false">Chặn Dev Mode</option>
+              </select>
+              <button id="btnSaveDevOv" class="btn btn-violet">Áp dụng</button>
+            </div>
+            <div class="table-wrap" style="margin-bottom:14px;">
+              <table><thead><tr><th>User</th><th>Dev Allowed</th><th>By</th></tr></thead><tbody id="tblDevOv"></tbody></table>
+            </div>
+            <h4>Lịch sử cấu hình (Rollback 1 chạm)</h4>
+            <div class="table-wrap">
+              <table><thead><tr><th>Ver</th><th>By</th><th>Note</th><th>Action</th></tr></thead><tbody id="tblCfgHist"></tbody></table>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -101,20 +209,34 @@
             <div id="adminPlugins"></div>
           </div>
           <div class="card">
-            <h3>Phát hành OTA Update & Ép cập nhật</h3>
+            <h3>Phát hành OTA Update, Staged Rollout & Thu hồi</h3>
             <select id="otaCh"><option>Stable</option><option>Beta</option><option>Dev</option></select>
-            <input id="otaVer" value="1.0.0" placeholder="APK Version (e.g. 1.0.0)" />
-            <input id="otaMinCode" type="number" value="4" placeholder="min_version_code (bắt buộc cập nhật nếu < giá trị này)" />
+            <div class="grid">
+              <input id="otaVer" value="1.0.0" placeholder="APK Version (e.g. 1.0.0)" />
+              <input id="otaVerCode" type="number" value="5" min="1" placeholder="version_code" />
+              <input id="otaMinCode" type="number" value="4" min="1" placeholder="min_version_code" />
+              <input id="otaRollout" type="number" value="100" min="0" max="100" placeholder="rollout_pct (%)" />
+            </div>
+            <label style="display:inline-flex; align-items:center; gap:6px; margin-bottom:8px;">
+              <input id="otaMandatory" type="checkbox" style="width:auto; margin:0;" /> Bắt buộc cập nhật (is_mandatory)
+            </label>
             <input id="otaNotes" value="Kim Vũ v1.0.0 Stable" placeholder="Release Notes" />
-            <button id="btnPubOta" class="btn btn-primary">Phát hành OTA</button>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button id="btnPubOta" class="btn btn-primary">Phát hành OTA</button>
+              <button id="btnRevokeOta" class="btn btn-danger">Thu hồi / Tạm dừng OTA</button>
+              <button id="btnResumeOta" class="btn">Mở lại OTA</button>
+            </div>
           </div>
         </div>
       </div>
 
       <div id="tAudit" class="tab-panel hidden">
         <div class="card" style="margin-bottom:16px;">
-          <h3>Backup hệ thống (Super Admin Only)</h3>
-          <button id="btnBackup" class="btn btn-primary">Tải JSON Backup</button>
+          <h3>Backup & Xuất CSV Audit Logs</h3>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button id="btnBackup" class="btn btn-primary">Tải JSON Backup</button>
+            <button id="btnExportAuditCsv" class="btn btn-violet">Xuất Audit Logs CSV</button>
+          </div>
           <pre id="backupOut" class="mono muted"></pre>
         </div>
         <div class="card">
@@ -128,12 +250,17 @@
   <script src="/static/vuz-ui.js"></script>
   <script>
     document.getElementById("brandLogo").innerHTML = VuzWeb.logoSvg;
-    const ALL_PERMS = ["payments.confirm", "plugins.manage", "campaigns.manage", "monitoring.view", "users.manage", "licenses.manage", "codes.manage", "ota.manage", "audit.view"];
+    const ALL_PERMS = [
+      "payments.confirm", "plugins.manage", "campaigns.manage", "monitoring.view",
+      "users.manage", "licenses.manage", "codes.manage", "ota.manage", "audit.view",
+      "config.manage", "flags.manage", "ai.manage"
+    ];
     document.getElementById("permChecks").innerHTML = ALL_PERMS.map(p => `<label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;"><input type="checkbox" value="${p}" style="width:auto;margin:0;" />${p}</label>`).join("");
 
     let activeTab = "tOverview";
     const loadedTabs = new Set();
     let cachedPayments = [];
+    let cachedConfigFlags = {};
 
     function renderPayments() {
       const f = document.getElementById("payFilter").value;
@@ -141,6 +268,76 @@
       document.getElementById("tblPay").innerHTML = list.map(p => `<tr><td class="mono">${VuzWeb.esc(p.transfer_ref)}</td><td>${VuzWeb.esc(p.method)}</td><td>${VuzWeb.esc(p.username)}</td><td>${VuzWeb.esc(p.plan_code)}</td><td>${VuzWeb.esc(p.status)}</td><td>${p.status === "PENDING" ? `<button class="btn btn-primary" onclick="resPay(${p.id}, true)">Duyệt</button> <button class="btn btn-danger" onclick="resPay(${p.id}, false)">Hủy</button>` : "-"}</td></tr>`).join("");
     }
     document.getElementById("payFilter").onchange = renderPayments;
+
+    function fillConfigPanel(res) {
+      if (!res || !res.config) return;
+      const c = res.config;
+      document.getElementById("cfgVersionMeta").textContent = `Env: ${c.env} • Config v${c.config_version}`;
+      document.getElementById("cfgDevAllowed").checked = !!c.global_developer_mode_allowed;
+      document.getElementById("cfgAiEnabled").checked = !!c.ai_enabled;
+      document.getElementById("cfgAiModel").value = c.default_ai_model || "gemini-2.5-flash";
+      document.getElementById("cfgAiQuota").value = Number(c.free_ai_daily_quota ?? 20);
+      document.getElementById("cfgBlockedKw").value = (c.blocked_keywords || []).join(", ");
+      document.getElementById("cfgMaintMsg").value = c.maintenance_message || "";
+      cachedConfigFlags = c.feature_flags || {};
+      const entries = Object.entries(cachedConfigFlags);
+      document.getElementById("tblFlags").innerHTML = entries.map(([k, fl]) =>
+        `<tr><td class="mono">${VuzWeb.esc(k)}</td><td>${fl.kill_switch ? '<span class="badge badge-alert">KILLED</span>' : (fl.enabled ? '<span class="badge badge-ok">ON</span>' : '<span class="badge">OFF</span>')}</td><td>${fl.rollout_pct}% (v${fl.min_version_code}+)</td><td>${VuzWeb.esc(fl.target)}/${VuzWeb.esc(fl.region)}</td><td><button class="btn" onclick="editFlag('${VuzWeb.esc(k)}')">Sửa</button> <button class="btn btn-danger" onclick="toggleKillFlag('${VuzWeb.esc(k)}', ${!fl.kill_switch})">${fl.kill_switch ? 'Unkill' : 'Kill'}</button></td></tr>`
+      ).join("") || `<tr><td colspan="5" class="muted">Chưa có feature flag</td></tr>`;
+      document.getElementById("tblDevOv").innerHTML = (res.user_dev_overrides || []).map(o =>
+        `<tr><td><b>${VuzWeb.esc(o.username)}</b></td><td>${o.dev_allowed ? '<span class="badge badge-ok">ALLOWED</span>' : '<span class="badge badge-alert">BLOCKED</span>'}</td><td>${VuzWeb.esc(o.updated_by)}</td></tr>`
+      ).join("") || `<tr><td colspan="3" class="muted">Chưa có override riêng</td></tr>`;
+      document.getElementById("tblCfgHist").innerHTML = (res.history || []).map(h =>
+        `<tr><td class="mono">v${h.config_version}</td><td>${VuzWeb.esc(h.created_by)}</td><td>${VuzWeb.esc(h.note || '')}</td><td><button class="btn btn-violet" onclick="rollbackCfg(${h.id})">Rollback</button></td></tr>`
+      ).join("") || `<tr><td colspan="4" class="muted">Chưa có lịch sử</td></tr>`;
+    }
+
+    window.editFlag = (key) => {
+      const fl = cachedConfigFlags[key];
+      if (!fl) return;
+      flKey.value = key;
+      flEnabled.checked = !!fl.enabled;
+      flKill.checked = !!fl.kill_switch;
+      flMinVc.value = fl.min_version_code || 1;
+      flPct.value = fl.rollout_pct ?? 100;
+      flTarget.value = fl.target || "all";
+      flRegion.value = fl.region || "ALL";
+      flDesc.value = fl.description || "";
+    };
+
+    window.toggleKillFlag = async (key, kill) => {
+      const fl = cachedConfigFlags[key];
+      if (!fl) return;
+      try {
+        await VuzWeb.api("/api/admin/flags", {
+          method: "POST",
+          body: JSON.stringify({
+            env: cfgEnv.value,
+            flag_key: key,
+            enabled: fl.enabled,
+            kill_switch: kill,
+            min_version_code: fl.min_version_code,
+            rollout_pct: fl.rollout_pct,
+            target: fl.target,
+            region: fl.region,
+            description: fl.description || ""
+          })
+        });
+        VuzWeb.toast(kill ? `Đã kích hoạt Kill Switch: ${key}` : `Đã gỡ Kill Switch: ${key}`);
+        loadTab("tConfig", true);
+      } catch (e) { VuzWeb.toast(e.message); }
+    };
+
+    window.rollbackCfg = async (historyId) => {
+      try {
+        const r = await VuzWeb.api("/api/admin/config/rollback", {
+          method: "POST",
+          body: JSON.stringify({ env: cfgEnv.value, history_id: historyId })
+        });
+        VuzWeb.toast(`Rollback thành công → v${r.config_version}`);
+        loadTab("tConfig", true);
+      } catch (e) { VuzWeb.toast(e.message); }
+    };
 
     async function loadTab(tabId, force = false) {
       if (!force && loadedTabs.has(tabId)) return;
@@ -160,6 +357,9 @@
             return `<rect x="${x}" y="${100 - h}" width="54" height="${h}" rx="6" fill="url(#g)" /><text x="${x + 27}" y="118" fill="#8b96a8" font-size="11" text-anchor="middle">${lbl} (${val})</text>`;
           }).join("") + `<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#00E5FF"/><stop offset="100%" stop-color="#7C3AED"/></linearGradient></defs>`;
         }
+      } else if (tabId === "tConfig") {
+        const cfg = await VuzWeb.api(`/api/admin/config?env=${encodeURIComponent(cfgEnv.value)}`).catch(e => { VuzWeb.toast(e.message); return null; });
+        if (cfg) fillConfigPanel(cfg);
       } else if (tabId === "tUsers") {
         const users = await VuzWeb.api("/api/admin/users").catch(() => null);
         if (users) {
@@ -193,6 +393,7 @@
       loadTab(activeTab, false);
     });
     document.getElementById("btnRefreshTab").onclick = () => loadTab(activeTab, true);
+    document.getElementById("cfgEnv").onchange = () => loadTab("tConfig", true);
 
     async function loadAdmin() {
       if (!VuzWeb.getToken()) return;
@@ -203,6 +404,9 @@
         document.getElementById("adminApp").classList.remove("hidden");
         document.getElementById("btnLogout").classList.remove("hidden");
         document.getElementById("roleBadge").textContent = me.user.role.toUpperCase();
+        const badge = document.getElementById("totpStatusBadge");
+        badge.textContent = me.user.totp_enabled ? "2FA ON" : "2FA OFF";
+        badge.className = "badge " + (me.user.totp_enabled ? "badge-ok" : "badge-alert");
         document.getElementById("createAdminCard").classList.toggle("hidden", me.user.role !== "super_admin");
         await loadTab(activeTab, true);
       } catch (e) { VuzWeb.toast(e.message); }
@@ -212,12 +416,119 @@
     window.resPay = async (id, approve) => { try { await VuzWeb.api(`/api/admin/payments/${id}/resolve`, { method: "POST", body: JSON.stringify({ approve }) }); loadedTabs.delete("tOverview"); loadTab("tPayments", true); } catch (e) { VuzWeb.toast(e.message); } };
     window.trustPl = async (id, trust) => { try { await VuzWeb.api(`/api/admin/plugins/${id}/trust`, { method: "POST", body: JSON.stringify({ trust }) }); loadTab("tPlugins", true); } catch (e) { VuzWeb.toast(e.message); } };
     window.revokePl = async (id, revoked) => { try { await VuzWeb.api(`/api/admin/plugins/${id}/revoke`, { method: "POST", body: JSON.stringify({ revoked }) }); loadTab("tPlugins", true); } catch (e) { VuzWeb.toast(e.message); } };
+
     document.getElementById("btnAdLogin").onclick = async () => {
       const btn = document.getElementById("btnAdLogin");
       btn.disabled = true;
-      try { const r = await VuzWeb.api("/api/auth/login", { method: "POST", body: JSON.stringify({ username: adUser.value, password: adPass.value, device_id: "ADMIN-WEB" }) }); VuzWeb.setSession(r); loadedTabs.clear(); await loadAdmin(); } catch (e) { VuzWeb.toast(e.message); } finally { btn.disabled = false; }
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: adUser.value,
+            password: adPass.value,
+            totp_code: adTotp.value.trim(),
+            device_id: "ADMIN-WEB"
+          })
+        });
+        const r = await res.json();
+        if (!res.ok) {
+          if (r.code === "TOTP_REQUIRED" || r.code === "INVALID_TOTP") {
+            document.getElementById("totpWrap").classList.remove("hidden");
+            document.getElementById("adTotp").focus();
+          }
+          throw new Error(r.error || "Login failed");
+        }
+        VuzWeb.setSession(r);
+        loadedTabs.clear();
+        await loadAdmin();
+      } catch (e) { VuzWeb.toast(e.message); } finally { btn.disabled = false; }
     };
     document.getElementById("btnLogout").onclick = () => { VuzWeb.clearSession(); location.reload(); };
+
+    document.getElementById("btnSetup2fa").onclick = async () => {
+      try {
+        const r = await VuzWeb.api("/api/admin/2fa/setup", { method: "POST", body: "{}" });
+        const out = document.getElementById("totpSetupOut");
+        out.textContent = `Secret: ${r.secret}\nURI: ${r.otpauth_uri}`;
+        out.classList.remove("hidden");
+        VuzWeb.toast("Đã tạo secret — nhập mã 6 số để xác nhận bật 2FA");
+      } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnEnable2fa").onclick = async () => {
+      try {
+        await VuzWeb.api("/api/admin/2fa/enable", { method: "POST", body: JSON.stringify({ totp_code: inp2faCode.value.trim() }) });
+        VuzWeb.toast("Đã bật 2FA TOTP!");
+        document.getElementById("totpSetupOut").classList.add("hidden");
+        loadAdmin();
+      } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnDisable2fa").onclick = async () => {
+      try {
+        await VuzWeb.api("/api/admin/2fa/disable", { method: "POST", body: JSON.stringify({ totp_code: inp2faCode.value.trim() }) });
+        VuzWeb.toast("Đã tắt 2FA TOTP!");
+        loadAdmin();
+      } catch (e) { VuzWeb.toast(e.message); }
+    };
+
+    document.getElementById("btnSaveConfig").onclick = async () => {
+      try {
+        const r = await VuzWeb.api("/api/admin/config", {
+          method: "POST",
+          body: JSON.stringify({
+            env: cfgEnv.value,
+            developer_mode_allowed: cfgDevAllowed.checked,
+            ai_enabled: cfgAiEnabled.checked,
+            default_ai_model: cfgAiModel.value.trim(),
+            free_ai_daily_quota: Number(cfgAiQuota.value || 20),
+            blocked_keywords: cfgBlockedKw.value,
+            maintenance_message: cfgMaintMsg.value.trim(),
+            note: cfgSaveNote.value.trim() || "Web Admin update"
+          })
+        });
+        VuzWeb.toast(`Đã lưu Remote Config v${r.config_version} (${r.env})`);
+        loadTab("tConfig", true);
+      } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnPromoteConfig").onclick = async () => {
+      try {
+        const r = await VuzWeb.api("/api/admin/config/promote", { method: "POST", body: "{}" });
+        VuzWeb.toast(`Đã promote Staging → Production (v${r.config_version})`);
+        cfgEnv.value = "production";
+        loadTab("tConfig", true);
+      } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnSaveFlag").onclick = async () => {
+      try {
+        await VuzWeb.api("/api/admin/flags", {
+          method: "POST",
+          body: JSON.stringify({
+            env: cfgEnv.value,
+            flag_key: flKey.value.trim().toLowerCase(),
+            enabled: flEnabled.checked,
+            kill_switch: flKill.checked,
+            min_version_code: Number(flMinVc.value || 1),
+            rollout_pct: Number(flPct.value ?? 100),
+            target: flTarget.value,
+            region: flRegion.value.trim() || "ALL",
+            description: flDesc.value.trim()
+          })
+        });
+        VuzWeb.toast("Đã lưu Feature Flag!");
+        loadTab("tConfig", true);
+      } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnSaveDevOv").onclick = async () => {
+      try {
+        await VuzWeb.api("/api/admin/dev-mode/user", {
+          method: "POST",
+          body: JSON.stringify({ username: devOvUser.value.trim(), dev_allowed: devOvAllow.value === "true" })
+        });
+        VuzWeb.toast("Đã lưu Developer Mode Override!");
+        loadTab("tConfig", true);
+      } catch (e) { VuzWeb.toast(e.message); }
+    };
+
     document.getElementById("btnCreateAdmin").onclick = async () => {
       const perms = Array.from(document.querySelectorAll("#permChecks input:checked")).map(x => x.value);
       try { await VuzWeb.api("/api/admin/admins", { method: "POST", body: JSON.stringify({ username: newAdUser.value, password: newAdPass.value, permissions: perms }) }); VuzWeb.toast("Created Delegated Admin!"); loadTab("tUsers", true); } catch (e) { VuzWeb.toast(e.message); }
@@ -232,10 +543,44 @@
       try { await VuzWeb.api("/api/admin/plugins/publish", { method: "POST", body: JSON.stringify({ id: plId.value, name: plName.value, plugin_type: plType.value, download_url: plUrl.value }) }); VuzWeb.toast("Đã xuất bản Plugin!"); loadTab("tPlugins", true); } catch (e) { VuzWeb.toast(e.message); }
     };
     document.getElementById("btnPubOta").onclick = async () => {
-      try { await VuzWeb.api("/api/admin/ota/publish", { method: "POST", body: JSON.stringify({ channel: otaCh.value, version: otaVer.value, min_version_code: Number(otaMinCode.value || 1), release_notes: otaNotes.value }) }); VuzWeb.toast("OTA Released!"); } catch (e) { VuzWeb.toast(e.message); }
+      try {
+        await VuzWeb.api("/api/admin/ota/publish", {
+          method: "POST",
+          body: JSON.stringify({
+            channel: otaCh.value,
+            version: otaVer.value,
+            version_code: Number(otaVerCode.value || 1),
+            min_version_code: Number(otaMinCode.value || 1),
+            rollout_pct: Number(otaRollout.value ?? 100),
+            is_mandatory: otaMandatory.checked,
+            release_notes: otaNotes.value
+          })
+        });
+        VuzWeb.toast("OTA Released!");
+      } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnRevokeOta").onclick = async () => {
+      try { await VuzWeb.api("/api/admin/ota/revoke", { method: "POST", body: JSON.stringify({ channel: otaCh.value, paused: true }) }); VuzWeb.toast("Đã thu hồi / tạm dừng OTA!"); } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnResumeOta").onclick = async () => {
+      try { await VuzWeb.api("/api/admin/ota/revoke", { method: "POST", body: JSON.stringify({ channel: otaCh.value, paused: false }) }); VuzWeb.toast("Đã mở lại OTA!"); } catch (e) { VuzWeb.toast(e.message); }
     };
     document.getElementById("btnBackup").onclick = async () => {
       try { const r = await VuzWeb.api("/api/admin/backup"); backupOut.textContent = JSON.stringify(r.backup, null, 2); } catch (e) { VuzWeb.toast(e.message); }
+    };
+    document.getElementById("btnExportAuditCsv").onclick = async () => {
+      try {
+        const res = await fetch("/api/admin/audit/export", { headers: { Authorization: "Bearer " + VuzWeb.getToken() } });
+        if (!res.ok) throw new Error("Export failed");
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "vuz_audit_logs.csv";
+        a.click();
+        URL.revokeObjectURL(url);
+        VuzWeb.toast("Đã tải CSV Audit Logs!");
+      } catch (e) { VuzWeb.toast(e.message); }
     };
     loadAdmin();
   </script>

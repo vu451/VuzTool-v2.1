@@ -232,6 +232,8 @@ class PersonalSyncRepository(
     dao.clearNotesForOwner(ownerKey)
     dao.clearTodosForOwner(ownerKey)
     dao.clearExpensesForOwner(ownerKey)
+    db.pomodoroDao().deleteAllForOwner(ownerKey)
+    db.vaultDao().deleteAllForOwner(ownerKey)
     if (firebaseUser != null && ownerKey == "cloud:${firebaseUser.uid}") {
       return cloudSync.deleteAllUserCloudData(firebaseUser.uid)
     }
