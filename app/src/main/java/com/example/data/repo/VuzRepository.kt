@@ -1147,19 +1147,8 @@ class VuzRepository(private val context: Context) {
     val risk = com.example.tools.AiRiskGuard.assess(userText)
     if (risk.blocked) {
       val msg = if (lang == AppLanguage.VI) risk.reasonVi else risk.reasonEn
-      if (mode == AiMode.AGENT && response.success && response.proposedToolId != "agent_plan") {
-      val parsedPlan = com.example.tools.AgentModeEngine.parseAndValidatePlan(userText, response.text)
-      if (parsedPlan.isSuccess) {
-        response = response.copy(
-          proposedToolId = "agent_plan",
-          proposedToolParams = mapOf(
-            "plan_json" to com.example.tools.AgentModeEngine.serializePlan(parsedPlan.getOrThrow())
-          ),
-        )
-      }
-    }
 
-    if (saveToChat) {
+      if (saveToChat) {
         db.aiDao().insertMessage(
           AiMessageEntity(
             userId = session.userId,
@@ -1450,7 +1439,7 @@ class VuzRepository(private val context: Context) {
     val result = runAgentToolStep(
       step = step,
       workspaceDir = workspaceDir,
-      localServerUrl = cfg.localServerUrl,
+      localServerUrl = cfg.backendUrl,
       localSessionToken = cfg.localServerToken,
     )
     val duration = System.currentTimeMillis() - startedAt
@@ -1494,7 +1483,7 @@ class VuzRepository(private val context: Context) {
 
   suspend fun abortAgentPlan(session: AuthSessionState, message: AiMessageEntity): com.example.tools.AgentPlan? {
     com.example.tools.PrivilegeAndTermuxBridge.stopActiveExecution(
-      localServerUrl = prefs.settingsFlow.first().localServerUrl,
+      localServerUrl = prefs.settingsFlow.first().backendUrl,
       localSessionToken = prefs.settingsFlow.first().localServerToken,
     )
     val rawParams = message.proposedParamsJson ?: return null
