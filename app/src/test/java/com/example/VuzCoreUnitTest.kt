@@ -40,7 +40,7 @@ class VuzCoreUnitTest {
   @Test
   fun crypto_vault_pbkdf2_hmac_aes_and_backup_work() {
     val hash = CryptoVault.hashPassword("Vuz@2026#Safe")
-    assertTrue(hash.startsWith("pbkdf2_sha256$120000$"))
+    assertTrue(hash.startsWith("scrypt$16384$8$1$"))
     assertTrue(CryptoVault.verifyPassword("Vuz@2026#Safe", hash))
     assertFalse(CryptoVault.verifyPassword("WrongPass#1", hash))
 

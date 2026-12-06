@@ -60,7 +60,7 @@ class EcosystemSecurityAndCompatTest {
     assertTrue(med.requiresConfirmation)
     assertFalse(med.requiresTwoStepConfirmation)
 
-    val high = AiRiskGuard.assess("rm -rf ~/cache_dir")
+    val high = AiRiskGuard.assess("kill -9 1234")
     assertEquals(RiskLevel.HIGH, high.level)
     assertTrue(high.requiresTwoStepConfirmation)
     assertFalse(high.blocked)
