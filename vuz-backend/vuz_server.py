@@ -41,8 +41,8 @@ def make_handler(app: VuzBackendApp):
     return Handler
 
 
-def build_http_server(host: str, port: int, data_dir: Path) -> ThreadingHTTPServer:
-    app = VuzBackendApp(data_dir)
+def build_http_server(host: str, port: int, data_dir: Path, require_local_token: bool = False) -> ThreadingHTTPServer:
+    app = VuzBackendApp(data_dir, require_local_token=require_local_token)
     return ThreadingHTTPServer((host, port), make_handler(app))
 
 
@@ -51,14 +51,22 @@ def main() -> None:
     parser.add_argument("--host", default=os.environ.get("VUZ_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("VUZ_PORT", "8787")))
     parser.add_argument("--data-dir", default=os.environ.get("VUZ_DATA_DIR", "data"))
+    parser.add_argument(
+        "--no-local-token",
+        action="store_true",
+        help="Disable per-session X-Vuz-Session-Token requirement (not recommended)",
+    )
     args = parser.parse_args()
 
-    app = VuzBackendApp(Path(args.data_dir))
+    app = VuzBackendApp(Path(args.data_dir), require_local_token=not args.no_local_token)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(app))
     print(f"Vuz Unified Backend v2.1.0 listening on http://{args.host}:{args.port}")
     print(f"Web User Portal : http://{args.host}:{args.port}/portal")
     print(f"Web Admin Center: http://{args.host}:{args.port}/admin")
     print(f"Ed25519 PubKey  : {app.keyring.ed25519_public_hex}")
+    if app.require_local_token:
+        print(f"Session Token   : {app.local_session_token}")
+        print("Paste Session Token into Vuz Tool > Settings > Kim Vu Server (Termux).")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

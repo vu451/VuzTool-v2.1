@@ -62,6 +62,27 @@ object AiRiskGuard {
       lowRegexes.any { it.containsMatchIn(clean) } -> RiskLevel.LOW
       else -> RiskLevel.SAFE
     }
+
+    // Apply shell-aware PolicyEngine when input looks like a command or contains shell metacharacters
+    val looksLikeShell = clean.contains("/") || clean.contains(";") || clean.contains("|") ||
+      clean.contains("&&") || clean.contains("$(") || clean.contains("`") ||
+      clean.contains("base64", ignoreCase = true) || clean.contains("\${") ||
+      clean.startsWith("rm ", ignoreCase = true) || clean.startsWith("r\"") || clean.startsWith("r'")
+    var policyOverrideReason: Pair<String, String>? = null
+    if (looksLikeShell || explicitToolRisk != null) {
+      val decision = PolicyEngine.evaluate(PolicyRequest(clean))
+      val mapped = when (decision.tier) {
+        PolicyTier.T3_BLOCKED -> RiskLevel.CRITICAL
+        PolicyTier.T2_APPROVAL_REQUIRED -> if (decision.requiresStrongConfirm) RiskLevel.HIGH else RiskLevel.MEDIUM
+        PolicyTier.T1_WORKSPACE_WRITE -> RiskLevel.MEDIUM
+        PolicyTier.T0_READ_ONLY -> RiskLevel.LOW
+      }
+      if (decision.blocked || mapped.ordinal > detected.ordinal) {
+        detected = mapped
+        policyOverrideReason = decision.reasonVi to decision.reasonEn
+      }
+    }
+
     if (explicitToolRisk != null && explicitToolRisk.ordinal > detected.ordinal) {
       detected = explicitToolRisk
     }
@@ -69,8 +90,8 @@ object AiRiskGuard {
     return when (detected) {
       RiskLevel.CRITICAL -> AiRiskAssessment(
         level = RiskLevel.CRITICAL,
-        reasonVi = "Bị chặn bởi AI Risk Guard (Mức Critical): Lệnh có nguy cơ phá hủy phân vùng/hệ thống.",
-        reasonEn = "Blocked by AI Risk Guard (Critical): Destructive system/partition command pattern detected.",
+        reasonVi = policyOverrideReason?.first ?: "Bị chặn bởi AI Risk Guard (Mức Critical): Lệnh có nguy cơ phá hủy phân vùng/hệ thống.",
+        reasonEn = policyOverrideReason?.second ?: "Blocked by AI Risk Guard (Critical): Destructive system/partition command pattern detected.",
         blocked = true,
         requiresConfirmation = true,
         requiresTwoStepConfirmation = true,

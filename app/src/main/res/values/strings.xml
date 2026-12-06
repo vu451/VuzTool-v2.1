@@ -43,4 +43,10 @@
     <string name="dev_mode_banner">Chế độ nhà phát triển đang bật</string>
     <string name="dev_mode_turn_off">Tắt</string>
     <string name="dev_mode_unlocked">Đã bật Chế độ nhà phát triển</string>
+    <string name="settings_server_session_token">Token phiên (X-Vuz-Session-Token)</string>
+    <string name="settings_ai_cloud_sync_consent_title">Đồng bộ lịch sử AI lên Cloud?</string>
+    <string name="settings_ai_cloud_sync_consent_body">Khi bật, các cuộc trò chuyện AI sẽ được lưu thành ghi chú chưa mã hóa (tối đa 12.000 ký tự) và đồng bộ lên Cloud khi bạn đăng nhập Google. Không nhập mật khẩu hoặc khóa bí mật vào AI.</string>
+    <string name="settings_ai_cloud_sync_consent_confirm">Đồng ý bật</string>
+    <string name="settings_ai_cloud_sync_consent_cancel">Hủy</string>
+    <string name="ai_consent_required_error">Vui lòng xác nhận đồng ý gửi dữ liệu tới AI trước khi sử dụng công cụ AI đám mây.</string>
 </resources>

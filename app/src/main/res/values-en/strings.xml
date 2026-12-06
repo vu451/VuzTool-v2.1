@@ -43,4 +43,10 @@
     <string name="dev_mode_banner">Developer Mode is ON</string>
     <string name="dev_mode_turn_off">Turn Off</string>
     <string name="dev_mode_unlocked">Developer Mode enabled</string>
+    <string name="settings_server_session_token">Session Token (X-Vuz-Session-Token)</string>
+    <string name="settings_ai_cloud_sync_consent_title">Sync AI History to Cloud?</string>
+    <string name="settings_ai_cloud_sync_consent_body">When enabled, AI conversations are saved as unencrypted notes (up to 12,000 chars) and synced to Cloud when signed in with Google. Do not enter passwords or secret keys into AI chat.</string>
+    <string name="settings_ai_cloud_sync_consent_confirm">Agree &amp; Enable</string>
+    <string name="settings_ai_cloud_sync_consent_cancel">Cancel</string>
+    <string name="ai_consent_required_error">Please accept AI data processing consent before running cloud AI tools.</string>
 </resources>

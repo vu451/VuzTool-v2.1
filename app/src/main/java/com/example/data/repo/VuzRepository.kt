@@ -126,7 +126,7 @@ class VuzRepository(private val context: Context) {
       return Result.failure(IllegalStateException("Hệ thống chỉ cho phép duy nhất 1 Super Admin."))
     }
     val recoveryCodes = CryptoVault.generateRecoveryCodes(4)
-    val recoveryHashes = recoveryCodes.joinToString(",") { CryptoVault.sha256Hex(it) }
+    val recoveryHashes = recoveryCodes.joinToString(",") { CryptoVault.hashRecoveryCode(it) }
     val allPerms = AdminPermission.entries.joinToString(",") { it.key }
     val user = UserEntity(
       username = username,
@@ -159,7 +159,7 @@ class VuzRepository(private val context: Context) {
       pwHash = CryptoVault.hashPassword(password),
       role = UserRole.USER.dbValue,
       permissionsCsv = "",
-      recoveryHashesCsv = recoveryCodes.joinToString(",") { CryptoVault.sha256Hex(it) },
+      recoveryHashesCsv = recoveryCodes.joinToString(",") { CryptoVault.hashRecoveryCode(it) },
     )
     val userId = db.userDao().insert(user)
     grantLicenseInternal(userId, PlanType.FREE.code, "self_register")
@@ -190,8 +190,14 @@ class VuzRepository(private val context: Context) {
       return Result.failure(IllegalArgumentException("Sai tên đăng nhập hoặc mật khẩu ($attempts/5)."))
     }
 
-    db.userDao().update(user.copy(failedAttempts = 0, lockoutUntil = 0L))
-    val session = createSession(user)
+    val updatedPwHash = if (CryptoVault.needsPasswordRehash(user.pwHash)) {
+      audit(username, "auth.password_rehash", username, "Migrated legacy pwHash to scrypt", "INFO")
+      CryptoVault.hashPassword(password)
+    } else {
+      user.pwHash
+    }
+    db.userDao().update(user.copy(pwHash = updatedPwHash, failedAttempts = 0, lockoutUntil = 0L))
+    val session = createSession(user.copy(pwHash = updatedPwHash))
     audit(username, "auth.login", username, "Device $deviceId", "INFO")
     return Result.success(session)
   }
@@ -203,13 +209,13 @@ class VuzRepository(private val context: Context) {
     CryptoVault.passwordProblem(newPassword, username)?.let {
       return Result.failure(IllegalArgumentException(it))
     }
-    val codeHash = CryptoVault.sha256Hex(recoveryCodeRaw.trim().uppercase())
     val existingHashes = user.recoveryHashesCsv.split(",").filter { it.isNotBlank() }.toMutableList()
-    if (codeHash !in existingHashes) {
+    val matchedHash = existingHashes.firstOrNull { CryptoVault.verifyRecoveryCode(recoveryCodeRaw, it) }
+    if (matchedHash == null) {
       audit(username, "auth.recovery_failed", username, "Invalid recovery code", "WARN")
       return Result.failure(IllegalArgumentException("Mã khôi phục không hợp lệ hoặc đã dùng."))
     }
-    existingHashes.remove(codeHash)
+    existingHashes.remove(matchedHash)
     db.userDao().update(
       user.copy(
         pwHash = CryptoVault.hashPassword(newPassword),
@@ -281,7 +287,7 @@ class VuzRepository(private val context: Context) {
     if (db.userDao().findByUsername(username) != null) {
       return Result.failure(IllegalArgumentException("Tên người dùng đã tồn tại."))
     }
-    val recovery = CryptoVault.generateRecoveryCodes(4).joinToString(",") { CryptoVault.sha256Hex(it) }
+    val recovery = CryptoVault.generateRecoveryCodes(4).joinToString(",") { CryptoVault.hashRecoveryCode(it) }
     val entity = UserEntity(
       username = username,
       pwHash = CryptoVault.hashPassword(password),
@@ -523,13 +529,19 @@ class VuzRepository(private val context: Context) {
 
   suspend fun refreshOfflineGrace(session: AuthSessionState): Result<Unit> {
     val lic = db.licenseDao().getActiveLicenseForUser(session.userId) ?: return Result.success(Unit)
+    val now = System.currentTimeMillis()
+    val maxCeiling = lic.activatedAt + Ed25519Verifier.MAX_OFFLINE_GRACE_MS
+    if (now > maxCeiling && lic.planCode != PlanType.FREE.code) {
+      audit(session.username, "license.offline_grace_expired", lic.planCode, "Cannot extend offline grace past 7-day ceiling without server verification", "WARN")
+      return Result.failure(IllegalStateException("Đã hết hạn ngoại tuyến 7 ngày. Vui lòng kết nối máy chủ để xác thực lại."))
+    }
     val plan = db.licenseDao().findPlan(lic.planCode)
     val graceHours = (plan?.offlineGraceHours ?: 168).coerceAtMost(168)
-    val graceUntil = System.currentTimeMillis() + graceHours * 3_600_000L
+    val graceUntil = minOf(now + graceHours * 3_600_000L, maxCeiling)
     val payload = licensePayload(lic.userId, lic.planCode, lic.deviceId, lic.expiresAt, graceUntil, lic.boundDeviceHashesCsv)
     db.licenseDao().updateLicense(
       lic.copy(
-        lastVerifiedAt = System.currentTimeMillis(),
+        lastVerifiedAt = now,
         offlineGraceUntil = graceUntil,
         signatureHmac = CryptoVault.signLicensePayload(payload),
       )
@@ -1159,6 +1171,12 @@ class VuzRepository(private val context: Context) {
       ?: configs.first { it.providerId == AiProvider.LOCAL.id }
     val fallback = configs.firstOrNull { it.isFallback && it.providerId != primary.providerId }
 
+    if (!currentSettings.aiConsentAccepted && primary.providerId != AiProvider.LOCAL.id) {
+      val consentErr = runCatching { context.getString(R.string.ai_consent_required_error) }
+        .getOrElse { "Vui lòng xác nhận đồng ý gửi dữ liệu tới AI trước khi sử dụng công cụ AI đám mây." }
+      return AiCompletionResponse(false, consentErr, AiProvider.fromId(primary.providerId), isAuthError = false)
+    }
+
     val history = db.aiDao().getMessagesByConversationOnce(activeConvId)
       .filter { it.role != "system" && !it.isError }
       .takeLast(8)
@@ -1410,6 +1428,9 @@ class VuzRepository(private val context: Context) {
   }
 
   suspend fun restoreEncryptedBackup(actor: AuthSessionState, encryptedJson: String, passphrase: String): Result<String> {
+    if (actor.role != UserRole.SUPER_ADMIN) {
+      return denied(actor, "backup.restore_plans")
+    }
     val plain = CryptoVault.decryptWithPassphrase(encryptedJson, passphrase)
       ?: return Result.failure(IllegalArgumentException("Giải mã thất bại (sai mật khẩu hoặc tệp hỏng)."))
     val obj = JSONObject(plain)

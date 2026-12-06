@@ -96,6 +96,10 @@ object PrivilegeAndTermuxBridge {
     if (!isRootBinaryPresent()) {
       return false to "Root binary (su) not present on device"
     }
+    val decision = PolicyEngine.evaluate(PolicyRequest(cmd))
+    if (decision.blocked) {
+      return false to decision.reasonEn
+    }
     return runCatching {
       val proc = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
       val out = proc.inputStream.bufferedReader().readText().trim()

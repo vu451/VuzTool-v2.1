@@ -105,7 +105,11 @@ class VuzServerClient(
     method: String,
     path: String,
     bodyBytes: ByteArray,
+    localSessionToken: String? = null,
   ): Request.Builder {
+    if (!localSessionToken.isNullOrBlank()) {
+      header("X-Vuz-Session-Token", localSessionToken.trim())
+    }
     if (!accessToken.isNullOrBlank()) {
       header("Authorization", "Bearer $accessToken")
     }
@@ -122,13 +126,19 @@ class VuzServerClient(
     return this
   }
 
-  suspend fun probeHealth(baseUrl: String): BackendProbeResult = withContext(Dispatchers.IO) {
+  suspend fun probeHealth(baseUrl: String, localSessionToken: String? = null): BackendProbeResult = withContext(Dispatchers.IO) {
     val (ok, err) = isAllowedBackendUrl(baseUrl)
     if (!ok) return@withContext BackendProbeResult(false, 0, 0L, err ?: "Blocked URL")
     val cleanBase = baseUrl.trimEnd('/')
     val start = System.currentTimeMillis()
     runCatching {
-      val req = Request.Builder().url("$cleanBase/api/health").get().build()
+      val req = Request.Builder()
+        .url("$cleanBase/api/health")
+        .apply {
+          if (!localSessionToken.isNullOrBlank()) header("X-Vuz-Session-Token", localSessionToken.trim())
+        }
+        .get()
+        .build()
       httpClient.newCall(req).execute().use { resp ->
         val dt = System.currentTimeMillis() - start
         val body = resp.body?.string().orEmpty()
@@ -282,6 +292,7 @@ class VuzServerClient(
     baseUrl: String,
     env: String = "production",
     username: String = "",
+    localSessionToken: String? = null,
   ): Result<String> = withContext(Dispatchers.IO) {
     val (ok, err) = isAllowedBackendUrl(baseUrl)
     if (!ok) return@withContext Result.failure(IllegalArgumentException(err ?: "Invalid URL"))
@@ -293,6 +304,9 @@ class VuzServerClient(
         .url(url)
         .header("Accept", "application/json")
         .header("User-Agent", "KimVu-Android/1.0")
+        .apply {
+          if (!localSessionToken.isNullOrBlank()) header("X-Vuz-Session-Token", localSessionToken.trim())
+        }
         .get()
         .build()
       httpClient.newCall(req).execute().use { resp ->
@@ -303,13 +317,19 @@ class VuzServerClient(
     }
   }
 
-  suspend fun fetchLatestOta(baseUrl: String, channel: String = "Stable"): Result<OtaReleaseInfo> =
+  suspend fun fetchLatestOta(baseUrl: String, channel: String = "Stable", localSessionToken: String? = null): Result<OtaReleaseInfo> =
     withContext(Dispatchers.IO) {
       val (ok, err) = isAllowedBackendUrl(baseUrl)
       if (!ok) return@withContext Result.failure(IllegalArgumentException(err ?: "Invalid URL"))
       val cleanBase = baseUrl.trimEnd('/')
       runCatching {
-        val req = Request.Builder().url("$cleanBase/api/ota/latest?channel=$channel").get().build()
+        val req = Request.Builder()
+          .url("$cleanBase/api/ota/latest?channel=$channel")
+          .apply {
+            if (!localSessionToken.isNullOrBlank()) header("X-Vuz-Session-Token", localSessionToken.trim())
+          }
+          .get()
+          .build()
         httpClient.newCall(req).execute().use { resp ->
           val text = resp.body?.string().orEmpty()
           if (!resp.isSuccessful) error("HTTP ${resp.code}: ${text.take(180)}")
@@ -513,6 +533,7 @@ class VuzServerClient(
     accessToken: String? = null,
     deviceSecret: String? = null,
     deviceId: String? = null,
+    localSessionToken: String? = null,
   ): Result<JSONObject> = withContext(Dispatchers.IO) {
     val (ok, err) = isAllowedBackendUrl(baseUrl)
     if (!ok) return@withContext Result.failure(IllegalArgumentException(err ?: "Invalid URL"))
@@ -522,7 +543,7 @@ class VuzServerClient(
       val req = Request.Builder()
         .url("$cleanBase$path")
         .post(bytes.toRequestBody("application/json".toMediaType()))
-        .withAntiReplay(accessToken, deviceSecret, deviceId, "POST", path, bytes)
+        .withAntiReplay(accessToken, deviceSecret, deviceId, "POST", path, bytes, localSessionToken)
         .build()
       httpClient.newCall(req).execute().use { resp ->
         val text = resp.body?.string().orEmpty()
