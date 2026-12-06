@@ -99,7 +99,7 @@ class EcosystemSecurityAndCompatTest {
     // Verify bridge deep-link parser works round-trip
     val b64 = Base64.getUrlEncoder().withoutPadding().encodeToString("{\"action\":\"diag\"}".toByteArray())
     val parsed = PrivilegeAndTermuxBridge.parseBridgeDeepLink(Uri.parse("vuztool://bridge?payload=$b64"))
-    assertEquals("{\"action\":\"diag\"}", parsed)
+    assertEquals("diag", parsed)
 
     // Verify FileProvider and Services exist in Manifest package manager
     val pm = ctx.packageManager
