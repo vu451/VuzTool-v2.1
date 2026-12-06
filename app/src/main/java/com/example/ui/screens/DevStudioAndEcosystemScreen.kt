@@ -742,10 +742,10 @@ private fun MiniCodeEditorPanel(
             return@FilledTonalButton
           }
           val cmd = when (codeLang) {
-            "Python" -> "python3 -c ${org.json.JSONObject.quote(code)}"
+            "Python" -> "python3 -c '" + code.replace("'", "'\\''") + "'"
             else -> code
           }
-          val assessment = AiRiskGuard.assess(cmd)
+          val assessment = AiRiskGuard.assess(code)
           if (assessment.blocked) {
             onAuditBridgeCommand("termux_studio", "BLOCKED: ${cmd.take(160)}", "ALERT")
           }

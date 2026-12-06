@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.BuildConfig
 import com.example.data.model.AppLanguage
+import com.example.security.CryptoVault
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -64,6 +65,7 @@ data class SystemSettingsState(
   val remoteConfigVersion: Long = 0L,
   val remoteConfigLastSyncAt: Long = 0L,
   val trustedBackendPublicKeyHex: String = "",
+  val localServerToken: String = "",
 )
 
 class AppPreferences(private val context: Context) {
@@ -109,6 +111,7 @@ class AppPreferences(private val context: Context) {
     val REMOTE_CFG_VER = longPreferencesKey("remote_config_version")
     val REMOTE_CFG_SYNC_AT = longPreferencesKey("remote_config_last_sync_at")
     val TRUSTED_BACKEND_PUB_HEX = stringPreferencesKey("trusted_backend_public_key_hex")
+    val LOCAL_SERVER_TOKEN_ENC = stringPreferencesKey("local_server_token_enc")
   }
 
   val settingsFlow: Flow<SystemSettingsState> = context.vuzPrefs.data.map { p ->
@@ -154,6 +157,7 @@ class AppPreferences(private val context: Context) {
       remoteConfigVersion = p[Keys.REMOTE_CFG_VER] ?: 0L,
       remoteConfigLastSyncAt = p[Keys.REMOTE_CFG_SYNC_AT] ?: 0L,
       trustedBackendPublicKeyHex = p[Keys.TRUSTED_BACKEND_PUB_HEX] ?: "",
+      localServerToken = CryptoVault.decryptSecret(p[Keys.LOCAL_SERVER_TOKEN_ENC] ?: ""),
     )
   }
 
@@ -322,6 +326,17 @@ class AppPreferences(private val context: Context) {
 
   suspend fun setTrustedBackendPublicKeyHex(hex: String) {
     context.vuzPrefs.edit { it[Keys.TRUSTED_BACKEND_PUB_HEX] = hex.trim() }
+  }
+
+  suspend fun setLocalServerToken(rawToken: String) {
+    val clean = rawToken.trim()
+    context.vuzPrefs.edit { prefs ->
+      if (clean.isEmpty()) {
+        prefs.remove(Keys.LOCAL_SERVER_TOKEN_ENC)
+      } else {
+        prefs[Keys.LOCAL_SERVER_TOKEN_ENC] = CryptoVault.encryptSecret(clean)
+      }
+    }
   }
 
   suspend fun saveVerifiedRemoteConfig(

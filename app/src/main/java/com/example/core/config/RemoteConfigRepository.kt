@@ -127,13 +127,18 @@ object RemoteConfigRepository {
     val curSettings = prefs.settingsFlow.first()
     var pinnedKey = curSettings.trustedBackendPublicKeyHex.trim()
     if (pinnedKey.length != 64) {
-      val probe = serverClient.probeHealth(backendUrl)
+      val probe = serverClient.probeHealth(backendUrl, curSettings.localServerToken)
       if (probe.reachable && probe.ed25519PublicKeyHex.length == 64) {
         pinnedKey = probe.ed25519PublicKeyHex
         prefs.setTrustedBackendPublicKeyHex(pinnedKey)
       }
     }
-    val rawEnvelope = serverClient.fetchRemoteConfigJson(backendUrl, env = "production", username = username)
+    val rawEnvelope = serverClient.fetchRemoteConfigJson(
+      baseUrl = backendUrl,
+      env = "production",
+      username = username,
+      localSessionToken = curSettings.localServerToken,
+    )
       .getOrElse { return Result.failure(it) }
     val verified = verifySignedConfigEnvelope(
       envelopeJson = rawEnvelope,

@@ -675,16 +675,24 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     _statusBanner.value = msg
   }
 
-  fun probeBackend(url: String) {
+  fun probeBackend(url: String, sessionToken: String? = null) {
     viewModelScope.launch {
       repo.prefs.setBackendUrl(url)
-      val res = repo.serverClient.probeHealth(url)
+      if (sessionToken != null) {
+        repo.prefs.setLocalServerToken(sessionToken)
+      }
+      val effectiveToken = sessionToken?.trim() ?: settings.value.localServerToken
+      val res = repo.serverClient.probeHealth(url, effectiveToken)
       _backendProbe.value = res
       if (res.reachable && res.ed25519PublicKeyHex.length == 64) {
         repo.prefs.setTrustedBackendPublicKeyHex(res.ed25519PublicKeyHex)
         syncRemoteConfig(silent = true)
       }
     }
+  }
+
+  fun setLocalServerToken(token: String) {
+    viewModelScope.launch { repo.prefs.setLocalServerToken(token) }
   }
 
   fun syncRemoteConfig(silent: Boolean = false) {

@@ -797,6 +797,7 @@ fun VuzToolApp(
                     }
                   },
                   onProbeBackend = vm::probeBackend,
+                  onSaveLocalServerToken = vm::setLocalServerToken,
                   onCheckBackendOta = vm::checkBackendOta,
                   onUnlockDeveloperMode = vm::tryUnlockDeveloperMode,
                   onDisableDeveloperMode = vm::disableDeveloperMode,

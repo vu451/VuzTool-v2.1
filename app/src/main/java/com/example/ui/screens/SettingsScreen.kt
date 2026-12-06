@@ -24,9 +24,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.BuildConfig
+import com.example.R
 import com.example.core.config.RemoteConfigState
 import com.example.data.local.AppMode
 import com.example.data.local.SystemSettingsState
@@ -68,6 +71,7 @@ fun SettingsScreen(
   onDeleteAllPersonalData: () -> Unit,
   onDeleteAccountAndAllData: () -> Unit = {},
   onProbeBackend: (String) -> Unit,
+  onSaveLocalServerToken: (String) -> Unit = {},
   onCheckBackendOta: (String, String, (String) -> Unit) -> Unit = { _, _, cb -> cb("v${BuildConfig.VERSION_NAME} (Local)") },
   onUnlockDeveloperMode: () -> Unit = {},
   onDisableDeveloperMode: () -> Unit = {},
@@ -78,6 +82,8 @@ fun SettingsScreen(
 ) {
   val context = LocalContext.current
   var backendUrl by remember(settings.backendUrl) { mutableStateOf(settings.backendUrl) }
+  var serverSessionToken by remember(settings.localServerToken) { mutableStateOf(settings.localServerToken) }
+  var showAiCloudSyncConsent by remember { mutableStateOf(false) }
   var updateCheckMessage by remember { mutableStateOf<String?>(null) }
   var versionTapCount by remember { mutableIntStateOf(0) }
   var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -169,7 +175,13 @@ fun SettingsScreen(
           }
           Switch(
             checked = settings.aiCloudSyncEnabled,
-            onCheckedChange = onSetAiCloudSync,
+            onCheckedChange = { wantEnable ->
+              if (wantEnable && !settings.aiCloudSyncEnabled) {
+                showAiCloudSyncConsent = true
+              } else {
+                onSetAiCloudSync(wantEnable)
+              }
+            },
             modifier = Modifier.testTag("settings_ai_cloud_sync_switch"),
           )
         }
@@ -527,9 +539,21 @@ fun SettingsScreen(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
           )
+          Spacer(Modifier.height(6.dp))
+          OutlinedTextField(
+            value = serverSessionToken,
+            onValueChange = { serverSessionToken = it },
+            label = { Text(stringResource(R.string.settings_server_session_token)) },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth().testTag("settings_server_session_token_input"),
+          )
           Spacer(Modifier.height(8.dp))
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(onClick = { onProbeBackend(backendUrl) }) {
+            Button(onClick = {
+              onSaveLocalServerToken(serverSessionToken)
+              onProbeBackend(backendUrl)
+            }) {
               Text(VuzStrings.t(language, "Kiểm tra", "Ping"))
             }
             backendProbe?.let { p ->
@@ -570,6 +594,40 @@ fun SettingsScreen(
         }
       }
     }
+  }
+
+  if (showAiCloudSyncConsent) {
+    AlertDialog(
+      onDismissRequest = { showAiCloudSyncConsent = false },
+      containerColor = SurfaceDark,
+      title = { Text(stringResource(R.string.settings_ai_cloud_sync_consent_title), color = NeonCyan) },
+      text = {
+        Text(
+          stringResource(R.string.settings_ai_cloud_sync_consent_body),
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary,
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showAiCloudSyncConsent = false
+            onSetAiCloudSync(true)
+          },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text(stringResource(R.string.settings_ai_cloud_sync_consent_confirm))
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { showAiCloudSyncConsent = false },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text(stringResource(R.string.settings_ai_cloud_sync_consent_cancel))
+        }
+      },
+    )
   }
 
   if (showDeleteConfirm) {

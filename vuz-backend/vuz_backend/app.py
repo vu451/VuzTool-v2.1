@@ -46,7 +46,7 @@ class HttpError(Exception):
 
 
 class VuzBackendApp:
-    def __init__(self, data_dir: Path, web_dir: Optional[Path] = None):
+    def __init__(self, data_dir: Path, web_dir: Optional[Path] = None, require_local_token: bool = False):
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db = Database(self.data_dir / "vuz_backend.db")
@@ -54,6 +54,15 @@ class VuzBackendApp:
         self.limiter = SlidingRateLimiter()
         self.started_at = time.time()
         self.web_dir = web_dir or (Path(__file__).resolve().parent.parent / "web")
+        self.require_local_token = require_local_token or os.environ.get("VUZ_REQUIRE_LOCAL_TOKEN", "") == "1"
+        self.local_session_token = os.environ.get("VUZ_LOCAL_TOKEN", "").strip() or secrets.token_urlsafe(32)
+        if self.require_local_token:
+            token_path = self.data_dir / "session.token"
+            token_path.write_text(self.local_session_token, encoding="utf-8")
+            try:
+                os.chmod(token_path, 0o600)
+            except OSError:
+                pass
 
         # Optional env auto-bootstrap for the single Super Admin
         sa_user = os.environ.get("VUZ_SUPERADMIN_USER", "").strip()
@@ -276,6 +285,20 @@ class VuzBackendApp:
             "license_envelope": self._build_signed_license_envelope(int(user_row["id"]), device_id),
         }
 
+    @staticmethod
+    def _is_allowed_local_origin(origin: str) -> bool:
+        if not origin:
+            return True
+        parsed = urllib.parse.urlparse(origin)
+        return parsed.scheme == "http" and (parsed.hostname or "") in ("127.0.0.1", "localhost")
+
+    def _require_local_session_token(self, headers: Dict[str, str]) -> None:
+        if not self.require_local_token:
+            return
+        provided = (headers.get("x-vuz-session-token") or "").strip()
+        if not provided or not hmac.compare_digest(provided, self.local_session_token):
+            raise HttpError(401, "Missing or invalid X-Vuz-Session-Token", "LOCAL_TOKEN_REQUIRED")
+
     # ==================== MAIN DISPATCH ====================
     def handle(
         self,
@@ -291,19 +314,23 @@ class VuzBackendApp:
         norm_headers = {k.lower(): v for k, v in headers.items()}
 
         try:
+            origin = norm_headers.get("origin", "").strip()
+            if origin and not self._is_allowed_local_origin(origin):
+                raise HttpError(403, "Cross-origin request blocked", "ORIGIN_BLOCKED")
+
             if method == "OPTIONS":
-                origin = norm_headers.get("origin", "")
-                allow_origin = origin if (origin.startswith("http://127.0.0.1") or origin.startswith("http://localhost") or origin.startswith("https://")) else "http://127.0.0.1:8787"
+                allow_origin = origin if (origin and self._is_allowed_local_origin(origin)) else "http://127.0.0.1:8787"
                 return 204, {
                     "Access-Control-Allow-Origin": allow_origin,
                     "Vary": "Origin",
                     "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
-                    "Access-Control-Allow-Headers": "Authorization,Content-Type,X-Vuz-Timestamp,X-Vuz-Nonce,X-Vuz-Device-Id,X-Vuz-Signature,X-Bank-Signature",
+                    "Access-Control-Allow-Headers": "Authorization,Content-Type,X-Vuz-Session-Token,X-Vuz-Timestamp,X-Vuz-Nonce,X-Vuz-Device-Id,X-Vuz-Signature,X-Bank-Signature",
                 }, b""
 
             if not path.startswith("/api/"):
                 return self._serve_web(path)
 
+            self._require_local_session_token(norm_headers)
             return self._route_api(method.upper(), path, query, norm_headers, body, client_ip)
         except HttpError as he:
             return self._json_resp(he.status, {"ok": False, "error": he.message, "code": he.code})
@@ -547,7 +574,14 @@ class VuzBackendApp:
                         conn.execute("UPDATE users SET failed_attempts=?, lockout_until=? WHERE id=?", (attempts, lock_until, user["id"]))
                         self.db.audit(username, "auth.totp_failed", username, f"attempt={attempts}", "ALERT")
                         raise HttpError(401, "Invalid 2FA TOTP code", "INVALID_TOTP")
-                conn.execute("UPDATE users SET failed_attempts=0, lockout_until=0 WHERE id=?", (user["id"],))
+                if user["pw_hash"].startswith("pbkdf2_sha256$"):
+                    conn.execute(
+                        "UPDATE users SET pw_hash=?, failed_attempts=0, lockout_until=0 WHERE id=?",
+                        (hash_password(password), user["id"]),
+                    )
+                    self.db.audit(username, "auth.password_rehash", username, "Migrated pbkdf2_sha256 to modern KDF", "INFO")
+                else:
+                    conn.execute("UPDATE users SET failed_attempts=0, lockout_until=0 WHERE id=?", (user["id"],))
             self.db.audit(username, "auth.login", username, f"device={device_id}", "INFO")
             return self._json_resp(200, {"ok": True, **self._issue_session_tokens(user, device_id)})
 
