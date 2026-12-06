@@ -189,6 +189,7 @@ fun VuzToolApp(
   }
   LaunchedEffect(initialBridgePayload) {
     if (!initialBridgePayload.isNullOrBlank()) {
+      vm.auditBridgeCommand("bridge_deeplink", initialBridgePayload.take(180), "INFO")
       vm.postBanner("Termux Bridge: $initialBridgePayload")
     }
   }

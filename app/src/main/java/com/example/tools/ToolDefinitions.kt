@@ -181,6 +181,43 @@ object ToolDefinitions {
         ToolParamSpec("subnet", "Dải /24 (để trống = tự nhận)", "Subnet /24 (blank = auto)", "", "192.168.1"),
       ),
     ),
+    ToolDefinition(
+      id = "net_doh_lookup",
+      category = ToolCategory.NETWORK,
+      nameVi = "Tra cứu & đối chiếu DNS qua DoH",
+      nameEn = "DoH Multi-Resolver DNS Lookup",
+      descriptionVi = "Truy vấn bản ghi DNS qua Cloudflare/Google DoH và đối chiếu với System DNS.",
+      descriptionEn = "Query DNS records over Cloudflare/Google DoH and compare with System DNS.",
+      risk = RiskLevel.SAFE,
+      requiresNetwork = true,
+      params = listOf(
+        ToolParamSpec("domain", "Tên miền", "Domain", "cloudflare.com", "example.com"),
+        ToolParamSpec("type", "Loại bản ghi (A/AAAA/MX/TXT)", "Record Type", "A", "A"),
+      ),
+    ),
+    ToolDefinition(
+      id = "net_link_gateway_diag",
+      category = ToolCategory.NETWORK,
+      nameVi = "Chẩn đoán Gateway, DNS & Route",
+      nameEn = "Gateway, DNS & Route Diagnostics",
+      descriptionVi = "Kiểm tra interface, gateway, DNS server đang dùng, HTTP proxy và độ trễ DNS/TCP.",
+      descriptionEn = "Inspect active LinkProperties (interface, gateway, DNS, proxy) and DNS/TCP latency.",
+      risk = RiskLevel.SAFE,
+      requiresNetwork = true,
+      params = listOf(
+        ToolParamSpec("host", "Máy chủ kiểm tra", "Target Host", "1.1.1.1", "1.1.1.1"),
+      ),
+    ),
+    ToolDefinition(
+      id = "net_captive_http_probe",
+      category = ToolCategory.NETWORK,
+      nameVi = "Kiểm tra Captive Portal (204)",
+      nameEn = "Captive Portal & 204 Health Probe",
+      descriptionVi = "Kiểm tra cổng đăng nhập Wi-Fi (Captive Portal) và khả năng thông mạng Internet.",
+      descriptionEn = "Detect Wi-Fi captive portals and verify 204 internet reachability.",
+      risk = RiskLevel.SAFE,
+      requiresNetwork = true,
+    ),
 
     // ==================== 2. CYBERSECURITY (10) ====================
     ToolDefinition(

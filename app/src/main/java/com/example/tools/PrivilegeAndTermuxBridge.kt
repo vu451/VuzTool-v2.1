@@ -1,6 +1,7 @@
 package com.example.tools
 
 import android.Manifest
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,8 +10,25 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.example.security.Ed25519Verifier
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import java.io.File
+import java.net.URI
+import java.security.SecureRandom
+import java.util.Collections
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class PrivilegeTier(val labelVi: String, val labelEn: String) {
   NON_ROOT_STANDARD("Non-Root Chuẩn", "Non-Root Standard"),
@@ -28,14 +46,115 @@ data class PrivilegeStatusSnapshot(
   val writeSecureSettingsGranted: Boolean,
   val termuxInstalled: Boolean,
   val canDrawOverlays: Boolean,
+  val termuxVersionName: String = "",
+  val termuxRunCommandGranted: Boolean = false,
+  val termuxServiceResolvable: Boolean = false,
+)
+
+enum class TermuxDoctorStatus {
+  PASS,
+  WARN,
+  FAIL,
+}
+
+data class TermuxDoctorItem(
+  val id: String,
+  val titleVi: String,
+  val titleEn: String,
+  val status: TermuxDoctorStatus,
+  val detailVi: String,
+  val detailEn: String,
+  val fixStepsVi: String,
+  val fixStepsEn: String,
+  val fixCommand: String = "",
+  val canRequestRunCommandPermission: Boolean = false,
+  val canRequestShizukuPermission: Boolean = false,
+)
+
+data class TermuxDoctorReport(
+  val checkedAtMs: Long,
+  val items: List<TermuxDoctorItem>,
+  val localServerReachable: Boolean,
+  val termuxInstalled: Boolean,
+  val runCommandGranted: Boolean,
+)
+
+enum class TermuxExecChannel(val labelVi: String, val labelEn: String) {
+  LOCAL_SERVER_SSE("Server cục bộ (127.0.0.1 SSE)", "Local Server (127.0.0.1 SSE)"),
+  RUN_COMMAND_INTENT("Termux RUN_COMMAND (PendingIntent)", "Termux RUN_COMMAND (PendingIntent)"),
+}
+
+data class TermuxExecState(
+  val running: Boolean = false,
+  val channel: TermuxExecChannel? = null,
+  val jobId: String? = null,
+  val command: String = "",
+  val stdout: String = "",
+  val stderr: String = "",
+  val exitCode: Int? = null,
+  val statusMessage: String = "",
+  val truncated: Boolean = false,
+  val updatedAtMs: Long = 0L,
 )
 
 object PrivilegeAndTermuxBridge {
 
+  const val PERMISSION_TERMUX_RUN_COMMAND = "com.termux.permission.RUN_COMMAND"
+  const val DEFAULT_LOCAL_SERVER_URL = "http://127.0.0.1:8787"
+  const val MAX_OUTPUT_CHARS = 65_536
+  const val MAX_CONCURRENT_JOBS = 2
+  const val DEFAULT_TIMEOUT_SEC = 15
+  const val MAX_TIMEOUT_SEC = 60
+  private const val MAX_DEEP_LINK_PAYLOAD_LEN = 4096
+
+  private val allowedTermuxExecutables = setOf(
+    "/data/data/com.termux/files/usr/bin/bash",
+    "/data/data/com.termux/files/usr/bin/sh",
+    "/data/data/com.termux/files/usr/bin/python",
+    "/data/data/com.termux/files/usr/bin/python3",
+    "/data/data/com.termux/files/usr/bin/vuz",
+    "/data/data/com.termux/files/usr/bin/ping",
+    "/data/data/com.termux/files/usr/bin/dig",
+    "/data/data/com.termux/files/usr/bin/ip",
+  )
+
+  private val rng = SecureRandom()
+  private val pendingNonces = Collections.synchronizedSet(mutableSetOf<String>())
+  private val activeJobsCount = AtomicInteger(0)
+  private val stopRequested = AtomicBoolean(false)
+  @Volatile private var activeHttpCall: Call? = null
+  @Volatile private var activeLocalJobId: String? = null
+
+  private val _execState = MutableStateFlow(TermuxExecState())
+  val execState: StateFlow<TermuxExecState> = _execState.asStateFlow()
+
+  private val localHttpClient = OkHttpClient.Builder()
+    .connectTimeout(3, TimeUnit.SECONDS)
+    .readTimeout(65, TimeUnit.SECONDS)
+    .build()
+
   fun inspectPrivileges(context: Context): PrivilegeStatusSnapshot {
     val pm = context.packageManager
+    val termuxPkg = getPackageInfoCompat(pm, "com.termux")
+    val termuxInstalled = termuxPkg != null
+    val termuxVersion = termuxPkg?.versionName.orEmpty()
+    val runCmdGranted = ContextCompat.checkSelfPermission(
+      context,
+      PERMISSION_TERMUX_RUN_COMMAND,
+    ) == PackageManager.PERMISSION_GRANTED
+    val serviceResolvable = if (termuxInstalled) {
+      val probe = Intent("com.termux.RUN_COMMAND").setClassName("com.termux", "com.termux.app.RunCommandService")
+      runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          pm.resolveService(probe, PackageManager.ResolveInfoFlags.of(0)) != null
+        } else {
+          @Suppress("DEPRECATION")
+          pm.resolveService(probe, 0) != null
+        }
+      }.getOrDefault(false)
+    } else false
+
     val shizukuInstalled = isPackageInstalled(pm, "moe.shizuku.privileged.api")
-    val termuxInstalled = isPackageInstalled(pm, "com.termux")
     val binderAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
     val shizukuGranted = if (binderAlive) {
       runCatching { Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrDefault(false)
@@ -66,6 +185,9 @@ object PrivilegeAndTermuxBridge {
       writeSecureSettingsGranted = writeSecure,
       termuxInstalled = termuxInstalled,
       canDrawOverlays = overlayOk,
+      termuxVersionName = termuxVersion,
+      termuxRunCommandGranted = runCmdGranted,
+      termuxServiceResolvable = serviceResolvable,
     )
   }
 
@@ -92,6 +214,19 @@ object PrivilegeAndTermuxBridge {
     "adb shell pm trim-caches 512M",
   )
 
+  fun isAllowedExecutablePath(path: String): Boolean {
+    val clean = path.trim()
+    if (clean.contains("..") || clean.contains('\u0000')) return false
+    return clean in allowedTermuxExecutables
+  }
+
+  fun isLocalLoopbackUrl(rawUrl: String): Boolean {
+    val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    val host = uri.host?.lowercase().orEmpty()
+    return scheme in setOf("http", "https") && host in setOf("127.0.0.1", "localhost")
+  }
+
   fun runRootCommand(cmd: String): Pair<Boolean, String> {
     if (!isRootBinaryPresent()) {
       return false to "Root binary (su) not present on device"
@@ -109,8 +244,483 @@ object PrivilegeAndTermuxBridge {
   }
 
   /**
+   * Runs Termux Doctor checks in strict order:
+   * 1) Termux installed & version
+   * 2) com.termux.permission.RUN_COMMAND granted
+   * 3) allow-external-apps=true in ~/.termux/termux.properties
+   * 4) Python available
+   * 5) Vuz local server running (GET /api/health)
+   * 6) Shizuku running
+   */
+  suspend fun runTermuxDoctorChecks(
+    context: Context,
+    localServerUrl: String = DEFAULT_LOCAL_SERVER_URL,
+    localSessionToken: String = "",
+  ): TermuxDoctorReport = withContext(Dispatchers.IO) {
+    val snap = inspectPrivileges(context)
+    val baseUrl = if (isLocalLoopbackUrl(localServerUrl)) localServerUrl.trimEnd('/') else DEFAULT_LOCAL_SERVER_URL
+
+    // Probe local server /api/health & optional /api/termux/doctor
+    var healthOk = false
+    var healthDetail = ""
+    var externalAppsProp: Boolean? = null
+    var pythonVersion = ""
+
+    runCatching {
+      val req = Request.Builder()
+        .url("$baseUrl/api/health")
+        .apply { if (localSessionToken.isNotBlank()) header("X-Vuz-Session-Token", localSessionToken.trim()) }
+        .get()
+        .build()
+      localHttpClient.newCall(req).execute().use { resp ->
+        healthOk = resp.isSuccessful
+        val body = resp.body?.string().orEmpty()
+        if (resp.isSuccessful) {
+          val j = runCatching { JSONObject(body) }.getOrNull()
+          val ver = j?.optString("version", "").orEmpty()
+          healthDetail = if (ver.isNotBlank()) "v$ver (HTTP ${resp.code})" else "HTTP ${resp.code}"
+        } else {
+          healthDetail = "HTTP ${resp.code}"
+        }
+      }
+    }.onFailure { e ->
+      healthDetail = e.message ?: "Connection refused"
+    }
+
+    if (healthOk) {
+      runCatching {
+        val docReq = Request.Builder()
+          .url("$baseUrl/api/termux/doctor")
+          .apply { if (localSessionToken.isNotBlank()) header("X-Vuz-Session-Token", localSessionToken.trim()) }
+          .get()
+          .build()
+        localHttpClient.newCall(docReq).execute().use { resp ->
+          if (resp.isSuccessful) {
+            val j = JSONObject(resp.body?.string().orEmpty())
+            if (j.has("allow_external_apps")) {
+              externalAppsProp = j.optBoolean("allow_external_apps")
+            }
+            pythonVersion = j.optString("python_version", "").trim()
+          }
+        }
+      }
+    }
+
+    val items = buildList {
+      // 1. Termux installed + version
+      add(
+        TermuxDoctorItem(
+          id = "termux_installed",
+          titleVi = "1. Ứng dụng Termux (com.termux)",
+          titleEn = "1. Termux App (com.termux)",
+          status = if (snap.termuxInstalled) TermuxDoctorStatus.PASS else TermuxDoctorStatus.FAIL,
+          detailVi = if (snap.termuxInstalled) {
+            "Đã cài đặt ${snap.termuxVersionName.ifBlank { "(unknown version)" }}"
+          } else {
+            "Chưa cài đặt Termux trên thiết bị."
+          },
+          detailEn = if (snap.termuxInstalled) {
+            "Installed ${snap.termuxVersionName.ifBlank { "(unknown version)" }}"
+          } else {
+            "Termux is not installed on this device."
+          },
+          fixStepsVi = "Cài đặt Termux bản chính thức từ GitHub Releases hoặc F-Droid (tránh bản Play Store cũ).",
+          fixStepsEn = "Install official Termux from GitHub Releases or F-Droid (avoid outdated Play Store build).",
+          fixCommand = "https://github.com/termux/termux-app/releases",
+        ),
+      )
+
+      // 2. RUN_COMMAND permission
+      add(
+        TermuxDoctorItem(
+          id = "run_command_permission",
+          titleVi = "2. Quyền com.termux.permission.RUN_COMMAND",
+          titleEn = "2. com.termux.permission.RUN_COMMAND Permission",
+          status = when {
+            !snap.termuxInstalled -> TermuxDoctorStatus.FAIL
+            snap.termuxRunCommandGranted -> TermuxDoctorStatus.PASS
+            else -> TermuxDoctorStatus.FAIL
+          },
+          detailVi = if (snap.termuxRunCommandGranted) "Đã cấp quyền thực thi lệnh Termux." else "Chưa cấp quyền RUN_COMMAND.",
+          detailEn = if (snap.termuxRunCommandGranted) "RUN_COMMAND runtime permission granted." else "RUN_COMMAND permission not granted.",
+          fixStepsVi = "Nhấn 'Sửa' để yêu cầu cấp quyền RUN_COMMAND từ Android hoặc bật trong Cài đặt ứng dụng > Quyền.",
+          fixStepsEn = "Tap 'Fix' to request RUN_COMMAND permission or enable it in App Settings > Permissions.",
+          canRequestRunCommandPermission = snap.termuxInstalled && !snap.termuxRunCommandGranted,
+        ),
+      )
+
+      // 3. allow-external-apps=true
+      val extStatus = when {
+        !snap.termuxInstalled -> TermuxDoctorStatus.FAIL
+        externalAppsProp == true -> TermuxDoctorStatus.PASS
+        externalAppsProp == false -> TermuxDoctorStatus.FAIL
+        else -> TermuxDoctorStatus.WARN
+      }
+      add(
+        TermuxDoctorItem(
+          id = "allow_external_apps",
+          titleVi = "3. Cấu hình allow-external-apps=true",
+          titleEn = "3. allow-external-apps=true in termux.properties",
+          status = extStatus,
+          detailVi = when (externalAppsProp) {
+            true -> "Đã bật allow-external-apps=true trong ~/.termux/termux.properties."
+            false -> "Chưa bật allow-external-apps=true trong ~/.termux/termux.properties."
+            null -> "Không đọc trực tiếp từ sandbox Android (cần kiểm tra trong Termux hoặc qua Server cục bộ)."
+          },
+          detailEn = when (externalAppsProp) {
+            true -> "allow-external-apps=true is enabled in ~/.termux/termux.properties."
+            false -> "allow-external-apps=true is missing in ~/.termux/termux.properties."
+            null -> "Cannot read Termux home directly from Android sandbox; verify in Termux or start local server."
+          },
+          fixStepsVi = "Mở Termux, dán lệnh sau để bật allow-external-apps=true và tải lại cấu hình:",
+          fixStepsEn = "Open Termux and run this command to enable allow-external-apps=true and reload settings:",
+          fixCommand = "mkdir -p ~/.termux && grep -qxF 'allow-external-apps=true' ~/.termux/termux.properties || echo 'allow-external-apps=true' >> ~/.termux/termux.properties && termux-reload-settings",
+        ),
+      )
+
+      // 4. Python available
+      val pyStatus = when {
+        !snap.termuxInstalled -> TermuxDoctorStatus.FAIL
+        pythonVersion.isNotBlank() -> TermuxDoctorStatus.PASS
+        else -> TermuxDoctorStatus.WARN
+      }
+      add(
+        TermuxDoctorItem(
+          id = "python_available",
+          titleVi = "4. Python 3 trong Termux",
+          titleEn = "4. Python 3 Availability",
+          status = pyStatus,
+          detailVi = if (pythonVersion.isNotBlank()) "Sẵn sàng ($pythonVersion)" else "Chưa xác minh được Python (khởi động Vuz Server hoặc kiểm tra trong Termux).",
+          detailEn = if (pythonVersion.isNotBlank()) "Available ($pythonVersion)" else "Python not verified yet (start Vuz local server or check in Termux).",
+          fixStepsVi = "Cài đặt Python 3 trong Termux bằng lệnh bên dưới:",
+          fixStepsEn = "Install Python 3 in Termux using the command below:",
+          fixCommand = "pkg update -y && pkg install -y python && python3 --version",
+        ),
+      )
+
+      // 5. Vuz local server GET /api/health
+      add(
+        TermuxDoctorItem(
+          id = "vuz_local_server",
+          titleVi = "5. Vuz Local Server (127.0.0.1)",
+          titleEn = "5. Vuz Local Server (GET /api/health)",
+          status = if (healthOk) TermuxDoctorStatus.PASS else TermuxDoctorStatus.WARN,
+          detailVi = if (healthOk) "Đang chạy tại $baseUrl ($healthDetail)" else "Chưa kết nối được $baseUrl ($healthDetail). Sẽ dùng RUN_COMMAND dự phòng.",
+          detailEn = if (healthOk) "Running at $baseUrl ($healthDetail)" else "Not reachable at $baseUrl ($healthDetail). Fallback RUN_COMMAND will be used.",
+          fixStepsVi = "Chạy Vuz Local Server trong Termux để hỗ trợ JSON & stream stdout/stderr qua SSE:",
+          fixStepsEn = "Start Vuz Local Server in Termux for JSON + SSE stdout/stderr streaming:",
+          fixCommand = "cd ~/VuzTool-git/vuz-backend && python3 vuz_server.py --host 127.0.0.1 --port 8787",
+        ),
+      )
+
+      // 6. Shizuku running
+      val shizukuStatus = when {
+        snap.shizukuBinderAlive && snap.shizukuPermissionGranted -> TermuxDoctorStatus.PASS
+        snap.shizukuInstalled -> TermuxDoctorStatus.WARN
+        else -> TermuxDoctorStatus.WARN
+      }
+      add(
+        TermuxDoctorItem(
+          id = "shizuku_running",
+          titleVi = "6. Dịch vụ Shizuku (ADB nâng cao)",
+          titleEn = "6. Shizuku Service (Elevated ADB)",
+          status = shizukuStatus,
+          detailVi = when {
+            snap.shizukuBinderAlive && snap.shizukuPermissionGranted -> "Đang chạy & đã cấp quyền (UID ${snap.shizukuUid})."
+            snap.shizukuBinderAlive -> "Shizuku đang chạy nhưng chưa cấp quyền cho Vuz Tool."
+            snap.shizukuInstalled -> "Đã cài Shizuku nhưng dịch vụ chưa khởi động."
+            else -> "Chưa cài Shizuku (tùy chọn cho tác vụ ADB không root)."
+          },
+          detailEn = when {
+            snap.shizukuBinderAlive && snap.shizukuPermissionGranted -> "Running & authorized (UID ${snap.shizukuUid})."
+            snap.shizukuBinderAlive -> "Shizuku running but permission not granted."
+            snap.shizukuInstalled -> "Shizuku installed but service is not started."
+            else -> "Shizuku not installed (optional for non-root ADB tasks)."
+          },
+          fixStepsVi = "Mở ứng dụng Shizuku, khởi động dịch vụ qua Wireless Debugging rồi cấp quyền cho Vuz Tool.",
+          fixStepsEn = "Open Shizuku, start the service via Wireless Debugging, then grant permission to Vuz Tool.",
+          canRequestShizukuPermission = snap.shizukuBinderAlive && !snap.shizukuPermissionGranted,
+        ),
+      )
+    }
+
+    TermuxDoctorReport(
+      checkedAtMs = System.currentTimeMillis(),
+      items = items,
+      localServerReachable = healthOk,
+      termuxInstalled = snap.termuxInstalled,
+      runCommandGranted = snap.termuxRunCommandGranted,
+    )
+  }
+
+  /**
+   * Executes a Termux command using the prioritized execution channel:
+   * 1) Local server (127.0.0.1) with X-Vuz-Session-Token & SSE streaming
+   * 2) Fallback: RUN_COMMAND background Intent with PendingIntent result receiver.
+   * All commands are strictly evaluated by PolicyEngine before dispatch.
+   */
+  suspend fun executeTermuxCommand(
+    context: Context,
+    command: String,
+    localServerUrl: String = DEFAULT_LOCAL_SERVER_URL,
+    localSessionToken: String = "",
+    timeoutSec: Int = DEFAULT_TIMEOUT_SEC,
+    onAudit: (target: String, details: String, severity: String) -> Unit = { _, _, _ -> },
+  ): TermuxExecState = withContext(Dispatchers.IO) {
+    val cleanCmd = command.trim()
+    if (cleanCmd.isEmpty()) {
+      return@withContext TermuxExecState(running = false, exitCode = 1, statusMessage = "Empty command")
+    }
+
+    val decision = PolicyEngine.evaluate(PolicyRequest(cleanCmd))
+    if (decision.blocked) {
+      onAudit("termux_bridge", "BLOCKED (${decision.tier}): ${cleanCmd.take(160)}", "ALERT")
+      val blockedState = TermuxExecState(
+        running = false,
+        command = cleanCmd,
+        stderr = decision.reasonVi,
+        exitCode = 126,
+        statusMessage = decision.reasonVi,
+        updatedAtMs = System.currentTimeMillis(),
+      )
+      _execState.value = blockedState
+      return@withContext blockedState
+    }
+
+    if (activeJobsCount.get() >= MAX_CONCURRENT_JOBS) {
+      val busy = TermuxExecState(
+        running = false,
+        command = cleanCmd,
+        stderr = "Đã đạt giới hạn tiến trình song song ($MAX_CONCURRENT_JOBS). Hãy dừng tiến trình đang chạy.",
+        exitCode = 125,
+        statusMessage = "Concurrency limit reached ($MAX_CONCURRENT_JOBS)",
+        updatedAtMs = System.currentTimeMillis(),
+      )
+      _execState.value = busy
+      return@withContext busy
+    }
+
+    activeJobsCount.incrementAndGet()
+    stopRequested.set(false)
+    val clampedTimeout = timeoutSec.coerceIn(1, MAX_TIMEOUT_SEC)
+
+    try {
+      // Priority 1: Local Server (127.0.0.1) with Session Token + SSE
+      val baseUrl = if (isLocalLoopbackUrl(localServerUrl)) localServerUrl.trimEnd('/') else DEFAULT_LOCAL_SERVER_URL
+      val serverRes = tryExecuteViaLocalServerSse(
+        baseUrl = baseUrl,
+        sessionToken = localSessionToken,
+        command = cleanCmd,
+        timeoutSec = clampedTimeout,
+      )
+      if (serverRes != null) {
+        onAudit(
+          "termux_local_sse",
+          "cmd=${cleanCmd.take(140)} exit=${serverRes.exitCode}",
+          if ((serverRes.exitCode ?: 0) == 0) "INFO" else "WARN",
+        )
+        return@withContext serverRes
+      }
+
+      // Priority 2: Fallback RUN_COMMAND background with PendingIntent
+      val (dispatched, msg) = launchTermuxCommand(
+        context = context,
+        executablePath = "/data/data/com.termux/files/usr/bin/bash",
+        arguments = arrayOf("-lc", cleanCmd),
+        background = true,
+      )
+      val state = TermuxExecState(
+        running = dispatched,
+        channel = TermuxExecChannel.RUN_COMMAND_INTENT,
+        command = cleanCmd,
+        statusMessage = msg,
+        stderr = if (dispatched) "" else msg,
+        exitCode = if (dispatched) null else 1,
+        updatedAtMs = System.currentTimeMillis(),
+      )
+      _execState.value = state
+      onAudit(
+        "termux_run_command",
+        "dispatched=$dispatched cmd=${cleanCmd.take(140)}",
+        if (dispatched) "INFO" else "WARN",
+      )
+      state
+    } finally {
+      activeJobsCount.decrementAndGet()
+    }
+  }
+
+  private fun tryExecuteViaLocalServerSse(
+    baseUrl: String,
+    sessionToken: String,
+    command: String,
+    timeoutSec: Int,
+  ): TermuxExecState? {
+    val payload = JSONObject().apply {
+      put("command", command)
+      put("timeout_sec", timeoutSec)
+      put("max_output_bytes", MAX_OUTPUT_CHARS)
+    }.toString()
+
+    val startReq = Request.Builder()
+      .url("$baseUrl/api/termux/exec")
+      .apply { if (sessionToken.isNotBlank()) header("X-Vuz-Session-Token", sessionToken.trim()) }
+      .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+      .build()
+
+    val startResp = runCatching { localHttpClient.newCall(startReq).execute() }.getOrNull() ?: return null
+    startResp.use { resp ->
+      if (!resp.isSuccessful) {
+        // 404 means local server doesn't have /api/termux/exec; fall back cleanly.
+        if (resp.code == 404) return null
+        val errBody = resp.body?.string().orEmpty().take(400)
+        val failState = TermuxExecState(
+          running = false,
+          channel = TermuxExecChannel.LOCAL_SERVER_SSE,
+          command = command,
+          stderr = "Local server HTTP ${resp.code}: $errBody",
+          exitCode = 1,
+          statusMessage = "Server error HTTP ${resp.code}",
+          updatedAtMs = System.currentTimeMillis(),
+        )
+        _execState.value = failState
+        return failState
+      }
+
+      val startJson = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull() ?: return null
+      val jobId = startJson.optString("job_id", "").trim()
+      if (jobId.isEmpty()) return null
+
+      activeLocalJobId = jobId
+      val stdoutBuf = StringBuilder()
+      val stderrBuf = StringBuilder()
+      var exitCode: Int? = null
+      var truncated = false
+
+      _execState.value = TermuxExecState(
+        running = true,
+        channel = TermuxExecChannel.LOCAL_SERVER_SSE,
+        jobId = jobId,
+        command = command,
+        statusMessage = "Đang stream SSE từ 127.0.0.1...",
+        updatedAtMs = System.currentTimeMillis(),
+      )
+
+      val sseReq = Request.Builder()
+        .url("$baseUrl/api/termux/exec/stream?job_id=$jobId")
+        .apply { if (sessionToken.isNotBlank()) header("X-Vuz-Session-Token", sessionToken.trim()) }
+        .header("Accept", "text/event-stream")
+        .get()
+        .build()
+
+      val call = localHttpClient.newCall(sseReq)
+      activeHttpCall = call
+      try {
+        call.execute().use { sseResp ->
+          val reader = sseResp.body?.byteStream()?.bufferedReader()
+          if (reader != null) {
+            var currentEvent = "message"
+            while (!stopRequested.get()) {
+              val line = reader.readLine() ?: break
+              if (line.startsWith("event:")) {
+                currentEvent = line.removePrefix("event:").trim()
+              } else if (line.startsWith("data:")) {
+                val dataRaw = line.removePrefix("data:").trim()
+                val evJson = runCatching { JSONObject(dataRaw) }.getOrNull()
+                if (evJson != null) {
+                  val chunk = evJson.optString("chunk", "")
+                  when (currentEvent) {
+                    "stdout" -> if (appendCapped(stdoutBuf, chunk)) truncated = true
+                    "stderr" -> if (appendCapped(stderrBuf, chunk)) truncated = true
+                    "done" -> {
+                      exitCode = evJson.optInt("exit_code", 0)
+                      if (evJson.optBoolean("truncated", false)) truncated = true
+                    }
+                  }
+                  _execState.value = TermuxExecState(
+                    running = exitCode == null && !stopRequested.get(),
+                    channel = TermuxExecChannel.LOCAL_SERVER_SSE,
+                    jobId = jobId,
+                    command = command,
+                    stdout = stdoutBuf.toString(),
+                    stderr = stderrBuf.toString(),
+                    exitCode = exitCode,
+                    truncated = truncated,
+                    statusMessage = if (exitCode != null) "Hoàn tất (exit $exitCode)" else "Đang chạy...",
+                    updatedAtMs = System.currentTimeMillis(),
+                  )
+                  if (currentEvent == "done") break
+                }
+              }
+            }
+          }
+        }
+      } catch (_: Exception) {
+        if (stopRequested.get()) {
+          stderrBuf.append("\n[Stopped by user]")
+          exitCode = 130
+        }
+      } finally {
+        activeHttpCall = null
+        activeLocalJobId = null
+      }
+
+      val finalState = TermuxExecState(
+        running = false,
+        channel = TermuxExecChannel.LOCAL_SERVER_SSE,
+        jobId = jobId,
+        command = command,
+        stdout = stdoutBuf.toString(),
+        stderr = stderrBuf.toString(),
+        exitCode = exitCode ?: if (stopRequested.get()) 130 else 0,
+        truncated = truncated,
+        statusMessage = if (stopRequested.get()) "Đã dừng tiến trình" else "Hoàn tất (exit ${exitCode ?: 0})",
+        updatedAtMs = System.currentTimeMillis(),
+      )
+      _execState.value = finalState
+      return finalState
+    }
+  }
+
+  fun stopActiveExecution(
+    localServerUrl: String = DEFAULT_LOCAL_SERVER_URL,
+    localSessionToken: String = "",
+  ) {
+    stopRequested.set(true)
+    activeHttpCall?.cancel()
+    val jobId = activeLocalJobId
+    if (!jobId.isNullOrBlank() && isLocalLoopbackUrl(localServerUrl)) {
+      val baseUrl = localServerUrl.trimEnd('/')
+      val req = Request.Builder()
+        .url("$baseUrl/api/termux/stop")
+        .apply { if (localSessionToken.isNotBlank()) header("X-Vuz-Session-Token", localSessionToken.trim()) }
+        .post(JSONObject().put("job_id", jobId).toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+        .build()
+      runCatching { localHttpClient.newCall(req).execute().close() }
+    }
+    _execState.value = _execState.value.copy(
+      running = false,
+      exitCode = 130,
+      statusMessage = "Đã dừng theo yêu cầu người dùng",
+      updatedAtMs = System.currentTimeMillis(),
+    )
+  }
+
+  private fun appendCapped(sb: StringBuilder, chunk: String): Boolean {
+    if (chunk.isEmpty()) return false
+    val remaining = MAX_OUTPUT_CHARS - sb.length
+    if (remaining <= 0) return true
+    if (chunk.length <= remaining) {
+      sb.append(chunk)
+      return false
+    }
+    sb.append(chunk.substring(0, remaining))
+    return true
+  }
+
+  /**
    * Dispatches a command to Termux via com.termux.RUN_COMMAND (Play-friendly explicit Intent).
-   * Note: Termux requires `allow-external-apps=true` in ~/.termux/termux.properties.
+   * Enforces PolicyEngine & executable allowlist before dispatch and attaches PendingIntent callback.
    */
   fun launchTermuxCommand(
     context: Context,
@@ -121,7 +731,38 @@ object PrivilegeAndTermuxBridge {
     if (!isPackageInstalled(context.packageManager, "com.termux")) {
       return false to "Termux (com.termux) chưa được cài đặt trên thiết bị."
     }
+    if (!isAllowedExecutablePath(executablePath)) {
+      return false to "Bị chặn: Đường dẫn thực thi không nằm trong allowlist ($executablePath)."
+    }
+    val cmdSummary = if (arguments.size >= 2 && arguments[0] == "-lc") {
+      arguments.drop(1).joinToString(" ")
+    } else {
+      "${executablePath.substringAfterLast('/')} ${arguments.joinToString(" ")}".trim()
+    }
+    val decision = PolicyEngine.evaluate(PolicyRequest(cmdSummary))
+    if (decision.blocked) {
+      return false to decision.reasonVi
+    }
+    val hasPermission = ContextCompat.checkSelfPermission(
+      context,
+      PERMISSION_TERMUX_RUN_COMMAND,
+    ) == PackageManager.PERMISSION_GRANTED
+    if (!hasPermission) {
+      return false to "Thiếu quyền com.termux.permission.RUN_COMMAND. Vui lòng cấp quyền trong Termux Doctor."
+    }
+
     return runCatching {
+      val nonceBytes = ByteArray(16).also { rng.nextBytes(it) }
+      val nonce = nonceBytes.joinToString("") { "%02x".format(it) }
+      pendingNonces.add(nonce)
+
+      val callbackIntent = Intent(context, TermuxCommandResultReceiver::class.java).apply {
+        putExtra(TermuxCommandResultReceiver.EXTRA_BRIDGE_NONCE, nonce)
+      }
+      val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+      val pendingIntent = PendingIntent.getBroadcast(context, nonce.hashCode(), callbackIntent, flags)
+
       val intent = Intent("com.termux.RUN_COMMAND").apply {
         setClassName("com.termux", "com.termux.app.RunCommandService")
         putExtra("com.termux.RUN_COMMAND_PATH", executablePath)
@@ -129,6 +770,7 @@ object PrivilegeAndTermuxBridge {
         putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
         putExtra("com.termux.RUN_COMMAND_BACKGROUND", background)
         putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0")
+        putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pendingIntent)
       }
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         context.startForegroundService(intent)
@@ -147,25 +789,79 @@ object PrivilegeAndTermuxBridge {
     }
   }
 
+  fun consumePendingNonce(nonce: String): Boolean {
+    if (nonce.isBlank()) return false
+    return pendingNonces.remove(nonce)
+  }
+
+  fun onTermuxPendingIntentResult(
+    stdout: String,
+    stderr: String,
+    exitCode: Int,
+    errCode: Int,
+    errMsg: String,
+  ) {
+    val combinedErr = buildString {
+      if (stderr.isNotBlank()) append(stderr.take(MAX_OUTPUT_CHARS))
+      if (errCode != 0 || errMsg.isNotBlank()) {
+        if (isNotEmpty()) append("\n")
+        append("Termux err=$errCode $errMsg".trim())
+      }
+    }
+    val truncated = stdout.length > MAX_OUTPUT_CHARS || combinedErr.length > MAX_OUTPUT_CHARS
+    _execState.value = _execState.value.copy(
+      running = false,
+      channel = TermuxExecChannel.RUN_COMMAND_INTENT,
+      stdout = stdout.take(MAX_OUTPUT_CHARS),
+      stderr = combinedErr.take(MAX_OUTPUT_CHARS),
+      exitCode = exitCode,
+      truncated = truncated,
+      statusMessage = if (exitCode == 0 && errCode == 0) "Hoàn tất qua RUN_COMMAND (exit 0)" else "Hoàn tất (exit $exitCode)",
+      updatedAtMs = System.currentTimeMillis(),
+    )
+  }
+
+  /**
+   * Parses and validates incoming vuztool://bridge?payload=... deep links as UNTRUSTED input.
+   * Rejects oversized, malformed, or stale payloads and strips control/ANSI characters.
+   */
   fun parseBridgeDeepLink(uri: Uri?): String? {
     if (uri == null || uri.scheme != "vuztool" || uri.host != "bridge") return null
     val raw = uri.getQueryParameter("payload") ?: return null
+    if (raw.length > MAX_DEEP_LINK_PAYLOAD_LEN) return null
     return runCatching {
-      String(Ed25519Verifier.decodeBase64Url(raw), Charsets.UTF_8)
+      val decoded = String(Ed25519Verifier.decodeBase64Url(raw), Charsets.UTF_8)
+      if (decoded.length > MAX_DEEP_LINK_PAYLOAD_LEN) return null
+      val json = JSONObject(decoded)
+      val action = sanitizeUntrustedText(json.optString("action", "")).take(64)
+      if (action.isBlank()) return null
+      val ts = json.optLong("ts", 0L)
+      val now = System.currentTimeMillis()
+      if (ts > 0L && kotlin.math.abs(now - ts) > 86_400_000L) return null
+      val summary = sanitizeUntrustedText(json.optString("summary", "")).take(240)
+      if (summary.isNotBlank()) "$action: $summary" else action
     }.getOrNull()
   }
 
-  private fun isPackageInstalled(pm: PackageManager, pkg: String): Boolean {
-    return runCatching {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
-      } else {
-        @Suppress("DEPRECATION")
-        pm.getPackageInfo(pkg, 0)
-      }
-      true
-    }.getOrDefault(false)
+  private fun sanitizeUntrustedText(input: String): String {
+    // Strip ANSI escape codes and control characters
+    return input
+      .replace(Regex("""\u001B\[[0-9;]*[A-Za-z]"""), "")
+      .filter { it >= ' ' || it == '\n' }
+      .trim()
   }
+
+  private fun getPackageInfoCompat(pm: PackageManager, pkg: String) = runCatching {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+    } else {
+      @Suppress("DEPRECATION")
+      pm.getPackageInfo(pkg, 0)
+    }
+  }.getOrNull()
+
+  private fun isPackageInstalled(pm: PackageManager, pkg: String): Boolean =
+    getPackageInfoCompat(pm, pkg) != null
 
   private fun isRootBinaryPresent(): Boolean {
     val paths = listOf("/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su")

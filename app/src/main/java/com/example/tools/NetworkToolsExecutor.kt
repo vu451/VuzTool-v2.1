@@ -25,6 +25,25 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLSocket
 
+data class NetworkDoctorReport(
+  val hasNetwork: Boolean,
+  val transports: String,
+  val validatedInternet: Boolean,
+  val dnsResponsive: Boolean,
+  val dnsDetail: String,
+  val latencyMs: Long,
+  val publicIp: String,
+  val ispInfo: String,
+  val cloudflareTrace: String,
+  val downloadMbps: Double,
+  val captivePortalDetected: Boolean,
+  val captivePortalDetail: String,
+  val summaryVi: String,
+  val summaryEn: String,
+  val recommendationsVi: List<String>,
+  val recommendationsEn: List<String>,
+)
+
 class NetworkToolsExecutor(
   private val context: Context,
   private val httpClient: OkHttpClient =
@@ -53,6 +72,9 @@ class NetworkToolsExecutor(
         "net_rdap_whois" -> rdapWhois(params["domain"].orEmpty())
         "net_wol_builder" -> wolSender(params["mac"].orEmpty(), params["broadcast"].orEmpty())
         "net_lan_scan" -> lanDiscovery(params["subnet"].orEmpty())
+        "net_doh_lookup" -> dohDnsLookup(params["domain"].orEmpty(), params["type"].orEmpty())
+        "net_link_gateway_diag" -> linkGatewayDiag(params["host"].orEmpty())
+        "net_captive_http_probe" -> captivePortalProbe()
         else -> ToolExecutionResult(toolId, false, "Unknown network tool: $toolId")
       }
     }.getOrElse { e ->
@@ -468,6 +490,293 @@ class NetworkToolsExecutor(
       summary = "LAN $prefix.0/24: ${sorted.size} thiết bị phản hồi",
       rows = rows,
       rawOutput = raw,
+    )
+  }
+
+  private fun dohDnsLookup(rawDomain: String, rawType: String): ToolExecutionResult {
+    val domain = rawDomain.trim().lowercase().removePrefix("https://").removePrefix("http://").substringBefore("/")
+    require(domain.contains(".")) { "Valid domain required (e.g. cloudflare.com)" }
+    val recType = rawType.trim().uppercase().ifBlank { "A" }.let {
+      if (it in setOf("A", "AAAA", "MX", "TXT", "NS", "CNAME")) it else "A"
+    }
+
+    val rows = mutableListOf<Pair<String, String>>()
+    val rawSb = StringBuilder()
+
+    // 1. System DNS
+    val sysT0 = System.nanoTime()
+    val sysIps = runCatching {
+      InetAddress.getAllByName(domain).mapNotNull { it.hostAddress }.distinct()
+    }.getOrElse { listOf("ERR: ${it.message}") }
+    val sysMs = ((System.nanoTime() - sysT0) / 1_000_000L).coerceAtLeast(1L)
+    rows.add("System DNS (${sysMs}ms)" to sysIps.joinToString(", "))
+    rawSb.appendLine("System DNS ($sysMs ms): $sysIps")
+
+    // 2. Cloudflare & Google DoH JSON API
+    val resolvers = listOf(
+      "Cloudflare DoH" to "https://cloudflare-dns.com/dns-query?name=$domain&type=$recType",
+      "Google DoH" to "https://dns.google/resolve?name=$domain&type=$recType",
+    )
+    for ((label, url) in resolvers) {
+      val t0 = System.nanoTime()
+      val resText = runCatching {
+        val req = Request.Builder().url(url).header("Accept", "application/dns-json").get().build()
+        httpClient.newCall(req).execute().use { resp ->
+          val body = resp.body?.string().orEmpty()
+          if (!resp.isSuccessful) return@use "HTTP ${resp.code}"
+          val j = JSONObject(body)
+          val ans = j.optJSONArray("Answer")
+          if (ans == null || ans.length() == 0) {
+            "No records (Status ${j.optInt("Status")})"
+          } else {
+            (0 until ans.length()).map { idx -> ans.getJSONObject(idx).optString("data") }
+              .filter { it.isNotBlank() }
+              .distinct()
+              .joinToString(", ")
+          }
+        }
+      }.getOrElse { "ERR: ${it.message}" }
+      val dt = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+      rows.add("$label ($recType, ${dt}ms)" to resText)
+      rawSb.appendLine("$label ($recType, $dt ms): $resText")
+    }
+
+    return ToolExecutionResult(
+      "net_doh_lookup",
+      true,
+      "DoH $recType lookup for $domain",
+      rows,
+      rawSb.toString(),
+    )
+  }
+
+  private fun linkGatewayDiag(rawHost: String): ToolExecutionResult {
+    val host = rawHost.trim().removePrefix("https://").removePrefix("http://").substringBefore("/").ifBlank { "1.1.1.1" }
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val net = cm.activeNetwork
+    val lp = cm.getLinkProperties(net)
+
+    val rows = mutableListOf<Pair<String, String>>()
+    if (lp != null) {
+      rows.add("Interface" to (lp.interfaceName ?: "-"))
+      rows.add("DNS Servers" to lp.dnsServers.mapNotNull { it.hostAddress }.joinToString(", ").ifBlank { "-" })
+      val gateways = lp.routes.mapNotNull { it.gateway?.hostAddress }.distinct()
+      rows.add("Gateways" to gateways.joinToString(", ").ifBlank { "-" })
+      rows.add("Domains" to (lp.domains ?: "-"))
+      rows.add("HTTP Proxy" to (lp.httpProxy?.let { "${it.host}:${it.port}" } ?: "None"))
+    } else {
+      rows.add("LinkProperties" to "Unavailable (Offline)")
+    }
+
+    // DNS + TCP + TLS timing probe
+    val dnsStart = System.nanoTime()
+    val resolved = runCatching { InetAddress.getByName(host).hostAddress }.getOrNull()
+    val dnsMs = ((System.nanoTime() - dnsStart) / 1_000_000L).coerceAtLeast(1L)
+    rows.add("DNS Resolve ($host)" to if (resolved != null) "$resolved (${dnsMs}ms)" else "FAILED (${dnsMs}ms)")
+
+    if (resolved != null) {
+      val tcpStart = System.nanoTime()
+      val tcpOk = runCatching {
+        Socket().use { s -> s.connect(InetSocketAddress(resolved, 443), 3000); true }
+      }.getOrDefault(false)
+      val tcpMs = ((System.nanoTime() - tcpStart) / 1_000_000L).coerceAtLeast(1L)
+      rows.add("TCP :443 Handshake" to if (tcpOk) "OK (${tcpMs}ms)" else "FAILED (${tcpMs}ms)")
+    }
+
+    return ToolExecutionResult(
+      "net_link_gateway_diag",
+      lp != null,
+      "Link ${lp?.interfaceName ?: "offline"} • DNS ${dnsMs}ms",
+      rows,
+      rows.joinToString("\n") { "${it.first}: ${it.second}" },
+    )
+  }
+
+  private fun captivePortalProbe(): ToolExecutionResult {
+    val endpoints = listOf(
+      "Google 204" to "https://connectivitycheck.gstatic.com/generate_204",
+      "Cloudflare 204" to "https://cp.cloudflare.com/generate_204",
+    )
+    val rows = mutableListOf<Pair<String, String>>()
+    var captiveDetected = false
+    var anyReachable = false
+
+    for ((name, url) in endpoints) {
+      val t0 = System.nanoTime()
+      val res = runCatching {
+        val req = Request.Builder().url(url).get().build()
+        httpClient.newCall(req).execute().use { resp ->
+          val dt = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+          if (resp.code == 204) {
+            anyReachable = true
+            "OK HTTP 204 (${dt}ms)"
+          } else if (resp.isRedirect) {
+            captiveDetected = true
+            "CAPTIVE REDIRECT ${resp.code} -> ${resp.header("Location") ?: "?"}"
+          } else {
+            captiveDetected = true
+            "UNEXPECTED HTTP ${resp.code} (${dt}ms)"
+          }
+        }
+      }.getOrElse { e ->
+        "ERR: ${e.message}"
+      }
+      rows.add(name to res)
+    }
+
+    val summary = when {
+      captiveDetected -> "Phát hiện Captive Portal / Proxy can thiệp!"
+      anyReachable -> "Kết nối Internet thông suốt (No Captive Portal)"
+      else -> "Không thể kết nối các máy chủ kiểm tra 204"
+    }
+    return ToolExecutionResult(
+      "net_captive_http_probe",
+      anyReachable && !captiveDetected,
+      summary,
+      rows,
+      rows.joinToString("\n") { "${it.first}: ${it.second}" },
+    )
+  }
+
+  /**
+   * Comprehensive one-tap Network Doctor:
+   * Checks connectivity, DNS, latency, public IP (ipify + ipwho + Cloudflare trace),
+   * download speed, and captive portal, then generates human-readable VI/EN explanations.
+   */
+  fun runNetworkDoctor(includeSpeedTest: Boolean = true): NetworkDoctorReport {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val net = cm.activeNetwork
+    val caps = cm.getNetworkCapabilities(net)
+    val hasNetwork = net != null && caps != null
+    val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    val transports = if (caps == null) "Offline" else buildList {
+      if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) add("Wi-Fi")
+      if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) add("Cellular")
+      if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) add("Ethernet")
+      if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) add("VPN")
+    }.ifEmpty { listOf("Other") }.joinToString(" + ")
+
+    // 1. DNS check
+    val dnsStart = System.nanoTime()
+    val dnsIp = runCatching { InetAddress.getByName("cloudflare.com").hostAddress }.getOrNull()
+    val dnsMs = ((System.nanoTime() - dnsStart) / 1_000_000L).coerceAtLeast(1L)
+    val dnsOk = !dnsIp.isNullOrBlank()
+    val dnsDetail = if (dnsOk) "OK ($dnsIp, ${dnsMs}ms)" else "FAILED (${dnsMs}ms)"
+
+    // 2. TCP Latency to 1.1.1.1:443
+    val latStart = System.nanoTime()
+    val latOk = runCatching {
+      Socket().use { s -> s.connect(InetSocketAddress("1.1.1.1", 443), 2500); true }
+    }.getOrDefault(false)
+    val latencyMs = if (latOk) ((System.nanoTime() - latStart) / 1_000_000L).coerceAtLeast(1L) else -1L
+
+    // 3. Public IP (ipify) + Geo/ISP (ipwho.is) + Cloudflare Trace
+    var publicIp = "-"
+    var ispInfo = "-"
+    runCatching {
+      httpClient.newCall(Request.Builder().url("https://api.ipify.org?format=json").get().build()).execute().use { r ->
+        if (r.isSuccessful) {
+          publicIp = JSONObject(r.body?.string().orEmpty()).optString("ip", "-")
+        }
+      }
+    }
+    if (publicIp != "-" && publicIp.isNotBlank()) {
+      runCatching {
+        httpClient.newCall(Request.Builder().url("https://ipwho.is/$publicIp").get().build()).execute().use { r ->
+          if (r.isSuccessful) {
+            val g = JSONObject(r.body?.string().orEmpty())
+            if (g.optBoolean("success", false)) {
+              val isp = g.optJSONObject("connection")?.optString("isp").orEmpty()
+              val country = g.optString("country")
+              val city = g.optString("city")
+              ispInfo = listOf(isp, city, country).filter { it.isNotBlank() }.joinToString(" • ")
+            }
+          }
+        }
+      }
+    }
+    var cfTrace = "-"
+    runCatching {
+      httpClient.newCall(Request.Builder().url("https://www.cloudflare.com/cdn-cgi/trace").get().build()).execute().use { r ->
+        if (r.isSuccessful) {
+          val lines = r.body?.string().orEmpty().lines().associate {
+            val idx = it.indexOf('=')
+            if (idx > 0) it.substring(0, idx) to it.substring(idx + 1) else "" to ""
+          }
+          val colo = lines["colo"].orEmpty()
+          val loc = lines["loc"].orEmpty()
+          val warp = lines["warp"].orEmpty()
+          cfTrace = "colo=$colo loc=$loc warp=$warp"
+        }
+      }
+    }
+
+    // 4. Download Speed
+    val speedRes = if (includeSpeedTest && hasNetwork) {
+      OnlineSpeedAndWebTools.runDownloadSpeedTest(1_000_000L)
+    } else {
+      SpeedTestResult(false, 0.0, 0L, 0L, 0L, "Skipped")
+    }
+
+    // 5. Captive Portal
+    val captiveRes = captivePortalProbe()
+    val captiveDetected = captiveRes.summary.contains("Captive", ignoreCase = true)
+
+    // 6. Human-friendly VI & EN diagnostics & recommendations (never auto-changes settings)
+    val recsVi = mutableListOf<String>()
+    val recsEn = mutableListOf<String>()
+    if (!hasNetwork) {
+      recsVi.add("Bật Wi-Fi hoặc Dữ liệu di động (4G/5G), kiểm tra xem Chế độ máy bay có đang bật không.")
+      recsEn.add("Enable Wi-Fi or Mobile Data and ensure Airplane Mode is off.")
+    } else {
+      if (captiveDetected) {
+        recsVi.add("Mạng Wi-Fi yêu cầu đăng nhập qua trang Captive Portal. Hãy mở trình duyệt để xác thực.")
+        recsEn.add("Captive portal detected. Open your browser to sign in to the Wi-Fi network.")
+      }
+      if (!dnsOk) {
+        recsVi.add("DNS không phản hồi. Bạn có thể hỏi để bật Local DNS VPN (1.1.1.1) hoặc đổi DNS router.")
+        recsEn.add("DNS failed to resolve. Consider enabling Local DNS VPN (1.1.1.1) after confirmation.")
+      }
+      if (latencyMs > 180 || (speedRes.success && speedRes.downloadMbps < 5.0)) {
+        recsVi.add("Độ trễ cao hoặc tốc độ chậm (${"%.1f".format(speedRes.downloadMbps)} Mbps). Thử chuyển sang băng tần Wi-Fi 5GHz hoặc tắt VPN nếu không cần thiết.")
+        recsEn.add("High latency or slow download (${"%.1f".format(speedRes.downloadMbps)} Mbps). Try 5GHz Wi-Fi or disabling unused VPN.")
+      }
+      if (recsVi.isEmpty()) {
+        recsVi.add("Kết nối mạng đang hoạt động tốt, DNS và độ trễ ổn định. Không cần thay đổi cài đặt.")
+        recsEn.add("Network is healthy with responsive DNS and low latency. No settings changes needed.")
+      }
+    }
+
+    val summaryVi = when {
+      !hasNetwork -> "Thiết bị đang ngoại tuyến (không có kết nối mạng)."
+      captiveDetected -> "Có kết nối $transports nhưng bị chặn bởi Captive Portal."
+      !dnsOk -> "Có kết nối $transports nhưng DNS không phản hồi."
+      else -> "Mạng $transports ổn định • Độ trễ ${latencyMs}ms • Tốc độ ${"%.1f".format(speedRes.downloadMbps)} Mbps • IP $publicIp"
+    }
+    val summaryEn = when {
+      !hasNetwork -> "Device is offline (no active network)."
+      captiveDetected -> "Connected via $transports but blocked by Captive Portal."
+      !dnsOk -> "Connected via $transports but DNS is not responding."
+      else -> "$transports healthy • Latency ${latencyMs}ms • Speed ${"%.1f".format(speedRes.downloadMbps)} Mbps • IP $publicIp"
+    }
+
+    return NetworkDoctorReport(
+      hasNetwork = hasNetwork,
+      transports = transports,
+      validatedInternet = validated,
+      dnsResponsive = dnsOk,
+      dnsDetail = dnsDetail,
+      latencyMs = latencyMs,
+      publicIp = publicIp,
+      ispInfo = ispInfo,
+      cloudflareTrace = cfTrace,
+      downloadMbps = speedRes.downloadMbps,
+      captivePortalDetected = captiveDetected,
+      captivePortalDetail = captiveRes.summary,
+      summaryVi = summaryVi,
+      summaryEn = summaryEn,
+      recommendationsVi = recsVi,
+      recommendationsEn = recsEn,
     )
   }
 

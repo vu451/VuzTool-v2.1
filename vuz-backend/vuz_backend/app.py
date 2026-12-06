@@ -35,6 +35,7 @@ from .security import (
     verify_password,
     verify_totp,
 )
+from .termux_bridge import TermuxJobManager, inspect_termux_doctor
 
 
 class HttpError(Exception):
@@ -52,6 +53,7 @@ class VuzBackendApp:
         self.db = Database(self.data_dir / "vuz_backend.db")
         self.keyring = KeyRing(self.data_dir / "server_keys.json")
         self.limiter = SlidingRateLimiter()
+        self.termux_jobs = TermuxJobManager()
         self.started_at = time.time()
         self.web_dir = web_dir or (Path(__file__).resolve().parent.parent / "web")
         self.require_local_token = require_local_token or os.environ.get("VUZ_REQUIRE_LOCAL_TOKEN", "") == "1"
@@ -407,6 +409,34 @@ class VuzBackendApp:
                     "ed25519_public_key_hex": self.keyring.ed25519_public_hex,
                 },
             )
+
+        if path == "/api/termux/doctor" and method == "GET":
+            if client_ip not in ("127.0.0.1", "::1", "localhost"):
+                raise HttpError(403, "Localhost only", "LOCALHOST_ONLY")
+            return self._json_resp(200, inspect_termux_doctor())
+
+        if path == "/api/termux/exec" and method == "POST":
+            if client_ip not in ("127.0.0.1", "::1", "localhost"):
+                raise HttpError(403, "Localhost only", "LOCALHOST_ONLY")
+            data = self._parse_json(body)
+            cmd = str(data.get("command", ""))
+            timeout_sec = int(data.get("timeout_sec", 15) or 15)
+            max_bytes = int(data.get("max_output_bytes", 65536) or 65536)
+            ok, job_id, msg = self.termux_jobs.start_job(cmd, timeout_sec=timeout_sec, max_bytes=max_bytes)
+            if not ok:
+                self.db.audit("termux_bridge", "termux.exec_blocked", "local_server", f"{msg}: {cmd[:140]}", "ALERT")
+                raise HttpError(403, msg, "POLICY_BLOCKED")
+            self.db.audit("termux_bridge", "termux.exec_start", job_id, cmd[:140], "INFO")
+            return self._json_resp(200, {"ok": True, "job_id": job_id})
+
+        if path == "/api/termux/stop" and method == "POST":
+            if client_ip not in ("127.0.0.1", "::1", "localhost"):
+                raise HttpError(403, "Localhost only", "LOCALHOST_ONLY")
+            data = self._parse_json(body)
+            job_id = str(data.get("job_id", ""))
+            stopped = self.termux_jobs.stop_job(job_id)
+            self.db.audit("termux_bridge", "termux.exec_stop", job_id, f"stopped={stopped}", "INFO")
+            return self._json_resp(200, {"ok": stopped, "job_id": job_id})
 
         if path == "/api/plans" and method == "GET":
             with self.db.connect() as conn:

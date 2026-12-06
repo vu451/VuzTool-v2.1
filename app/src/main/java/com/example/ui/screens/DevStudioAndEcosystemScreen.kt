@@ -49,6 +49,7 @@ import org.json.JSONObject
 
 enum class StudioTab(val labelVi: String, val labelEn: String) {
   ECOSYSTEM("Hệ sinh thái", "Ecosystem"),
+  TERMUX_DOCTOR("Termux", "Termux"),
   EDITOR("Code", "Code"),
   LOGCAT_API("Log/API", "Log/API"),
   APK_PRIVACY("APK/EXIF", "APK/EXIF"),
@@ -113,6 +114,12 @@ fun DevStudioAndEcosystemScreen(
         context = context,
         isProUser = isProUser,
         onNavigateLicenses = onNavigateLicenses,
+        onShowBanner = onShowBanner,
+        onAuditBridgeCommand = onAuditBridgeCommand,
+      )
+      StudioTab.TERMUX_DOCTOR -> TermuxDoctorPanel(
+        language = language,
+        context = context,
         onShowBanner = onShowBanner,
         onAuditBridgeCommand = onAuditBridgeCommand,
       )
@@ -502,6 +509,9 @@ private fun EcosystemPowerPanel(
     )
   }
 
+  val bridgeScope = rememberCoroutineScope()
+  val bridgeExecState by PrivilegeAndTermuxBridge.execState.collectAsStateWithLifecycle()
+
   pendingTermuxConfirm?.let { (cmd, assessment) ->
     TermuxRiskConfirmDialog(
       language = language,
@@ -510,16 +520,14 @@ private fun EcosystemPowerPanel(
       onDismiss = { pendingTermuxConfirm = null },
       onProceed = {
         pendingTermuxConfirm = null
-        val (_, msg) = PrivilegeAndTermuxBridge.launchTermuxCommand(
-          context = context,
-          arguments = arrayOf("-lc", cmd),
-        )
-        onAuditBridgeCommand(
-          "termux",
-          cmd.take(180),
-          if (assessment.level == RiskLevel.HIGH) "WARN" else "INFO",
-        )
-        onShowBanner(msg)
+        bridgeScope.launch {
+          val res = PrivilegeAndTermuxBridge.executeTermuxCommand(
+            context = context,
+            command = cmd,
+            onAudit = onAuditBridgeCommand,
+          )
+          onShowBanner(res.statusMessage.ifBlank { "Termux Bridge: exit ${res.exitCode}" })
+        }
       },
     )
   }
@@ -1169,5 +1177,260 @@ private fun ApkAndExifPrivacyPanel(
         }
       }
     }
+  }
+}
+
+@Composable
+private fun TermuxDoctorPanel(
+  language: AppLanguage,
+  context: Context,
+  onShowBanner: (String) -> Unit,
+  onAuditBridgeCommand: (String, String, String) -> Unit,
+) {
+  val scope = rememberCoroutineScope()
+  var report by remember { mutableStateOf<TermuxDoctorReport?>(null) }
+  var checking by remember { mutableStateOf(false) }
+  var fixTarget by remember { mutableStateOf<TermuxDoctorItem?>(null) }
+  val execState by PrivilegeAndTermuxBridge.execState.collectAsStateWithLifecycle()
+
+  fun refreshDoctor() {
+    scope.launch {
+      checking = true
+      report = PrivilegeAndTermuxBridge.runTermuxDoctorChecks(context)
+      checking = false
+    }
+  }
+
+  val runCmdPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    onShowBanner(
+      if (granted) VuzStrings.t(language, "Đã cấp quyền RUN_COMMAND.", "RUN_COMMAND permission granted.")
+      else VuzStrings.t(language, "Quyền RUN_COMMAND bị từ chối.", "RUN_COMMAND permission denied.")
+    )
+    refreshDoctor()
+  }
+
+  LaunchedEffect(Unit) {
+    refreshDoctor()
+  }
+
+  LazyColumn(
+    modifier = Modifier.fillMaxSize().testTag("termux_doctor_panel"),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+    contentPadding = PaddingValues(bottom = 24.dp),
+  ) {
+    item {
+      CyberCard(accentColor = NeonCyan) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              VuzStrings.t(language, "Termux Doctor — Kiểm tra cầu nối", "Termux Doctor — Bridge Health"),
+              style = MaterialTheme.typography.titleMedium,
+              color = TextPrimary,
+              fontWeight = FontWeight.Bold,
+            )
+            Text(
+              VuzStrings.t(
+                language,
+                "Kiểm tra tuần tự Termux, quyền RUN_COMMAND, allow-external-apps, Python, Server & Shizuku.",
+                "Checks Termux, RUN_COMMAND permission, allow-external-apps, Python, Server & Shizuku.",
+              ),
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+            )
+          }
+          IconButton(onClick = { refreshDoctor() }, enabled = !checking) {
+            Icon(Icons.Filled.Refresh, contentDescription = "Refresh", tint = NeonCyan)
+          }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Button(
+            onClick = {
+              scope.launch {
+                val res = PrivilegeAndTermuxBridge.executeTermuxCommand(
+                  context = context,
+                  command = "python3 vuz.py --diag",
+                  onAudit = onAuditBridgeCommand,
+                )
+                onShowBanner(res.statusMessage)
+              }
+            },
+            enabled = !execState.running,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("termux_doctor_diag_button"),
+          ) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(VuzStrings.t(language, "Chạy chẩn đoán", "Run Diagnostics"))
+          }
+          if (execState.running) {
+            OutlinedButton(
+              onClick = { PrivilegeAndTermuxBridge.stopActiveExecution() },
+              colors = ButtonDefaults.outlinedButtonColors(contentColor = RoseDanger),
+              modifier = Modifier.heightIn(min = 48.dp).testTag("termux_doctor_stop_button"),
+            ) {
+              Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(4.dp))
+              Text(VuzStrings.t(language, "Dừng", "Stop"))
+            }
+          }
+        }
+      }
+    }
+
+    if (checking && report == null) {
+      item {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+      }
+    }
+
+    report?.let { doc ->
+      items(doc.items, key = { it.id }) { item ->
+        val badgeColor = when (item.status) {
+          TermuxDoctorStatus.PASS -> EmeraldSuccess
+          TermuxDoctorStatus.WARN -> AmberWarning
+          TermuxDoctorStatus.FAIL -> RoseDanger
+        }
+        val badgeText = when (item.status) {
+          TermuxDoctorStatus.PASS -> VuzStrings.t(language, "ĐẠT", "PASS")
+          TermuxDoctorStatus.WARN -> VuzStrings.t(language, "CẢNH BÁO", "WARN")
+          TermuxDoctorStatus.FAIL -> VuzStrings.t(language, "LỖI", "FAIL")
+        }
+        CyberCard(accentColor = badgeColor.copy(alpha = 0.45f)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = if (language == AppLanguage.VI) item.titleVi else item.titleEn,
+              style = MaterialTheme.typography.titleSmall,
+              color = TextPrimary,
+              modifier = Modifier.weight(1f),
+            )
+            NeonBadge(badgeText, badgeColor)
+          }
+          Spacer(Modifier.height(4.dp))
+          Text(
+            text = if (language == AppLanguage.VI) item.detailVi else item.detailEn,
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+          )
+          if (item.status != TermuxDoctorStatus.PASS) {
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              FilledTonalButton(
+                onClick = {
+                  when {
+                    item.canRequestRunCommandPermission -> {
+                      runCmdPermissionLauncher.launch(PrivilegeAndTermuxBridge.PERMISSION_TERMUX_RUN_COMMAND)
+                    }
+                    item.canRequestShizukuPermission -> {
+                      val ok = PrivilegeAndTermuxBridge.requestShizukuPermission()
+                      onShowBanner(
+                        if (ok) VuzStrings.t(language, "Đã gửi yêu cầu quyền Shizuku.", "Requested Shizuku permission.")
+                        else VuzStrings.t(language, "Shizuku chưa sẵn sàng.", "Shizuku unavailable.")
+                      )
+                      refreshDoctor()
+                    }
+                    else -> fixTarget = item
+                  }
+                },
+                modifier = Modifier.heightIn(min = 44.dp),
+              ) {
+                Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(VuzStrings.t(language, "Sửa", "Fix"))
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (execState.command.isNotBlank() || execState.stdout.isNotBlank() || execState.stderr.isNotBlank()) {
+      item {
+        val structuredLines = buildList {
+          execState.channel?.let {
+            add("Channel" to if (language == AppLanguage.VI) it.labelVi else it.labelEn)
+          }
+          add("Status" to execState.statusMessage)
+          execState.exitCode?.let { add("Exit Code" to "$it") }
+          if (execState.truncated) add("Output Cap" to "Truncated at ${PrivilegeAndTermuxBridge.MAX_OUTPUT_CHARS} chars")
+        }
+        val raw = buildString {
+          if (execState.stdout.isNotBlank()) appendLine(execState.stdout)
+          if (execState.stderr.isNotBlank()) {
+            appendLine("--- stderr ---")
+            appendLine(execState.stderr)
+          }
+        }.trim()
+        TerminalOutputBox(
+          title = "python3 vuz.py --diag",
+          lines = structuredLines,
+          rawOutput = raw.ifBlank { execState.statusMessage },
+        )
+      }
+    }
+  }
+
+  fixTarget?.let { target ->
+    AlertDialog(
+      onDismissRequest = { fixTarget = null },
+      containerColor = SurfaceDark,
+      title = {
+        Text(
+          if (language == AppLanguage.VI) target.titleVi else target.titleEn,
+          color = NeonCyan,
+        )
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            if (language == AppLanguage.VI) target.fixStepsVi else target.fixStepsEn,
+            style = MaterialTheme.typography.bodySmall,
+            color = TextPrimary,
+          )
+          if (target.fixCommand.isNotBlank()) {
+            Surface(
+              color = ObsidianBg,
+              shape = RoundedCornerShape(8.dp),
+              border = BorderStroke(1.dp, SurfaceBorder),
+            ) {
+              Text(
+                text = target.fixCommand,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = EmeraldSuccess,
+                modifier = Modifier.padding(10.dp),
+              )
+            }
+          }
+        }
+      },
+      confirmButton = {
+        if (target.fixCommand.isNotBlank()) {
+          Button(
+            onClick = {
+              val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+              cb.setPrimaryClip(ClipData.newPlainText("termux_fix_cmd", target.fixCommand))
+              onShowBanner(VuzStrings.t(language, "Đã sao chép lệnh sửa vào Clipboard.", "Copied fix command to clipboard."))
+              fixTarget = null
+            },
+          ) {
+            Text(VuzStrings.t(language, "Sao chép lệnh", "Copy Command"))
+          }
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { fixTarget = null }) {
+          Text(VuzStrings.t(language, "Đóng", "Close"))
+        }
+      },
+    )
   }
 }

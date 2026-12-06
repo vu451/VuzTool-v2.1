@@ -31,9 +31,13 @@ import com.example.data.local.SystemSettingsState
 import com.example.data.model.AppLanguage
 import com.example.data.remote.NetworkStatus
 import com.example.tools.HardwareTorchHelper
+import com.example.tools.NetworkDoctorReport
 import com.example.tools.NetworkToolsExecutor
 import com.example.tools.OnlineSpeedAndWebTools
 import com.example.tools.SpeedTestResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.ui.ToolRunUiState
 import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonBadge
@@ -68,6 +72,9 @@ fun OnlineCenterScreen(
   onRunNetworkTool: (String, Map<String, String>) -> Unit,
 ) {
   val context = LocalContext.current
+  val netScope = rememberCoroutineScope()
+  var netDoctorRunning by remember { mutableStateOf(false) }
+  var netDoctorReport by remember { mutableStateOf<NetworkDoctorReport?>(null) }
   var activeSubTab by remember { mutableStateOf(OnlineSubTab.NET_TOOLS) }
   var hostInput by remember { mutableStateOf("cloudflare.com") }
   var urlInput by remember { mutableStateOf("https://example.com/?utm_source=social&fbclid=demo123") }
@@ -157,6 +164,81 @@ fun OnlineCenterScreen(
 
       when (activeSubTab) {
         OnlineSubTab.NET_TOOLS -> {
+          item {
+            CyberCard(accentColor = NeonCyan) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Icon(Icons.Filled.MedicalServices, contentDescription = null, tint = NeonCyan)
+                  Text(
+                    VuzStrings.t(language, "Network Doctor (Chẩn đoán 1 chạm)", "Network Doctor (One-Tap)"),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                  )
+                }
+                if (netDoctorRunning) {
+                  CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = NeonCyan)
+                }
+              }
+              Spacer(Modifier.height(6.dp))
+              Text(
+                VuzStrings.t(
+                  language,
+                  "Kiểm tra kết nối, DNS, độ trễ, IP công khai (ipify/ipwho/Cloudflare), tốc độ tải & Captive Portal.",
+                  "Checks connectivity, DNS, latency, public IP (ipify/ipwho/Cloudflare), download speed & captive portal.",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+              )
+              Spacer(Modifier.height(10.dp))
+              Button(
+                onClick = {
+                  netScope.launch {
+                    netDoctorRunning = true
+                    netDoctorReport = withContext(Dispatchers.IO) {
+                      NetworkToolsExecutor(context).runNetworkDoctor(includeSpeedTest = true)
+                    }
+                    netDoctorRunning = false
+                  }
+                },
+                enabled = !netDoctorRunning,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("network_doctor_run_button"),
+              ) {
+                Icon(Icons.Filled.HealthAndSafety, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                  if (netDoctorRunning) VuzStrings.t(language, "Đang chẩn đoán mạng...", "Running Network Doctor...")
+                  else VuzStrings.t(language, "Chạy Network Doctor", "Run Network Doctor")
+                )
+              }
+              netDoctorReport?.let { doc ->
+                Spacer(Modifier.height(10.dp))
+                TerminalOutputBox(
+                  title = VuzStrings.t(language, "Kết quả Network Doctor", "Network Doctor Report"),
+                  lines = listOf(
+                    VuzStrings.t(language, "1. Kết nối" , "1. Connectivity") to "${if (doc.hasNetwork) "OK" else "OFFLINE"} (${doc.transports}, validated=${doc.validatedInternet})",
+                    VuzStrings.t(language, "2. DNS phản hồi", "2. DNS") to doc.dnsDetail,
+                    VuzStrings.t(language, "3. Độ trễ (1.1.1.1)", "3. Latency") to if (doc.latencyMs >= 0) "${doc.latencyMs} ms" else "Timeout",
+                    VuzStrings.t(language, "4. IP công khai", "4. Public IP") to "${doc.publicIp} (${doc.ispInfo})",
+                    "Cloudflare Trace" to doc.cloudflareTrace,
+                    VuzStrings.t(language, "5. Tốc độ tải", "5. Download") to "${"%.2f".format(doc.downloadMbps)} Mbps",
+                    VuzStrings.t(language, "6. Captive Portal", "6. Captive Portal") to doc.captivePortalDetail,
+                  ),
+                  rawOutput = buildString {
+                    appendLine(if (language == AppLanguage.VI) doc.summaryVi else doc.summaryEn)
+                    appendLine()
+                    appendLine(VuzStrings.t(language, "Đề xuất xử lý (không tự đổi cài đặt):", "Recommended actions (no auto-changes):"))
+                    val recs = if (language == AppLanguage.VI) doc.recommendationsVi else doc.recommendationsEn
+                    recs.forEachIndexed { idx, r -> appendLine("${idx + 1}. $r") }
+                  }.trim(),
+                )
+              }
+            }
+          }
+
           item {
             CyberCard(accentColor = SurfaceBorder) {
               Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -257,6 +339,28 @@ fun OnlineCenterScreen(
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                   ) {
                     Text("WHOIS", maxLines = 1)
+                  }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  FilledTonalButton(
+                    onClick = { onRunNetworkTool("net_doh_lookup", mapOf("domain" to targetDomain, "type" to "A")) },
+                    enabled = networkStatus.isOnline,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                  ) {
+                    Text("DoH DNS", maxLines = 1)
+                  }
+                  FilledTonalButton(
+                    onClick = { onRunNetworkTool("net_link_gateway_diag", mapOf("host" to targetDomain)) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                  ) {
+                    Text("Gateway", maxLines = 1)
+                  }
+                  FilledTonalButton(
+                    onClick = { onRunNetworkTool("net_captive_http_probe", emptyMap()) },
+                    enabled = networkStatus.isOnline,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                  ) {
+                    Text("204 Portal", maxLines = 1)
                   }
                 }
               }

@@ -88,7 +88,7 @@ class Gate4DailyToolsAndOtaTest {
     repo.initialize()
 
     // Exact 74 tool count maintained with explicit Free vs MONTHLY Pro separation
-    assertEquals(74, ToolDefinitions.allTools.size)
+    assertEquals(77, ToolDefinitions.allTools.size)
     assertTrue(ToolDefinitions.allTools.any { it.minTier == PlanType.FREE })
     assertTrue(ToolDefinitions.allTools.any { it.minTier == PlanType.MONTHLY })
     assertEquals(PlanType.MONTHLY, ToolDefinitions.find("net_lan_scan")?.minTier)
