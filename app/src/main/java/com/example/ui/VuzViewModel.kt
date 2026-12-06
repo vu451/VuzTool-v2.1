@@ -520,6 +520,48 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  fun exportAgentEvidenceMarkdown(onReady: (String) -> Unit) {
+    viewModelScope.launch {
+      onReady(repo.exportAgentEvidenceMarkdown(activeConversationId.value))
+    }
+  }
+
+  fun isProTierEnabledForAgent(proTierOverride: Boolean? = null): Boolean {
+    val cur = effectiveWorkspaceSession()
+    val lic = licenseState.value
+    val isPro = (lic.planCode != PlanType.FREE.code && lic.isActive) || cur.role != UserRole.USER
+    return FeatureGate.isAgentModeEnabled(
+      config = _remoteConfigState.value,
+      versionCode = 1L,
+      isProUser = isPro,
+      distributionChannel = "direct",
+      rolloutSeed = cur.username,
+      proTierOverride = proTierOverride,
+    )
+  }
+
+  fun executeAgentStep(
+    message: AiMessageEntity,
+    stepId: String,
+    userConfirmed: Boolean = false,
+    strongConfirmed: Boolean = false,
+  ) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      _aiSending.value = true
+      repo.executeAgentPlanStep(cur, message, stepId, userConfirmed, strongConfirmed)
+      _aiSending.value = false
+    }
+  }
+
+  fun abortAgentExecution(message: AiMessageEntity) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.abortAgentPlan(cur, message)
+      _aiSending.value = false
+    }
+  }
+
   fun sendAiMessage(mode: AiMode, text: String) {
     val cur = effectiveWorkspaceSession()
     if (text.isBlank()) return

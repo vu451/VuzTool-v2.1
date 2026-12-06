@@ -49,4 +49,18 @@
     <string name="settings_ai_cloud_sync_consent_confirm">Đồng ý bật</string>
     <string name="settings_ai_cloud_sync_consent_cancel">Hủy</string>
     <string name="ai_consent_required_error">Vui lòng xác nhận đồng ý gửi dữ liệu tới AI trước khi sử dụng công cụ AI đám mây.</string>
+
+    <!-- Agent Mode -->
+    <string name="agent_mode_title">Agent Mode (Tự động từng bước)</string>
+    <string name="agent_plan_timeline">Tiến trình kế hoạch Agent</string>
+    <string name="agent_stop_now">Dừng ngay (Stop Now)</string>
+    <string name="agent_export_evidence">Xuất bằng chứng (SHA-256)</string>
+    <string name="agent_step_run">Chạy bước</string>
+    <string name="agent_step_approve">Duyệt &amp; Chạy</string>
+    <string name="agent_step_strong_confirm">Xác nhận mạnh (T3)</string>
+    <string name="agent_strong_confirm_hint">Nhập lại chính xác lệnh để xác nhận thực thi mức T3:</string>
+    <string name="agent_session_tainted">Phiên có dữ liệu không tin cậy: Bắt buộc duyệt T1+</string>
+    <string name="agent_pro_required">Agent Mode yêu cầu gói Pro hoặc bật cờ Pro.</string>
+    <string name="agent_consent_required">Cần xác nhận đồng ý AI trước khi chạy Agent Mode.</string>
+    <string name="agent_pre_run_estimate">Ước lượng trước khi chạy: ~%1$d tokens ($%2$.6f)</string>
 </resources>

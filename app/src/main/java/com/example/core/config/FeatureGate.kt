@@ -93,4 +93,24 @@ object FeatureGate {
       defaultWhenMissing = true,
     )
   }
+
+  fun isAgentModeEnabled(
+    config: RemoteConfigState,
+    versionCode: Long,
+    isProUser: Boolean,
+    distributionChannel: String,
+    rolloutSeed: String = "",
+    proTierOverride: Boolean? = null,
+  ): Boolean {
+    val effectivePro = proTierOverride ?: isProUser
+    return effectivePro && isFlagEnabled(
+      config = config,
+      flagKey = "agent_mode_enabled",
+      versionCode = versionCode,
+      isProUser = effectivePro,
+      distributionChannel = distributionChannel,
+      rolloutSeed = rolloutSeed,
+      defaultWhenMissing = true,
+    )
+  }
 }
