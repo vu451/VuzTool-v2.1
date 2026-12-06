@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -45,10 +46,13 @@ import com.example.data.local.AppPreferences
 import com.example.data.model.AiMode
 import com.example.data.model.AiProvider
 import com.example.data.model.AppLanguage
+import com.example.tools.AgentModeEngine
+import com.example.tools.AgentSessionLimits
 import com.example.tools.AiCodeBridge
 import com.example.tools.AiRiskAssessment
 import com.example.tools.AiRiskGuard
 import com.example.tools.ToolDefinitions
+import com.example.ui.components.AgentPlanTimelineCard
 import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonBadge
 import com.example.ui.components.RiskBadge
@@ -68,6 +72,7 @@ fun AiAssistantScreen(
   aiAdvancedMode: Boolean = false,
   freeFirebaseDailyCount: Int = 0,
   isProUser: Boolean = false,
+  isProTierEnabledForAgent: Boolean = isProUser,
   aiConsentAccepted: Boolean = false,
   onAcceptAiConsent: () -> Unit = {},
   isSending: Boolean,
@@ -78,6 +83,9 @@ fun AiAssistantScreen(
   onSendMessage: (AiMode, String) -> Unit,
   onRetryErrorMessage: (AiMessageEntity) -> Unit = {},
   onApproveAgentTool: (AiMessageEntity) -> Unit,
+  onExecuteAgentStep: (AiMessageEntity, String, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+  onAbortAgentPlan: (AiMessageEntity) -> Unit = {},
+  onExportAgentEvidence: ((String) -> Unit) -> Unit = {},
   onClearChat: () -> Unit,
   onSelectConversation: (Long) -> Unit = {},
   onCreateConversation: (String) -> Unit = {},
@@ -327,6 +335,19 @@ fun AiAssistantScreen(
             shape = SegmentedButtonDefaults.itemShape(index = idx, count = AiMode.entries.size),
             label = { Text(if (language == AppLanguage.VI) m.labelVi else m.labelEn) },
           )
+        }
+      }
+      if (mode == AiMode.AGENT && !isProTierEnabledForAgent) {
+        Spacer(Modifier.height(6.dp))
+        CyberCard(accentColor = AmberWarning, modifier = Modifier.testTag("agent_pro_gate_banner")) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Filled.Lock, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(18.dp))
+            Text(
+              text = stringResource(R.string.agent_pro_required),
+              style = MaterialTheme.typography.bodySmall,
+              color = TextPrimary,
+            )
+          }
         }
       }
     }
@@ -607,7 +628,32 @@ fun AiAssistantScreen(
               }
 
               val proposedId = msg.proposedToolId
-              if (proposedId != null && !msg.toolExecuted) {
+              if (proposedId == "agent_plan" && !msg.proposedParamsJson.isNullOrBlank()) {
+                val parsedPlan = remember(msg.proposedParamsJson) {
+                  val rawJson = msg.proposedParamsJson.orEmpty()
+                  val planJson = runCatching {
+                    org.json.JSONObject(rawJson).optString("plan_json").ifBlank { rawJson }
+                  }.getOrDefault(rawJson)
+                  AgentModeEngine.deserializePlan(planJson)
+                }
+                if (parsedPlan != null) {
+                  Spacer(Modifier.height(10.dp))
+                  AgentPlanTimelineCard(
+                    language = language,
+                    plan = parsedPlan,
+                    isExecuting = isSending,
+                    onExecuteStep = { stepId, userConfirmed, strongConfirmed ->
+                      onExecuteAgentStep(msg, stepId, userConfirmed, strongConfirmed)
+                    },
+                    onAbortPlan = { onAbortAgentPlan(msg) },
+                    onExportEvidence = {
+                      onExportAgentEvidence { md ->
+                        shareText("Agent Evidence #${parsedPlan.planId}", md)
+                      }
+                    },
+                  )
+                }
+              } else if (proposedId != null && !msg.toolExecuted) {
                 val def = ToolDefinitions.find(proposedId)
                 if (def != null) {
                   Spacer(Modifier.height(10.dp))
@@ -677,7 +723,12 @@ fun AiAssistantScreen(
       ) {
         RiskBadge(liveRisk.level, language)
         Text(
-          text = "~${liveRisk.estimatedTokens} tok ($${"%.6f".format(liveRisk.estimatedUsd)})",
+          text = if (mode == AiMode.AGENT) {
+            stringResource(R.string.agent_pre_run_estimate, liveRisk.estimatedTokens, liveRisk.estimatedUsd) +
+              " / ${AgentSessionLimits().maxTokens}"
+          } else {
+            "~${liveRisk.estimatedTokens} tok ($${"%.6f".format(liveRisk.estimatedUsd)})"
+          },
           style = MaterialTheme.typography.labelSmall,
           color = TextMuted,
         )
@@ -720,6 +771,22 @@ fun AiAssistantScreen(
         onClick = {
           val msg = input
           val assessment = AiRiskGuard.assess(msg)
+          if (mode == AiMode.AGENT) {
+            val gate = AgentModeEngine.checkPreRunGate(
+              aiConsentAccepted = aiConsentAccepted || primaryProvider == AiProvider.LOCAL,
+              isProTierEnabled = isProTierEnabledForAgent,
+              estimatedTokens = assessment.estimatedTokens,
+              estimatedCostUsd = assessment.estimatedUsd,
+            )
+            if (!gate.allowed && !(!aiConsentAccepted && primaryProvider != AiProvider.LOCAL && isProTierEnabledForAgent)) {
+              Toast.makeText(
+                context,
+                if (language == AppLanguage.VI) gate.reasonVi else gate.reasonEn,
+                Toast.LENGTH_SHORT,
+              ).show()
+              return@FilledIconButton
+            }
+          }
           if (assessment.blocked || assessment.requiresConfirmation) {
             twoStepChecked = false
             pendingRiskConfirm = msg to assessment
@@ -730,7 +797,7 @@ fun AiAssistantScreen(
             onSendMessage(mode, msg)
           }
         },
-        enabled = remoteConfig.aiEnabled && !isSending && input.isNotBlank(),
+        enabled = remoteConfig.aiEnabled && !isSending && input.isNotBlank() && (mode != AiMode.AGENT || isProTierEnabledForAgent),
         modifier = Modifier.size(52.dp).testTag("ai_chat_send"),
         colors = IconButtonDefaults.filledIconButtonColors(containerColor = NeonCyan, contentColor = ObsidianBg),
       ) {

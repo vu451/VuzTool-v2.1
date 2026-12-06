@@ -520,6 +520,50 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  fun exportAgentEvidenceMarkdown(onReady: (String) -> Unit) {
+    viewModelScope.launch {
+      onReady(repo.exportAgentEvidenceMarkdown(activeConversationId.value))
+    }
+  }
+
+  fun isProTierEnabledForAgent(proTierOverride: Boolean? = null): Boolean {
+    val cur = effectiveWorkspaceSession()
+    val lic = _licenseSummary.value
+    val isPro = (lic?.planCode != PlanType.FREE.code && lic?.isActive == true) || cur.role != UserRole.USER
+    val runtimeCode = VersionComparator.getRunningVersionCode(getApplication())
+      .takeIf { it > 0L } ?: BuildConfig.VERSION_CODE.toLong()
+    return FeatureGate.isAgentModeEnabled(
+      config = _remoteConfigState.value,
+      versionCode = runtimeCode,
+      isProUser = isPro,
+      distributionChannel = DistributionPolicy.channel.id,
+      rolloutSeed = cur.username,
+      proTierOverride = proTierOverride,
+    )
+  }
+
+  fun executeAgentStep(
+    message: AiMessageEntity,
+    stepId: String,
+    userConfirmed: Boolean = false,
+    strongConfirmed: Boolean = false,
+  ) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      _aiSending.value = true
+      repo.executeAgentPlanStep(cur, message, stepId, userConfirmed, strongConfirmed)
+      _aiSending.value = false
+    }
+  }
+
+  fun abortAgentExecution(message: AiMessageEntity) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.abortAgentPlan(cur, message)
+      _aiSending.value = false
+    }
+  }
+
   fun sendAiMessage(mode: AiMode, text: String) {
     val cur = effectiveWorkspaceSession()
     if (text.isBlank()) return
@@ -530,6 +574,21 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
       return
     }
     val effectiveMode = if (settings.value.appMode == AppMode.NORMAL) AiMode.CHAT else mode
+    if (effectiveMode == AiMode.AGENT) {
+      val estTokens = (text.trim().length / 4).coerceAtLeast(1)
+      val estUsd = estTokens * 0.00000015
+      val gate = com.example.tools.AgentModeEngine.checkPreRunGate(
+        aiConsentAccepted = settings.value.aiConsentAccepted ||
+          aiConfigs.value.firstOrNull { it.isDefault }?.providerId == AiProvider.LOCAL.id,
+        isProTierEnabled = isProTierEnabledForAgent(),
+        estimatedTokens = estTokens,
+        estimatedCostUsd = estUsd,
+      )
+      if (!gate.allowed) {
+        _statusBanner.value = if (lang == AppLanguage.VI) gate.reasonVi else gate.reasonEn
+        return
+      }
+    }
     val quotaLimit = _remoteConfigState.value.freeAiDailyQuota
     val convId = activeConversationId.value
     val owner = currentPersonalOwnerKey()
