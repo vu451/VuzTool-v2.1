@@ -1,5 +1,7 @@
 package com.example.tools
 
+import java.util.Base64
+
 enum class PolicyTier {
   T0_READ_ONLY,
   T1_WORKSPACE_WRITE,
@@ -22,6 +24,7 @@ data class PolicyDecision(
   val normalizedTokens: List<String>,
   val reasonVi: String,
   val reasonEn: String,
+  val requiresPreview: Boolean = false,
 )
 
 /**
@@ -35,7 +38,7 @@ object PolicyEngine {
     "ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "wc", "sort", "uniq",
     "pwd", "whoami", "id", "uname", "uptime", "date", "df", "free", "ps",
     "ping", "dig", "nslookup", "traceroute", "tracepath", "ip", "ss", "netstat",
-    "echo", "printf", "which", "vuz",
+    "echo", "printf", "which", "vuz", "getprop",
   )
 
   private val t1WorkspaceWriteAllowlist = setOf(
@@ -44,18 +47,20 @@ object PolicyEngine {
 
   private val t2ApprovalAllowlist = setOf(
     "pkg", "apt", "pip", "pip3", "python", "python3", "git", "curl", "wget",
-    "nmap", "openssl", "tar", "unzip", "zip",
+    "nmap", "openssl", "tar", "unzip", "zip", "chmod", "chown",
   )
 
   private val t3ForbiddenCommands = setOf(
     "rm", "rmdir", "shred", "mkfs", "dd", "fdisk", "parted", "su", "sudo",
     "iptables", "ip6tables", "nft", "reboot", "shutdown", "poweroff", "halt",
     "eval", "exec", "insmod", "rmmod", "modprobe", "mount", "umount",
+    "ln", "kill", "pkill", "killall", "chroot", "setenforce", "source",
   )
 
   private val sensitivePathMarkers = listOf(
     "/.ssh", "~/.ssh", "/.gnupg", "~/.gnupg", "termux.properties", "session.token",
     "/etc/shadow", "/etc/passwd", "/data/data/", ".keystore", ".jks", "id_rsa", "id_ed25519",
+    "/proc/self", "/dev/block", "/dev/mmcblk", "/dev/nvme", "/dev/sd", "/system/bin",
   )
 
   fun evaluate(request: PolicyRequest): PolicyDecision {
@@ -146,6 +151,7 @@ object PolicyEngine {
       normalizedTokens = allTokens,
       reasonVi = reasonVi,
       reasonEn = reasonEn,
+      requiresPreview = worstTier == PolicyTier.T1_WORKSPACE_WRITE,
     )
   }
 
@@ -162,7 +168,7 @@ object PolicyEngine {
       )
     }
 
-    // Check path traversal & sensitive files across all tokens
+    // Check path traversal, symlinks & sensitive files across all tokens + base64 decoded payloads
     for (tok in tokens) {
       val tLower = tok.lowercase()
       if (tLower == ".." || tLower.contains("/../") || tLower.startsWith("../") || tLower.endsWith("/..")) {
@@ -176,6 +182,13 @@ object PolicyEngine {
         return blocked(
           "Bị chặn: Không được phép truy cập thư mục/tệp nhạy cảm ($tok).",
           "Blocked: Access to sensitive path/file ($tok) is forbidden.",
+          tokens,
+        )
+      }
+      if (containsSuspiciousBase64Payload(tok)) {
+        return blocked(
+          "Bị chặn: Phát hiện chuỗi Base64 chứa lệnh nguy hiểm bị che giấu.",
+          "Blocked: Obfuscated Base64 payload contains dangerous command patterns.",
           tokens,
         )
       }
@@ -211,16 +224,43 @@ object PolicyEngine {
       )
     }
 
-    if (cmd in setOf("python", "python3") && tokens.drop(1).any { it == "-c" }) {
-      val joined = tokens.joinToString(" ").lowercase()
-      val dangerousPy = listOf("os.system", "subprocess", "shutil.rmtree", "os.remove", "os.unlink", "pty.spawn", "eval(", "exec(")
-      if (dangerousPy.any { joined.contains(it) }) {
-        return blocked(
-          "Bị chặn (T3): Script Python chứa lời gọi hệ thống nguy hiểm.",
-          "Blocked (T3): Python inline script contains dangerous system call.",
-          tokens,
+    if (cmd in setOf("python", "python3")) {
+      val args = tokens.drop(1)
+      val diagFlags = setOf("--diag", "--json", "--version", "--help", "-h")
+      if (args.firstOrNull() == "vuz.py" && args.drop(1).all { it in diagFlags }) {
+        return PolicyDecision(
+          tier = PolicyTier.T0_READ_ONLY,
+          allowed = true,
+          blocked = false,
+          requiresApproval = false,
+          requiresStrongConfirm = false,
+          normalizedTokens = tokens,
+          reasonVi = "Mức T0 (Chỉ đọc): Chẩn đoán Vuz CLI an toàn.",
+          reasonEn = "Tier T0 (Read-only): Safe Vuz CLI diagnostic command.",
         )
       }
+      if (args.any { it == "-c" }) {
+        val joined = tokens.joinToString(" ").lowercase()
+        val dangerousPy = listOf(
+          "os.system", "subprocess", "shutil.rmtree", "os.remove",
+          "os.unlink", "pty.spawn", "eval(", "exec(", "__import__",
+        )
+        if (dangerousPy.any { joined.contains(it) }) {
+          return blocked(
+            "Bị chặn (T3): Script Python chứa lời gọi hệ thống nguy hiểm.",
+            "Blocked (T3): Python inline script contains dangerous system call.",
+            tokens,
+          )
+        }
+      }
+    }
+
+    if (cmd == "ping" && tokens.drop(1).any { it == "-f" || it == "--flood" }) {
+      return blocked(
+        "Bị chặn (T3): Không cho phép flood ping (-f).",
+        "Blocked (T3): Flood ping (-f) is not permitted.",
+        tokens,
+      )
     }
 
     if (cmd in t0ReadOnlyAllowlist) {
@@ -259,8 +299,9 @@ object PolicyEngine {
         requiresApproval = false,
         requiresStrongConfirm = false,
         normalizedTokens = tokens,
-        reasonVi = "T1: Thao tác ghi trong workspace ($cmd).",
-        reasonEn = "T1: Workspace write operation ($cmd).",
+        reasonVi = "T1: Thao tác ghi trong workspace ($cmd) kèm xem trước.",
+        reasonEn = "T1: Workspace write operation ($cmd) with preview.",
+        requiresPreview = true,
       )
     }
 
@@ -277,17 +318,24 @@ object PolicyEngine {
       )
     }
 
-    // Default-deny / require approval for anything not in T0/T1 allowlist
-    return PolicyDecision(
-      tier = PolicyTier.T2_APPROVAL_REQUIRED,
-      allowed = true,
-      blocked = false,
-      requiresApproval = true,
-      requiresStrongConfirm = true,
-      normalizedTokens = tokens,
-      reasonVi = "Lệnh '$cmd' không nằm trong danh sách cho phép mặc định; cần xác nhận 2 bước.",
-      reasonEn = "Command '$cmd' is outside default allowlist; requires 2-step confirmation.",
+    // Strict Allowlist: Default-deny any command outside T0/T1/T2 allowlists
+    return blocked(
+      "Bị chặn (Allowlist): Lệnh '$cmd' không nằm trong danh sách cho phép.",
+      "Blocked (Allowlist): Command '$cmd' is not in the permitted allowlist.",
+      tokens,
     )
+  }
+
+  private fun containsSuspiciousBase64Payload(token: String): Boolean {
+    if (token.length < 8 || token.length % 4 != 0) return false
+    if (!Regex("^[A-Za-z0-9+/=]+$").matches(token)) return false
+    val decoded = runCatching {
+      String(Base64.getDecoder().decode(token), Charsets.UTF_8)
+    }.getOrNull() ?: return false
+    if (decoded.any { it.code < 9 || (it.code in 14..31) }) return false
+    val dLower = decoded.lowercase()
+    return Regex("""\b(rm|sh|bash|zsh|su|sudo|curl|wget|dd|mkfs|chmod|chown|python|nc|ncat)\b""").containsMatchIn(dLower) ||
+      dLower.contains("$(") || dLower.contains("`") || dLower.contains("/etc/shadow")
   }
 
   private fun normalizeBinaryName(rawToken: String): String {

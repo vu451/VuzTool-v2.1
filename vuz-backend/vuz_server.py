@@ -15,9 +15,12 @@ def make_handler(app: VuzBackendApp):
         protocol_version = "HTTP/1.1"
 
         def _dispatch(self, method: str) -> None:
+            client_ip = self.client_address[0] if self.client_address else "127.0.0.1"
+            if method == "GET" and self.path.startswith("/api/termux/exec/stream"):
+                self._handle_termux_sse(client_ip)
+                return
             length = int(self.headers.get("Content-Length", "0") or 0)
             body = self.rfile.read(length) if length > 0 else b""
-            client_ip = self.client_address[0] if self.client_address else "127.0.0.1"
             status, resp_headers, resp_bytes = app.handle(
                 method, self.path, dict(self.headers.items()), body, client_ip
             )
@@ -28,6 +31,36 @@ def make_handler(app: VuzBackendApp):
             self.end_headers()
             if method != "HEAD" and resp_bytes:
                 self.wfile.write(resp_bytes)
+
+        def _handle_termux_sse(self, client_ip: str) -> None:
+            from urllib.parse import parse_qs, urlparse
+            if client_ip not in ("127.0.0.1", "::1", "localhost"):
+                self.send_error(403, "Localhost only")
+                return
+            if app.require_local_token:
+                norm = {k.lower(): v for k, v in self.headers.items()}
+                try:
+                    app._require_local_session_token(norm)
+                except Exception:
+                    self.send_error(401, "Missing or invalid X-Vuz-Session-Token")
+                    return
+            qs = parse_qs(urlparse(self.path).query)
+            job_id = (qs.get("job_id") or [""])[0]
+            gen = app.termux_jobs.stream_sse(job_id)
+            if gen is None:
+                self.send_error(404, "Job not found")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                for chunk in gen:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                app.termux_jobs.stop_job(job_id)
 
         def do_GET(self) -> None: self._dispatch("GET")
         def do_POST(self) -> None: self._dispatch("POST")

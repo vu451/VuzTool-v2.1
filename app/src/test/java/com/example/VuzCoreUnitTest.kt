@@ -27,7 +27,7 @@ class VuzCoreUnitTest {
     assertEquals(74, tools.size)
     assertEquals(74, tools.map { it.id }.distinct().size)
     assertEquals(ToolCategory.entries.toSet(), tools.map { it.category }.toSet())
-    assertEquals(15, tools.count { it.category == ToolCategory.NETWORK })
+    assertEquals(18, tools.count { it.category == ToolCategory.NETWORK })
     assertEquals(10, tools.count { it.category == ToolCategory.CYBERSECURITY })
     assertEquals(10, tools.count { it.category == ToolCategory.SYSTEM })
     assertEquals(6, tools.count { it.category == ToolCategory.AI })
