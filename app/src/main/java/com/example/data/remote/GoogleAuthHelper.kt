@@ -181,10 +181,8 @@ object GoogleAuthHelper {
       } else {
         append(failure?.localizedMessage ?: "Đăng nhập Google thất bại. ")
       }
-      if (!diag.sha1MatchesBundledConfig && diag.apkSha1.isNotBlank()) {
-        append("APK SHA-1 (${diag.apkSha1}) không khớp Firebase SHA-1 gốc (${diag.expectedBundledSha1}). ")
-      } else if (diag.apkSha1.isNotBlank()) {
-        append("SHA-1 APK: ${diag.apkSha1}")
+      if (diag.apkSha1.isNotBlank()) {
+        append("Hãy đảm bảo đã thêm SHA-1 (${diag.apkSha1}) vào Firebase Console (Android App com.aistudio.vuztool.kxmpzq).")
       }
     }.trim()
 
