@@ -51,9 +51,9 @@ class Stage4ModesRemoteConfigTest {
   }
 
   @Test
-  fun featureGate_curates_at_most_12_valid_tools_for_normal_mode_and_preserves_74_in_dev_mode() {
+  fun featureGate_curates_at_most_12_valid_tools_for_normal_mode_and_preserves_77_in_dev_mode() {
     val all = ToolDefinitions.allTools
-    assertEquals(74, all.size)
+    assertEquals(77, all.size)
     assertTrue(FeatureGate.NORMAL_MODE_TOOL_IDS.size <= 12)
 
     val allIds = all.map { it.id }.toSet()
@@ -67,7 +67,7 @@ class Stage4ModesRemoteConfigTest {
     assertEquals(FeatureGate.NORMAL_MODE_TOOL_IDS.size, normalVisible.size)
 
     val devVisible = FeatureGate.visibleTools(all, AppMode.DEVELOPER)
-    assertEquals(74, devVisible.size)
+    assertEquals(77, devVisible.size)
   }
 
   @Test
