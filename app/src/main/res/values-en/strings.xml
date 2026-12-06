@@ -49,4 +49,18 @@
     <string name="settings_ai_cloud_sync_consent_confirm">Agree &amp; Enable</string>
     <string name="settings_ai_cloud_sync_consent_cancel">Cancel</string>
     <string name="ai_consent_required_error">Please accept AI data processing consent before running cloud AI tools.</string>
+
+    <!-- Agent Mode -->
+    <string name="agent_mode_title">Agent Mode (Step-by-step Automation)</string>
+    <string name="agent_plan_timeline">Agent Plan Timeline</string>
+    <string name="agent_stop_now">Stop Now</string>
+    <string name="agent_export_evidence">Export Evidence (SHA-256)</string>
+    <string name="agent_step_run">Run Step</string>
+    <string name="agent_step_approve">Approve &amp; Run</string>
+    <string name="agent_step_strong_confirm">Strong Confirm (T3)</string>
+    <string name="agent_strong_confirm_hint">Re-enter the exact command to confirm Tier T3 execution:</string>
+    <string name="agent_session_tainted">Untrusted data in session: Manual approval required for T1+</string>
+    <string name="agent_pro_required">Agent Mode requires Pro tier or Pro-tier feature flag.</string>
+    <string name="agent_consent_required">AI data processing consent must be accepted before running Agent Mode.</string>
+    <string name="agent_pre_run_estimate">Pre-run estimate: ~%1$d tokens ($%2$.6f)</string>
 </resources>

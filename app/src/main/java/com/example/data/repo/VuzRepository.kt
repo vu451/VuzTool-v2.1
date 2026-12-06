@@ -1147,7 +1147,19 @@ class VuzRepository(private val context: Context) {
     val risk = com.example.tools.AiRiskGuard.assess(userText)
     if (risk.blocked) {
       val msg = if (lang == AppLanguage.VI) risk.reasonVi else risk.reasonEn
-      if (saveToChat) {
+      if (mode == AiMode.AGENT && response.success && response.proposedToolId != "agent_plan") {
+      val parsedPlan = com.example.tools.AgentModeEngine.parseAndValidatePlan(userText, response.text)
+      if (parsedPlan.isSuccess) {
+        response = response.copy(
+          proposedToolId = "agent_plan",
+          proposedToolParams = mapOf(
+            "plan_json" to com.example.tools.AgentModeEngine.serializePlan(parsedPlan.getOrThrow())
+          ),
+        )
+      }
+    }
+
+    if (saveToChat) {
         db.aiDao().insertMessage(
           AiMessageEntity(
             userId = session.userId,
@@ -1334,6 +1346,18 @@ class VuzRepository(private val context: Context) {
       )
     }
 
+    if (mode == AiMode.AGENT && response.success && response.proposedToolId != "agent_plan") {
+      val parsedPlan = com.example.tools.AgentModeEngine.parseAndValidatePlan(userText, response.text)
+      if (parsedPlan.isSuccess) {
+        response = response.copy(
+          proposedToolId = "agent_plan",
+          proposedToolParams = mapOf(
+            "plan_json" to com.example.tools.AgentModeEngine.serializePlan(parsedPlan.getOrThrow())
+          ),
+        )
+      }
+    }
+
     if (saveToChat) {
       val paramsJson = if (response.proposedToolParams.isNotEmpty()) JSONObject(response.proposedToolParams).toString() else null
       db.aiDao().insertMessage(
@@ -1488,12 +1512,12 @@ class VuzRepository(private val context: Context) {
         s
       }
     }
-    plan = plan.copy(aborted = true, steps = updatedSteps)
+    val prevHash = plan.evidenceHeadHash
     val ts = System.currentTimeMillis()
     val canonical = com.example.tools.AgentModeEngine.canonicalAuditData(ts, session.username, "ai.agent_abort", plan.planId, "Aborted by user")
-    val nextHash = com.example.tools.AgentModeEngine.computeChainedHash(plan.evidenceHeadHash, canonical)
-    plan = plan.copy(evidenceHeadHash = nextHash)
-    audit(session.username, "ai.agent_abort", plan.planId, "Aborted by user [chain=$nextHash prev=${plan.evidenceHeadHash}]", "WARN")
+    val nextHash = com.example.tools.AgentModeEngine.computeChainedHash(prevHash, canonical)
+    plan = plan.copy(aborted = true, steps = updatedSteps, evidenceHeadHash = nextHash)
+    audit(session.username, "ai.agent_abort", plan.planId, "Aborted by user [chain=$nextHash prev=$prevHash]", "WARN")
     saveUpdatedAgentPlan(message.copy(toolExecuted = true), plan)
     return plan
   }
