@@ -140,7 +140,15 @@ jobs:
           if [ -x ./gradlew ]; then
             GRADLE_CMD="./gradlew"
           fi
-          "$GRADLE_CMD" :app:assembleRelease :app:bundleRelease \
+          "$GRADLE_CMD" :app:assembleRelease \
+            --no-daemon \
+            --max-workers=2 \
+            --no-configuration-cache \
+            --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -Pkotlin.compiler.execution.strategy=in-process
+          "$GRADLE_CMD" :app:bundleRelease \
+            -PdisableAbiSplits=true \
             --no-daemon \
             --max-workers=2 \
             --no-configuration-cache \
