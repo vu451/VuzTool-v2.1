@@ -59,7 +59,6 @@ private fun PomodoroGlanceContent(context: Context, state: PomodoroWidgetState) 
       .background(GlanceTheme.colors.surface)
       .cornerRadius(16.dp)
       .padding(12.dp),
-    verticalAlignment = Alignment.SpaceBetween,
   ) {
     Row(
       modifier = GlanceModifier.fillMaxWidth().clickable(actionStartActivity(openPomodoroIntent)),
@@ -84,6 +83,8 @@ private fun PomodoroGlanceContent(context: Context, state: PomodoroWidgetState) 
       )
     }
 
+    Spacer(GlanceModifier.defaultWeight())
+
     Text(
       text = timerText,
       style = TextStyle(
@@ -94,9 +95,10 @@ private fun PomodoroGlanceContent(context: Context, state: PomodoroWidgetState) 
       modifier = GlanceModifier.clickable(actionStartActivity(openPomodoroIntent)),
     )
 
+    Spacer(GlanceModifier.defaultWeight())
+
     Row(
       modifier = GlanceModifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
       if (state.isRunning) {
         Button(
@@ -111,6 +113,7 @@ private fun PomodoroGlanceContent(context: Context, state: PomodoroWidgetState) 
           modifier = GlanceModifier.defaultWeight(),
         )
       }
+      Spacer(GlanceModifier.width(6.dp))
       Button(
         text = context.getString(R.string.widget_pomodoro_reset),
         onClick = actionRunCallback<PomodoroResetActionCallback>(),

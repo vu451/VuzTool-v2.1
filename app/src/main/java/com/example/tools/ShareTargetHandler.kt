@@ -212,7 +212,7 @@ object ShareActionDispatcher {
     val hasSecrets = !scanRes.summary.startsWith("No secret", ignoreCase = true)
     return ShareSecretScanResult(
       summary = scanRes.summary,
-      findings = scanRes.details,
+      findings = scanRes.rows,
       hasSecrets = hasSecrets,
       redactedPreview = redactRes.rawOutput.ifBlank { textToScan }.take(600),
     )
