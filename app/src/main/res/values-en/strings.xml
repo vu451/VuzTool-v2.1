@@ -63,4 +63,58 @@
     <string name="agent_pro_required">Agent Mode requires Pro tier or Pro-tier feature flag.</string>
     <string name="agent_consent_required">AI data processing consent must be accepted before running Agent Mode.</string>
     <string name="agent_pre_run_estimate">Pre-run estimate: ~%1$d tokens ($%2$.6f)</string>
+
+    <!-- Common -->
+    <string name="common_close">Close</string>
+    <string name="common_clear">Clear</string>
+
+    <!-- Share Target Chooser -->
+    <string name="share_chooser_title">Shared Content</string>
+    <string name="share_chooser_subtitle">Data from an external app — choose a safe action:</string>
+    <string name="share_images_count">%1$d image(s) attached</string>
+    <string name="share_payload_truncated">Content was too long and has been safely truncated.</string>
+    <string name="share_action_analyze_log">Analyze Log</string>
+    <string name="share_action_analyze_log_desc">Send logs to AI Hub for incident diagnosis</string>
+    <string name="share_action_explain_error">Explain Error</string>
+    <string name="share_action_explain_error_desc">Analyze stack trace / error or image with AI</string>
+    <string name="share_action_create_note">Create Note</string>
+    <string name="share_action_create_note_desc">Save content to personal Notes</string>
+    <string name="share_action_scan_secrets">Scan Secrets</string>
+    <string name="share_action_scan_secrets_desc">Check for exposed API keys, tokens, passwords &amp; redact sensitive info</string>
+    <string name="share_secrets_redacted_notice">Secret pattern detected — preview has been redacted.</string>
+
+    <!-- Command Palette -->
+    <string name="command_palette_hint">Search tools, workflows, notes, actions (Ctrl+K)…</string>
+    <string name="command_palette_filter_all">All</string>
+    <string name="command_palette_filter_actions">Actions</string>
+    <string name="command_palette_filter_tools">Tools</string>
+    <string name="command_palette_filter_workflows">Workflows</string>
+    <string name="command_palette_filter_notes">Notes</string>
+    <string name="command_palette_empty">No matching results found.</string>
+    <string name="command_palette_kind_action">Action</string>
+    <string name="command_palette_kind_tool">Tool</string>
+    <string name="command_palette_kind_workflow">Workflow</string>
+    <string name="command_palette_kind_note">Note</string>
+
+    <!-- Glance Widgets -->
+    <string name="widget_todo_label">Kim Vũ To-do</string>
+    <string name="widget_todo_title">To-do</string>
+    <string name="widget_todo_description">View and check off tasks directly on your home screen</string>
+    <string name="widget_todo_empty">No pending tasks</string>
+    <string name="widget_pomodoro_label">Kim Vũ Pomodoro</string>
+    <string name="widget_pomodoro_title">Pomodoro</string>
+    <string name="widget_pomodoro_description">Control Pomodoro focus timer (Start, Pause, Reset)</string>
+    <string name="widget_pomodoro_phase_focus">FOCUS</string>
+    <string name="widget_pomodoro_phase_break">BREAK</string>
+    <string name="widget_pomodoro_start">Start</string>
+    <string name="widget_pomodoro_pause">Pause</string>
+    <string name="widget_pomodoro_reset">Reset</string>
+    <string name="widget_network_label">Kim Vũ Network &amp; Bridge</string>
+    <string name="widget_network_title">Network Status</string>
+    <string name="widget_network_description">Monitor network connectivity and Termux Bridge health</string>
+    <string name="widget_network_transport">Transport</string>
+    <string name="widget_network_bridge_up">Termux Bridge: Ready</string>
+    <string name="widget_network_bridge_down">Termux Bridge: Local server not running</string>
+    <string name="widget_network_termux_missing">Termux: Not installed</string>
+    <string name="widget_network_refresh">Refresh</string>
 </resources>
