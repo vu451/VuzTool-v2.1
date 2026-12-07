@@ -51,7 +51,6 @@ private fun NetworkGlanceContent(context: Context, state: NetworkWidgetState) {
       .background(GlanceTheme.colors.surface)
       .cornerRadius(16.dp)
       .padding(12.dp),
-    verticalArrangement = Arrangement.SpaceBetween,
   ) {
     Row(
       modifier = GlanceModifier.fillMaxWidth().clickable(actionStartActivity(openOnlineIntent)),
@@ -76,6 +75,8 @@ private fun NetworkGlanceContent(context: Context, state: NetworkWidgetState) {
       )
     }
 
+    Spacer(GlanceModifier.defaultWeight())
+
     Column(modifier = GlanceModifier.clickable(actionStartActivity(openOnlineIntent))) {
       Text(
         text = "${context.getString(R.string.widget_network_transport)}: ${state.transportLabel}",
@@ -95,6 +96,8 @@ private fun NetworkGlanceContent(context: Context, state: NetworkWidgetState) {
         maxLines = 1,
       )
     }
+
+    Spacer(GlanceModifier.defaultWeight())
 
     Button(
       text = context.getString(R.string.widget_network_refresh),

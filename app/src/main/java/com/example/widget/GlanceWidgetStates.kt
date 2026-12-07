@@ -5,7 +5,7 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.example.data.local.PersonalTodoEntity
-import com.example.data.local.SyncStatus
+import com.example.data.model.SyncStatus
 import com.example.data.repo.VuzRepository
 import com.example.tools.PrivilegeAndTermuxBridge
 import com.example.tools.ReminderNotifier
