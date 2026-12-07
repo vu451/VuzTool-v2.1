@@ -67,6 +67,7 @@ class Phase2And3FeaturesTest {
       category = "Network",
       sha256 = CryptoVault.sha256Hex("""{"action":"http_get_status","url":"$httpUrl"}"""),
       workflowJson = """{"action":"http_get_status","url":"$httpUrl"}""",
+      permissionsCsv = "NETWORK",
       isTrusted = true,
       isEnabled = true,
     )
@@ -76,6 +77,13 @@ class Phase2And3FeaturesTest {
 
     // Test engine executes JSON pick, Security Headers audit, Multi-hash, and JWT decode
     val testEngine = ToolEngine(ctx, pluginHttp = okHttp, allowHttpInTests = true)
+    fun pluginWithWorkflow(id: String, name: String = insecurePlugin.name, workflowJson: String) =
+      insecurePlugin.copy(
+        id = id,
+        name = name,
+        sha256 = CryptoVault.sha256Hex(workflowJson),
+        workflowJson = workflowJson,
+      )
 
     val jsonUrl = server.url("/repos/vuz/app/releases/latest").toString()
     server.enqueue(
@@ -83,7 +91,7 @@ class Phase2And3FeaturesTest {
         """{"tag_name":"v3.0.0","name":"Release 3.0","connection":{"isp":"Cloudflare"}}"""
       )
     )
-    val jsonPickPlugin = insecurePlugin.copy(
+    val jsonPickPlugin = pluginWithWorkflow(
       id = "json_pick",
       name = "JSON Pick",
       workflowJson = """{"action":"http_get_json_pick","url":"$jsonUrl","fields":["tag_name","connection.isp"]}""",
@@ -100,14 +108,14 @@ class Phase2And3FeaturesTest {
         .addHeader("Content-Security-Policy", "default-src 'self'")
     )
     val auditRes = testEngine.executePlugin(
-      insecurePlugin.copy(id = "hdr_audit", workflowJson = """{"action":"http_headers_audit","url":"$httpUrl"}"""),
+      pluginWithWorkflow(id = "hdr_audit", workflowJson = """{"action":"http_headers_audit","url":"$httpUrl"}"""),
       "",
     )
     assertTrue(auditRes.success)
     assertTrue(auditRes.summary.contains("2/6"))
 
     val hashRes = testEngine.executePlugin(
-      insecurePlugin.copy(id = "multi_hash", workflowJson = """{"action":"multi_hash"}"""),
+      pluginWithWorkflow(id = "multi_hash", workflowJson = """{"action":"multi_hash"}"""),
       "hello-vuz",
     )
     assertTrue(hashRes.success)
@@ -116,7 +124,7 @@ class Phase2And3FeaturesTest {
 
     val jwtPack = PluginStoreCatalog.findById("pack_jwt_decoder")!!
     val jwtRes = testEngine.executePlugin(
-      insecurePlugin.copy(id = jwtPack.id, workflowJson = jwtPack.workflowJson),
+      pluginWithWorkflow(id = jwtPack.id, workflowJson = jwtPack.workflowJson),
       jwtPack.sampleInput,
     )
     assertTrue(jwtRes.success)
