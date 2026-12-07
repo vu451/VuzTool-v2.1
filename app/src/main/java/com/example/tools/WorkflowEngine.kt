@@ -1,5 +1,6 @@
 package com.example.tools
 
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -178,6 +179,7 @@ class AndroidWorkflowApprovalNotifier(private val context: Context) : WorkflowAp
     const val EXTRA_WORKFLOW_RUN_ID = "extra_workflow_run_id"
   }
 
+  @SuppressLint("MissingPermission")
   override fun notifyApprovalRequired(runId: String, recipeName: String, toolId: String, reason: String) {
     if (!ReminderNotifier.hasNotificationPermission(context)) return
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

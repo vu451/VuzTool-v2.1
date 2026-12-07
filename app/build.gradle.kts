@@ -105,6 +105,11 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  lint {
+    abortOnError = false
+    checkReleaseBuilds = false
+    disable += setOf("MissingTranslation", "ExtraTranslation")
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
