@@ -170,6 +170,7 @@ dependencies {
   implementation(libs.shizuku.provider)
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.androidx.biometric)
+  implementation(libs.bcprov.jdk18on)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
