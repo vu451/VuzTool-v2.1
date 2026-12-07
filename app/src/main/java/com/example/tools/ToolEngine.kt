@@ -3,6 +3,8 @@ package com.example.tools
 import android.content.Context
 import android.util.Base64
 import com.example.data.local.PluginEntity
+import com.example.data.local.PluginGrantDao
+import com.example.data.local.SystemDao
 import com.example.data.model.ToolCategory
 import com.example.data.model.ToolExecutionResult
 import kotlinx.coroutines.Dispatchers
@@ -67,16 +69,29 @@ class ToolEngine(
    * - "jwt_decode"
    * - "webhook_post_json"
    */
-  suspend fun executePlugin(plugin: PluginEntity, input: String): ToolExecutionResult =
+  suspend fun executePlugin(
+    plugin: PluginEntity,
+    input: String,
+    grantDao: PluginGrantDao? = null,
+    systemDao: SystemDao? = null,
+  ): ToolExecutionResult =
     withContext(Dispatchers.IO) {
-      if (!plugin.isTrusted || !plugin.isEnabled) {
-        return@withContext ToolExecutionResult(plugin.id, false, "Plugin must be trusted and enabled first.")
-      }
       val start = System.currentTimeMillis()
       val cleanInput = input.trim()
+      val spec = runCatching { JSONObject(plugin.workflowJson) }.getOrNull()
+        ?: return@withContext ToolExecutionResult(plugin.id, false, "Invalid plugin workflow JSON.")
+      val action = spec.optString("action")
+      val requiredCap = PluginSandboxEnforcer.requiredCapabilityForAction(action)
+      val sandboxCheck = PluginSandboxEnforcer.checkAndEnforce(
+        plugin = plugin,
+        required = requiredCap,
+        grantDao = grantDao,
+        systemDao = systemDao,
+      )
+      if (!sandboxCheck.allowed) {
+        return@withContext ToolExecutionResult(plugin.id, false, sandboxCheck.reason)
+      }
       runCatching {
-        val spec = JSONObject(plugin.workflowJson)
-        val action = spec.optString("action")
         when (action) {
           "http_get_status" -> {
             val rawUrl = resolveUrl(spec.optString("url"), cleanInput)

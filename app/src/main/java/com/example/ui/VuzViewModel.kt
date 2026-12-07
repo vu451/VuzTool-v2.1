@@ -17,16 +17,25 @@ import com.example.data.remote.AppUpdateInfo
 import com.example.data.remote.BackendProbeResult
 import com.example.data.remote.GoogleAuthHelper
 import com.example.data.remote.VersionComparator
+import com.example.data.repo.E2EBackupManager
 import com.example.data.repo.VuzRepository
 import com.example.security.DistributionPolicy
 import com.example.ui.theme.VuzStrings
+import com.example.tools.AndroidWorkflowApprovalNotifier
 import com.example.tools.ApkInstallManager
 import com.example.tools.OtaDownloadWorker
+import com.example.tools.PluginCapability
 import com.example.tools.PluginDownloadWorker
+import com.example.tools.PluginSandboxEnforcer
 import com.example.tools.SignedCatalogPlugin
 import com.example.tools.SignedPluginManager
 import com.example.tools.VerifiedPluginCatalog
 import com.example.tools.VuzPluginType
+import com.example.tools.WorkflowCodec
+import com.example.tools.WorkflowEngine
+import com.example.tools.WorkflowSchedulerWorker
+import com.example.tools.WorkflowStep
+import com.example.tools.WorkflowTrigger
 import com.example.ui.components.OtaUiState
 import androidx.work.Data
 import androidx.work.OneTimeWorkRequestBuilder
@@ -171,6 +180,27 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
 
   val allLicenses: StateFlow<List<UserLicenseEntity>> = repo.observeAllLicenses()
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val workflowRuns: StateFlow<List<WorkflowRunEntity>> = repo.db.workflowDao().observeRuns()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val pendingWorkflowApprovals: StateFlow<List<WorkflowRunEntity>> = repo.db.workflowDao().observePendingApprovals()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val pluginGrants: StateFlow<List<PluginGrantEntity>> = repo.db.pluginGrantDao().observeAllGrants()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  private val workflowEngine by lazy {
+    WorkflowEngine(
+      db = repo.db,
+      approvalNotifier = AndroidWorkflowApprovalNotifier(getApplication()),
+      toolRunner = { toolId, params -> repo.toolEngine.executeTool(toolId, params) },
+    )
+  }
+
+  private val e2eBackupManager by lazy {
+    E2EBackupManager(db = repo.db, prefs = repo.prefs)
+  }
 
   @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
   val userToolHistory: StateFlow<List<ToolHistoryEntity>> = _session
@@ -1041,8 +1071,26 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
   fun runPlugin(plugin: PluginEntity, input: String) {
     viewModelScope.launch {
       _toolRunState.value = ToolRunUiState(runningToolId = plugin.id)
-      val res = repo.toolEngine.executePlugin(plugin, input)
+      val res = repo.toolEngine.executePlugin(
+        plugin = plugin,
+        input = input,
+        grantDao = repo.db.pluginGrantDao(),
+        systemDao = repo.db.systemDao(),
+      )
       _toolRunState.value = ToolRunUiState(runningToolId = null, lastResult = res)
+    }
+  }
+
+  fun approvePluginCapabilitiesAndEnable(plugin: PluginEntity, granted: Set<PluginCapability>) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      PluginSandboxEnforcer.saveGrant(repo.db.pluginGrantDao(), plugin, granted, cur.username)
+      repo.setPluginTrust(cur, plugin, true).fold(
+        onSuccess = {
+          _statusBanner.value = "Đã cấp quyền (${granted.joinToString { it.code }}) & bật ${plugin.name}."
+        },
+        onFailure = { _statusBanner.value = it.message },
+      )
     }
   }
 
@@ -1409,6 +1457,148 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
       val res = repo.botWebhookClient.sendWebhookAlert(url, title, message)
       _botActionStatus.value = res.message
       _botBusy.value = false
+    }
+  }
+
+  // ==================== WORKFLOWS & RECIPES ====================
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  val workflowRecipes: StateFlow<List<WorkflowRecipeEntity>> =
+    _session.flatMapLatest { s ->
+      val ownerKey = s?.username?.ifBlank { "guest" } ?: "guest"
+      repo.db.workflowDao().observeRecipes(ownerKey)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  fun saveWorkflowRecipe(
+    id: String?,
+    name: String,
+    description: String,
+    trigger: WorkflowTrigger,
+    intervalMinutes: Int,
+    steps: List<WorkflowStep>,
+  ) {
+    val ownerKey = effectiveWorkspaceSession().username.ifBlank { "guest" }
+    viewModelScope.launch {
+      val now = System.currentTimeMillis()
+      val existing = if (!id.isNullOrBlank()) repo.db.workflowDao().findRecipe(id) else null
+      val entity = WorkflowRecipeEntity(
+        id = existing?.id ?: "wf_${now}_${java.util.UUID.randomUUID().toString().take(6)}",
+        ownerKey = ownerKey,
+        name = name.trim().ifBlank { "Workflow" },
+        description = description.trim(),
+        triggerType = trigger.code,
+        intervalMinutes = intervalMinutes.coerceAtLeast(15),
+        stepsJson = WorkflowCodec.encodeSteps(steps),
+        isEnabled = existing?.isEnabled ?: true,
+        lastRunAt = existing?.lastRunAt ?: 0L,
+        lastStatus = existing?.lastStatus ?: "IDLE",
+        createdAt = existing?.createdAt ?: now,
+        updatedAt = now,
+      )
+      repo.db.workflowDao().upsertRecipe(entity)
+      WorkflowSchedulerWorker.syncRecipeSchedule(getApplication(), entity)
+      _statusBanner.value = "Đã lưu workflow ${entity.name}."
+    }
+  }
+
+  fun toggleWorkflowRecipe(recipe: WorkflowRecipeEntity) {
+    viewModelScope.launch {
+      val updated = recipe.copy(isEnabled = !recipe.isEnabled, updatedAt = System.currentTimeMillis())
+      repo.db.workflowDao().upsertRecipe(updated)
+      WorkflowSchedulerWorker.syncRecipeSchedule(getApplication(), updated)
+    }
+  }
+
+  fun deleteWorkflowRecipe(recipe: WorkflowRecipeEntity) {
+    viewModelScope.launch {
+      WorkflowSchedulerWorker.cancelRecipeSchedule(getApplication(), recipe.id)
+      repo.db.workflowDao().deleteRecipe(recipe.id)
+    }
+  }
+
+  fun runWorkflowNow(recipe: WorkflowRecipeEntity) {
+    val actor = effectiveWorkspaceSession().username
+    viewModelScope.launch {
+      val run = workflowEngine.executeRecipe(
+        recipe = recipe,
+        triggerSource = "MANUAL",
+        isBackground = false,
+        actor = actor,
+      )
+      _statusBanner.value = "Workflow '${recipe.name}': ${run.status}"
+    }
+  }
+
+  fun approveWorkflowRun(runId: String) {
+    val actor = effectiveWorkspaceSession().username
+    viewModelScope.launch {
+      val res = workflowEngine.approveAndResume(runId, actor)
+      if (res != null) {
+        _statusBanner.value = "Workflow '${res.recipeName}': ${res.status}"
+      }
+    }
+  }
+
+  fun rejectWorkflowRun(runId: String) {
+    val actor = effectiveWorkspaceSession().username
+    viewModelScope.launch {
+      val res = workflowEngine.rejectSuspendedRun(runId, actor)
+      if (res != null) {
+        _statusBanner.value = "Đã từ chối workflow '${res.recipeName}'."
+      }
+    }
+  }
+
+  fun triggerAppLaunchWorkflows() {
+    val actor = effectiveWorkspaceSession().username
+    viewModelScope.launch {
+      val recipes = repo.db.workflowDao().findEnabledByTrigger(WorkflowTrigger.APP_LAUNCH.code)
+      recipes.forEach { rec ->
+        workflowEngine.executeRecipe(
+          recipe = rec,
+          triggerSource = WorkflowTrigger.APP_LAUNCH.code,
+          isBackground = true,
+          actor = "app_launch:$actor",
+        )
+      }
+    }
+  }
+
+  // ==================== E2E ENCRYPTED BACKUP (ARGON2ID + AES-GCM) ====================
+  fun exportPersonalE2EBackup(
+    password: String,
+    includeApiKeys: Boolean,
+    onEncrypted: (String) -> Unit,
+  ) {
+    val cur = effectiveWorkspaceSession()
+    val ownerKey = cur.username.ifBlank { "guest" }
+    viewModelScope.launch {
+      e2eBackupManager.exportArchive(
+        ownerKey = ownerKey,
+        actor = cur.username,
+        password = password,
+        includeApiKeys = includeApiKeys,
+      ).fold(
+        onSuccess = { onEncrypted(it) },
+        onFailure = { _statusBanner.value = it.message },
+      )
+    }
+  }
+
+  fun importPersonalE2EBackup(envelopeJson: String, password: String) {
+    val cur = effectiveWorkspaceSession()
+    val ownerKey = cur.username.ifBlank { "guest" }
+    viewModelScope.launch {
+      e2eBackupManager.importArchive(
+        ownerKey = ownerKey,
+        actor = cur.username,
+        envelopeJson = envelopeJson,
+        password = password,
+      ).fold(
+        onSuccess = { s ->
+          _statusBanner.value = "Khôi phục E2E thành công: Vault=${s.vaultCount}, Notes=${s.notesCount}, Todos=${s.todosCount}, Presets=${s.presetsCount}, Keys=${s.apiKeysCount}"
+        },
+        onFailure = { _statusBanner.value = "Lỗi khôi phục E2E: ${it.message}" },
+      )
     }
   }
 }

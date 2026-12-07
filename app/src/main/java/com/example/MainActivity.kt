@@ -154,6 +154,13 @@ fun VuzToolApp(
   val toolConfigs by vm.toolConfigs.collectAsStateWithLifecycle()
   val aiConfigs by vm.aiConfigs.collectAsStateWithLifecycle()
   val plugins by vm.plugins.collectAsStateWithLifecycle()
+  val workflowRecipes by vm.workflowRecipes.collectAsStateWithLifecycle()
+  val workflowRuns by vm.workflowRuns.collectAsStateWithLifecycle()
+  val pendingWorkflowApprovals by vm.pendingWorkflowApprovals.collectAsStateWithLifecycle()
+
+  LaunchedEffect(Unit) {
+    vm.triggerAppLaunchWorkflows()
+  }
   val notifications by vm.notifications.collectAsStateWithLifecycle()
   val campaigns by vm.campaigns.collectAsStateWithLifecycle()
   val userHistory by vm.userToolHistory.collectAsStateWithLifecycle()
@@ -641,6 +648,16 @@ fun VuzToolApp(
                   onCancelPluginDownload = vm::cancelActivePluginDownload,
                   onApplyThemePack = vm::setSelectedThemePack,
                   onRollbackPlugin = vm::rollbackPlugin,
+                  onApprovePluginCapabilities = vm::approvePluginCapabilitiesAndEnable,
+                  workflowRecipes = workflowRecipes,
+                  workflowRuns = workflowRuns,
+                  pendingWorkflowApprovals = pendingWorkflowApprovals,
+                  onSaveWorkflowRecipe = vm::saveWorkflowRecipe,
+                  onToggleWorkflowRecipe = vm::toggleWorkflowRecipe,
+                  onDeleteWorkflowRecipe = vm::deleteWorkflowRecipe,
+                  onRunWorkflowNow = vm::runWorkflowNow,
+                  onApproveWorkflowRun = vm::approveWorkflowRun,
+                  onRejectWorkflowRun = vm::rejectWorkflowRun,
                   onNavigateLicenses = { currentDest = MainDestination.LICENSES },
                   onShowBanner = vm::postBanner,
                 )
@@ -811,6 +828,8 @@ fun VuzToolApp(
                     val (_, msg) = VuzQuickWidgetProvider.requestPinQuickWidget(context)
                     vm.postBanner(msg)
                   },
+                  onExportE2EBackup = vm::exportPersonalE2EBackup,
+                  onImportE2EBackup = vm::importPersonalE2EBackup,
                   onSignOutGoogle = { syncVm.signOutGoogle(context) },
                   onLogout = vm::logout,
                 )

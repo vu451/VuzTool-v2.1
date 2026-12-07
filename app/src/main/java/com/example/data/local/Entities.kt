@@ -314,3 +314,47 @@ data class VaultEntryEntity(
   val note: String = "",
   val updatedAt: Long = System.currentTimeMillis(),
 )
+
+@Entity(tableName = "workflow_recipes")
+data class WorkflowRecipeEntity(
+  @PrimaryKey val id: String,
+  val ownerKey: String,
+  val name: String,
+  val description: String = "",
+  val triggerType: String = "MANUAL", // "MANUAL", "SCHEDULED", "CHARGING", "WIFI_CHANGE", "APP_LAUNCH"
+  val intervalMinutes: Int = 60,
+  val stepsJson: String = "[]",
+  val isEnabled: Boolean = true,
+  val lastRunAt: Long = 0L,
+  val lastStatus: String = "IDLE",
+  val createdAt: Long = System.currentTimeMillis(),
+  val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "workflow_runs")
+data class WorkflowRunEntity(
+  @PrimaryKey val id: String,
+  val recipeId: String,
+  val recipeName: String,
+  val triggerSource: String,
+  val status: String, // "RUNNING", "COMPLETED", "FAILED", "SUSPENDED_APPROVAL", "REJECTED"
+  val currentStepIndex: Int = 0,
+  val contextOutputsJson: String = "{}",
+  val pendingStepToolId: String? = null,
+  val pendingStepReason: String? = null,
+  val stepLogsJson: String = "[]",
+  val startedAt: Long = System.currentTimeMillis(),
+  val finishedAt: Long? = null,
+)
+
+@Entity(
+  tableName = "plugin_capability_grants",
+  primaryKeys = ["pluginId", "version"],
+)
+data class PluginGrantEntity(
+  val pluginId: String,
+  val version: String,
+  val grantedCapabilitiesCsv: String,
+  val approvedAt: Long = System.currentTimeMillis(),
+  val approvedBy: String = "",
+)

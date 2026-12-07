@@ -34,6 +34,8 @@ import com.example.data.local.AppMode
 import com.example.data.local.PluginEntity
 import com.example.data.local.ToolConfigEntity
 import com.example.data.local.ToolHistoryEntity
+import com.example.data.local.WorkflowRecipeEntity
+import com.example.data.local.WorkflowRunEntity
 import com.example.data.model.*
 import com.example.security.DistributionPolicy
 import com.example.tools.*
@@ -42,7 +44,7 @@ import com.example.ui.components.*
 import com.example.ui.theme.*
 import org.json.JSONObject
 
-private enum class ToolCenterTab { TOOLS, PLUGINS, HISTORY, PERMISSIONS }
+private enum class ToolCenterTab { TOOLS, WORKFLOWS, PLUGINS, HISTORY, PERMISSIONS }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,6 +78,16 @@ fun ToolCenterScreen(
   onCancelPluginDownload: () -> Unit = {},
   onApplyThemePack: (String) -> Unit = {},
   onRollbackPlugin: (PluginEntity) -> Unit = {},
+  onApprovePluginCapabilities: (PluginEntity, Set<PluginCapability>) -> Unit = { _, _ -> },
+  workflowRecipes: List<WorkflowRecipeEntity> = emptyList(),
+  workflowRuns: List<WorkflowRunEntity> = emptyList(),
+  pendingWorkflowApprovals: List<WorkflowRunEntity> = emptyList(),
+  onSaveWorkflowRecipe: (String?, String, String, WorkflowTrigger, Int, List<WorkflowStep>) -> Unit = { _, _, _, _, _, _ -> },
+  onToggleWorkflowRecipe: (WorkflowRecipeEntity) -> Unit = {},
+  onDeleteWorkflowRecipe: (WorkflowRecipeEntity) -> Unit = {},
+  onRunWorkflowNow: (WorkflowRecipeEntity) -> Unit = {},
+  onApproveWorkflowRun: (String) -> Unit = {},
+  onRejectWorkflowRun: (String) -> Unit = {},
   onNavigateLicenses: () -> Unit = {},
   onShowBanner: (String) -> Unit = {},
 ) {
@@ -143,7 +155,8 @@ fun ToolCenterScreen(
       SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
         val tabs = listOf(
           ToolCenterTab.TOOLS to VuzStrings.t(language, "$totalTools Công cụ", "$totalTools Tools"),
-          ToolCenterTab.PLUGINS to VuzStrings.t(language, "Plugin Store", "Plugin Store"),
+          ToolCenterTab.WORKFLOWS to VuzStrings.t(language, "Workflows", "Workflows"),
+          ToolCenterTab.PLUGINS to VuzStrings.t(language, "Plugins", "Plugins"),
           ToolCenterTab.HISTORY to VuzStrings.t(language, "Lịch sử", "History"),
           ToolCenterTab.PERMISSIONS to VuzStrings.t(language, "Quyền", "Perms"),
         )
@@ -314,6 +327,22 @@ fun ToolCenterScreen(
         }
       }
 
+      ToolCenterTab.WORKFLOWS -> {
+        WorkflowsPanel(
+          language = language,
+          recipes = workflowRecipes,
+          runs = workflowRuns,
+          pendingApprovals = pendingWorkflowApprovals,
+          availableTools = baseTools,
+          onSaveRecipe = onSaveWorkflowRecipe,
+          onToggleRecipe = onToggleWorkflowRecipe,
+          onDeleteRecipe = onDeleteWorkflowRecipe,
+          onRunNow = onRunWorkflowNow,
+          onApproveRun = onApproveWorkflowRun,
+          onRejectRun = onRejectWorkflowRun,
+        )
+      }
+
       ToolCenterTab.PLUGINS -> {
         PluginManagerView(
           language = language,
@@ -334,6 +363,7 @@ fun ToolCenterScreen(
           onCancelPluginDownload = onCancelPluginDownload,
           onApplyThemePack = onApplyThemePack,
           onRollbackPlugin = onRollbackPlugin,
+          onApproveCapabilities = onApprovePluginCapabilities,
           onShowBanner = onShowBanner,
         )
       }
@@ -583,10 +613,12 @@ private fun PluginManagerView(
   onCancelPluginDownload: () -> Unit,
   onApplyThemePack: (String) -> Unit,
   onRollbackPlugin: (PluginEntity) -> Unit,
+  onApproveCapabilities: (PluginEntity, Set<PluginCapability>) -> Unit,
   onShowBanner: (String) -> Unit,
 ) {
   val context = LocalContext.current
   var showAdd by remember { mutableStateOf(false) }
+  var capabilityReviewPlugin by remember { mutableStateOf<PluginEntity?>(null) }
   var showShizukuGuide by remember { mutableStateOf(false) }
   var selectedTypeFilter by remember { mutableStateOf("ALL") }
   var pluginId by remember { mutableStateOf("hello_status_probe") }
@@ -971,7 +1003,13 @@ private fun PluginManagerView(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedButton(
-            onClick = { onToggleTrust(p) },
+            onClick = {
+              if (!p.isTrusted) {
+                capabilityReviewPlugin = p
+              } else {
+                onToggleTrust(p)
+              }
+            },
             enabled = !p.isRevoked,
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
           ) {
@@ -1037,6 +1075,75 @@ private fun PluginManagerView(
       language = language,
       onDismiss = { pendingWebApp = null },
       onBlockedNavigation = onShowBanner,
+    )
+  }
+
+  capabilityReviewPlugin?.let { plugin ->
+    val declared = remember(plugin) { PluginCapability.parseCsv(plugin.permissionsCsv) }
+    val selectedCaps = remember(plugin) { mutableStateMapOf<PluginCapability, Boolean>().apply { declared.forEach { put(it, true) } } }
+    AlertDialog(
+      onDismissRequest = { capabilityReviewPlugin = null },
+      containerColor = SurfaceDark,
+      title = {
+        Text(
+          VuzStrings.t(language, "Duyệt quyền Sandbox: ${plugin.name}", "Capability Review: ${plugin.name}"),
+          color = NeonCyan,
+        )
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            VuzStrings.t(
+              language,
+              "Phiên bản v${plugin.version} yêu cầu các quyền sau. Chỉ cấp những quyền bạn tin cậy:",
+              "Version v${plugin.version} requests the following sandbox capabilities:",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+          )
+          if (declared.isEmpty()) {
+            Text(
+              VuzStrings.t(language, "Không yêu cầu quyền nhạy cảm (Chỉ đọc/cục bộ).", "No restricted capabilities requested."),
+              style = MaterialTheme.typography.bodySmall,
+              color = EmeraldSuccess,
+            )
+          } else {
+            declared.forEach { cap ->
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(Modifier.weight(1f)) {
+                  Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (language == AppLanguage.VI) cap.labelVi else cap.labelEn, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                    RiskBadge(risk = cap.risk, lang = language)
+                  }
+                  Text(if (language == AppLanguage.VI) cap.descVi else cap.descEn, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                }
+                Checkbox(
+                  checked = selectedCaps[cap] ?: false,
+                  onCheckedChange = { selectedCaps[cap] = it },
+                )
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        Button(onClick = {
+          val granted = selectedCaps.filterValues { it }.keys.toSet()
+          onApproveCapabilities(plugin, granted)
+          capabilityReviewPlugin = null
+        }) {
+          Text(VuzStrings.t(language, "Cấp quyền & Bật", "Approve & Enable"))
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { capabilityReviewPlugin = null }) {
+          Text(VuzStrings.t(language, "Hủy", "Cancel"))
+        }
+      },
     )
   }
 
@@ -1137,5 +1244,240 @@ private fun PermissionCenterView(language: AppLanguage) {
         }
       }
     }
+  }
+}
+
+@Composable
+private fun WorkflowsPanel(
+  language: AppLanguage,
+  recipes: List<WorkflowRecipeEntity>,
+  runs: List<WorkflowRunEntity>,
+  pendingApprovals: List<WorkflowRunEntity>,
+  availableTools: List<ToolDefinition>,
+  onSaveRecipe: (String?, String, String, WorkflowTrigger, Int, List<WorkflowStep>) -> Unit,
+  onToggleRecipe: (WorkflowRecipeEntity) -> Unit,
+  onDeleteRecipe: (WorkflowRecipeEntity) -> Unit,
+  onRunNow: (WorkflowRecipeEntity) -> Unit,
+  onApproveRun: (String) -> Unit,
+  onRejectRun: (String) -> Unit,
+) {
+  var showCreateDialog by remember { mutableStateOf(false) }
+
+  LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+    if (pendingApprovals.isNotEmpty()) {
+      item {
+        Text(
+          VuzStrings.t(language, "Chờ phê duyệt bảo mật (T2+)", "Pending Security Approvals (T2+)"),
+          style = MaterialTheme.typography.titleMedium,
+          color = AmberWarning,
+        )
+      }
+      items(pendingApprovals, key = { it.id }) { run ->
+        CyberCard(accentColor = AmberWarning) {
+          Text(run.recipeName, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+          Text(
+            "${run.pendingStepToolId ?: "-"} • ${run.pendingStepReason ?: ""}",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+          )
+          Spacer(Modifier.height(8.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { onApproveRun(run.id) }, modifier = Modifier.weight(1f)) {
+              Text(VuzStrings.t(language, "Phê duyệt & Chạy tiếp", "Approve & Resume"))
+            }
+            OutlinedButton(onClick = { onRejectRun(run.id) }, modifier = Modifier.weight(1f)) {
+              Text(VuzStrings.t(language, "Từ chối", "Reject"), color = RoseDanger)
+            }
+          }
+        }
+      }
+    }
+
+    item {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          VuzStrings.t(language, "Quy trình tự động (${recipes.size})", "Workflow Recipes (${recipes.size})"),
+          style = MaterialTheme.typography.titleMedium,
+          color = TextPrimary,
+        )
+        Button(onClick = { showCreateDialog = true }) {
+          Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(4.dp))
+          Text(VuzStrings.t(language, "Tạo mới", "New Recipe"))
+        }
+      }
+    }
+
+    if (recipes.isEmpty()) {
+      item {
+        EmptyState(
+          icon = Icons.Filled.AutoAwesome,
+          title = VuzStrings.t(language, "Chưa có Workflow nào", "No Workflow Recipes"),
+          message = VuzStrings.t(
+            language,
+            "Kết hợp nhiều công cụ theo lịch trình, sạc pin, Wi-Fi hoặc mở ứng dụng.",
+            "Chain multiple tools on schedule, charging, Wi-Fi change, or app launch.",
+          ),
+        )
+      }
+    } else {
+      items(recipes, key = { it.id }) { recipe ->
+        val steps = remember(recipe.stepsJson) { WorkflowCodec.decodeSteps(recipe.stepsJson) }
+        val trigger = WorkflowTrigger.fromCode(recipe.triggerType)
+        CyberCard(accentColor = if (recipe.isEnabled) NeonCyan else SurfaceBorder) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(Modifier.weight(1f)) {
+              Text(recipe.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+              Text(
+                "${if (language == AppLanguage.VI) trigger.labelVi else trigger.labelEn} • ${steps.size} steps • ${recipe.lastStatus}",
+                style = MaterialTheme.typography.labelSmall,
+                color = NeonCyan,
+              )
+            }
+            Switch(checked = recipe.isEnabled, onCheckedChange = { onToggleRecipe(recipe) })
+          }
+          if (recipe.description.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(recipe.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+          }
+          Spacer(Modifier.height(8.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { onRunNow(recipe) }, modifier = Modifier.weight(1f)) {
+              Text(VuzStrings.t(language, "Chạy ngay", "Run Now"))
+            }
+            OutlinedButton(onClick = { onDeleteRecipe(recipe) }) {
+              Text(VuzStrings.t(language, "Xóa", "Delete"), color = RoseDanger)
+            }
+          }
+        }
+      }
+    }
+
+    if (runs.isNotEmpty()) {
+      item {
+        Text(
+          VuzStrings.t(language, "Nhật ký chạy gần đây", "Recent Workflow Runs"),
+          style = MaterialTheme.typography.titleSmall,
+          color = TextSecondary,
+        )
+      }
+      items(runs.take(10), key = { it.id }) { run ->
+        CyberCard {
+          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(run.recipeName, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+            NeonBadge(
+              run.status,
+              when (run.status) {
+                "COMPLETED" -> EmeraldSuccess
+                "SUSPENDED_APPROVAL" -> AmberWarning
+                "FAILED", "REJECTED" -> RoseDanger
+                else -> NeonCyan
+              },
+            )
+          }
+          Text("Trigger: ${run.triggerSource} • Step ${run.currentStepIndex}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        }
+      }
+    }
+  }
+
+  if (showCreateDialog) {
+    var name by remember { mutableStateOf("") }
+    var desc by remember { mutableStateOf("") }
+    var selectedTrigger by remember { mutableStateOf(WorkflowTrigger.MANUAL) }
+    var intervalMin by remember { mutableStateOf("60") }
+    var step1Tool by remember { mutableStateOf(availableTools.firstOrNull()?.id ?: "net_public_ip") }
+    var step2Tool by remember { mutableStateOf(availableTools.getOrNull(1)?.id ?: "sec_hash_gen") }
+    var includeStep2 by remember { mutableStateOf(true) }
+
+    AlertDialog(
+      onDismissRequest = { showCreateDialog = false },
+      containerColor = SurfaceDark,
+      title = { Text(VuzStrings.t(language, "Tạo Workflow Recipe", "New Workflow Recipe"), color = NeonCyan) },
+      text = {
+        Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text(VuzStrings.t(language, "Tên quy trình", "Recipe Name")) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          OutlinedTextField(
+            value = desc,
+            onValueChange = { desc = it },
+            label = { Text(VuzStrings.t(language, "Mô tả", "Description")) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          Text(VuzStrings.t(language, "Kích hoạt (Trigger)", "Trigger"), style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+          LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(WorkflowTrigger.entries) { trig ->
+              FilterChip(
+                selected = selectedTrigger == trig,
+                onClick = { selectedTrigger = trig },
+                label = { Text(if (language == AppLanguage.VI) trig.labelVi else trig.labelEn) },
+              )
+            }
+          }
+          if (selectedTrigger == WorkflowTrigger.SCHEDULED) {
+            OutlinedTextField(
+              value = intervalMin,
+              onValueChange = { intervalMin = it.filter(Char::isDigit) },
+              label = { Text(VuzStrings.t(language, "Chu kỳ (phút, >=15)", "Interval (minutes, >=15)")) },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+          OutlinedTextField(
+            value = step1Tool,
+            onValueChange = { step1Tool = it },
+            label = { Text(VuzStrings.t(language, "Bước 1: Tool ID", "Step 1: Tool ID")) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = includeStep2, onCheckedChange = { includeStep2 = it })
+            Text(VuzStrings.t(language, "Nối tiếp Bước 2 (nhận {{prev.output}})", "Chain Step 2 (uses {{prev.output}})"), style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+          }
+          if (includeStep2) {
+            OutlinedTextField(
+              value = step2Tool,
+              onValueChange = { step2Tool = it },
+              label = { Text(VuzStrings.t(language, "Bước 2: Tool ID", "Step 2: Tool ID")) },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+        }
+      },
+      confirmButton = {
+        Button(onClick = {
+          val steps = buildList {
+            add(WorkflowStep(toolId = step1Tool.trim(), outputKey = "step_0"))
+            if (includeStep2 && step2Tool.isNotBlank()) {
+              add(WorkflowStep(toolId = step2Tool.trim(), params = mapOf("input" to "{{prev.output}}"), outputKey = "step_1"))
+            }
+          }
+          onSaveRecipe(null, name, desc, selectedTrigger, intervalMin.toIntOrNull() ?: 60, steps)
+          showCreateDialog = false
+        }) {
+          Text(VuzStrings.t(language, "Lưu", "Save"))
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showCreateDialog = false }) {
+          Text(VuzStrings.t(language, "Hủy", "Cancel"))
+        }
+      },
+    )
   }
 }

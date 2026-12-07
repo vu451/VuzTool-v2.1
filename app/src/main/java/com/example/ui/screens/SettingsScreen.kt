@@ -77,6 +77,8 @@ fun SettingsScreen(
   onDisableDeveloperMode: () -> Unit = {},
   onSyncRemoteConfig: () -> Unit = {},
   onPinHomeWidget: () -> Unit = {},
+  onExportE2EBackup: (String, Boolean, (String) -> Unit) -> Unit = { _, _, _ -> },
+  onImportE2EBackup: (String, String) -> Unit = { _, _ -> },
   onSignOutGoogle: () -> Unit,
   onLogout: () -> Unit,
 ) {
@@ -107,6 +109,33 @@ fun SettingsScreen(
   ) { uri ->
     if (uri != null) {
       onExportPersonalUri(uri)
+    }
+  }
+  var e2ePassword by remember { mutableStateOf("") }
+  var includeApiKeys by remember { mutableStateOf(false) }
+  var pendingE2EJson by remember { mutableStateOf<String?>(null) }
+
+  val e2eCreateLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.CreateDocument("application/json")
+  ) { uri ->
+    val payload = pendingE2EJson
+    if (uri != null && payload != null) {
+      runCatching {
+        context.contentResolver.openOutputStream(uri)?.use { it.write(payload.toByteArray()) }
+      }
+    }
+    pendingE2EJson = null
+  }
+  val e2eOpenLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocument()
+  ) { uri ->
+    if (uri != null) {
+      val text = runCatching {
+        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+      }.getOrNull()
+      if (!text.isNullOrBlank()) {
+        onImportE2EBackup(text, e2ePassword)
+      }
     }
   }
 
@@ -329,6 +358,70 @@ fun SettingsScreen(
             modifier = Modifier.heightIn(min = 48.dp).testTag("clear_app_cache_button"),
           ) {
             Text(VuzStrings.t(language, "Dọn Cache", "Clear"))
+          }
+        }
+      }
+    }
+
+    item {
+      CyberCard(accentColor = ElectricPurple) {
+        Text(
+          VuzStrings.t(language, "Sao lưu E2E (Argon2id + AES-256-GCM)", "E2E Encrypted Backup (Argon2id + AES-256-GCM)"),
+          style = MaterialTheme.typography.titleMedium,
+          color = TextPrimary,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+          VuzStrings.t(
+            language,
+            "Đóng gói Vault, Ghi chú, Việc cần làm, Cài đặt & AI Presets thành tệp .vuzbak mã hóa đầu-cuối.",
+            "Bundle Vault, Notes, To-dos, App Settings & AI Presets into an E2E encrypted .vuzbak archive.",
+          ),
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary,
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+          value = e2ePassword,
+          onValueChange = { e2ePassword = it },
+          label = { Text(VuzStrings.t(language, "Mật khẩu E2E (>= 8 ký tự)", "E2E Password (>= 8 chars)")) },
+          visualTransformation = PasswordVisualTransformation(),
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            VuzStrings.t(language, "Bao gồm API Keys (Include API Keys)", "Include API Keys"),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (includeApiKeys) AmberWarning else TextSecondary,
+          )
+          Switch(checked = includeApiKeys, onCheckedChange = { includeApiKeys = it })
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Button(
+            onClick = {
+              onExportE2EBackup(e2ePassword, includeApiKeys) { encrypted ->
+                pendingE2EJson = encrypted
+                e2eCreateLauncher.launch("vuztool-e2e-backup.vuzbak")
+              }
+            },
+            enabled = e2ePassword.length >= 8,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+          ) {
+            Text(VuzStrings.t(language, "Xuất E2E", "Export E2E"))
+          }
+          OutlinedButton(
+            onClick = { e2eOpenLauncher.launch(arrayOf("*/*")) },
+            enabled = e2ePassword.isNotBlank(),
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+          ) {
+            Text(VuzStrings.t(language, "Nhập E2E", "Import E2E"))
           }
         }
       }
