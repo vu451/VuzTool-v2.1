@@ -1,0 +1,233 @@
+package com.example.ui.components
+
+import com.example.data.local.AppMode
+import com.example.data.local.PersonalNoteEntity
+import com.example.data.local.WorkflowRecipeEntity
+import com.example.data.model.AppLanguage
+import com.example.data.model.ToolDefinition
+import com.example.tools.ToolDefinitions
+import com.example.ui.theme.VuzStrings
+import java.text.Normalizer
+
+enum class CommandPaletteKind(val priority: Int) {
+  ACTION(0),
+  TOOL(1),
+  WORKFLOW(2),
+  NOTE(3),
+}
+
+sealed interface CommandPaletteTarget {
+  data class OpenTool(val toolId: String) : CommandPaletteTarget
+  data class RunWorkflow(val recipeId: String) : CommandPaletteTarget
+  data class OpenNote(val noteId: String) : CommandPaletteTarget
+  data class QuickAction(val actionId: String) : CommandPaletteTarget
+}
+
+data class CommandPaletteItem(
+  val id: String,
+  val kind: CommandPaletteKind,
+  val title: String,
+  val subtitle: String,
+  val keywords: String,
+  val target: CommandPaletteTarget,
+)
+
+object CommandPaletteActions {
+  const val NEW_NOTE = "new_note"
+  const val SCAN_SECRETS = "scan_secrets"
+  const val E2E_BACKUP = "e2e_backup"
+  const val AGENT_MODE = "agent_mode"
+  const val NEW_TODO = "new_todo"
+  const val POMODORO = "pomodoro"
+  const val NETWORK_DOCTOR = "network_doctor"
+}
+
+object CommandPaletteEngine {
+  private val combiningMarks = Regex("\\p{InCombiningDiacriticalMarks}+")
+
+  fun buildIndex(
+    language: AppLanguage,
+    appMode: AppMode,
+    tools: List<ToolDefinition> = ToolDefinitions.allTools,
+    workflows: List<WorkflowRecipeEntity> = emptyList(),
+    notes: List<PersonalNoteEntity> = emptyList(),
+  ): List<CommandPaletteItem> {
+    val items = mutableListOf<CommandPaletteItem>()
+
+    // 1. Quick Actions
+    items += listOf(
+      CommandPaletteItem(
+        id = "act_${CommandPaletteActions.NEW_NOTE}",
+        kind = CommandPaletteKind.ACTION,
+        title = VuzStrings.t(language, "Tạo Ghi chú mới", "New Note"),
+        subtitle = VuzStrings.t(language, "Mở nhanh Ghi chú cá nhân", "Open Personal Notes"),
+        keywords = "note ghi chu new create",
+        target = CommandPaletteTarget.QuickAction(CommandPaletteActions.NEW_NOTE),
+      ),
+      CommandPaletteItem(
+        id = "act_${CommandPaletteActions.SCAN_SECRETS}",
+        kind = CommandPaletteKind.ACTION,
+        title = VuzStrings.t(language, "Quét Bí mật & API Key", "Scan Secrets"),
+        subtitle = VuzStrings.t(language, "Kiểm tra lộ khóa API / Token / PEM", "Detect exposed API keys, tokens, PEM"),
+        keywords = "secret scanner api key token password leak",
+        target = CommandPaletteTarget.QuickAction(CommandPaletteActions.SCAN_SECRETS),
+      ),
+      CommandPaletteItem(
+        id = "act_${CommandPaletteActions.E2E_BACKUP}",
+        kind = CommandPaletteKind.ACTION,
+        title = VuzStrings.t(language, "Sao lưu E2E Mã hóa", "E2E Backup"),
+        subtitle = VuzStrings.t(language, "Xuất / Nhập bản sao lưu AES-256-GCM", "Export / Import AES-256-GCM backup"),
+        keywords = "backup restore e2e encrypt export",
+        target = CommandPaletteTarget.QuickAction(CommandPaletteActions.E2E_BACKUP),
+      ),
+      CommandPaletteItem(
+        id = "act_${CommandPaletteActions.AGENT_MODE}",
+        kind = CommandPaletteKind.ACTION,
+        title = VuzStrings.t(language, "Chế độ Agent Mode", "Agent Mode"),
+        subtitle = VuzStrings.t(language, "Mở AI Hub với lập kế hoạch từng bước", "Open AI Hub step-by-step agent"),
+        keywords = "ai agent chat assistant copilot",
+        target = CommandPaletteTarget.QuickAction(CommandPaletteActions.AGENT_MODE),
+      ),
+      CommandPaletteItem(
+        id = "act_${CommandPaletteActions.NEW_TODO}",
+        kind = CommandPaletteKind.ACTION,
+        title = VuzStrings.t(language, "Việc cần làm (To-do)", "To-do Tasks"),
+        subtitle = VuzStrings.t(language, "Quản lý công việc & nhắc hẹn", "Manage tasks & reminders"),
+        keywords = "todo task reminder viec lam",
+        target = CommandPaletteTarget.QuickAction(CommandPaletteActions.NEW_TODO),
+      ),
+      CommandPaletteItem(
+        id = "act_${CommandPaletteActions.POMODORO}",
+        kind = CommandPaletteKind.ACTION,
+        title = VuzStrings.t(language, "Đồng hồ Pomodoro", "Pomodoro Timer"),
+        subtitle = VuzStrings.t(language, "Bắt đầu phiên tập trung 25/5", "Start 25/5 focus timer"),
+        keywords = "pomodoro timer focus break tap trung",
+        target = CommandPaletteTarget.QuickAction(CommandPaletteActions.POMODORO),
+      ),
+      CommandPaletteItem(
+        id = "act_${CommandPaletteActions.NETWORK_DOCTOR}",
+        kind = CommandPaletteKind.ACTION,
+        title = VuzStrings.t(language, "Chẩn đoán Mạng (Network Doctor)", "Network Doctor"),
+        subtitle = VuzStrings.t(language, "Kiểm tra DNS, độ trễ & kết nối", "Check DNS, latency & connectivity"),
+        keywords = "network doctor dns ping speed internet",
+        target = CommandPaletteTarget.QuickAction(CommandPaletteActions.NETWORK_DOCTOR),
+      ),
+    )
+
+    // 2. All Tool Registry tools
+    tools.forEach { t ->
+      val title = if (language == AppLanguage.VI) t.nameVi else t.nameEn
+      val desc = if (language == AppLanguage.VI) t.descriptionVi else t.descriptionEn
+      val catLabel = if (language == AppLanguage.VI) t.category.labelVi else t.category.labelEn
+      items += CommandPaletteItem(
+        id = "tool_${t.id}",
+        kind = CommandPaletteKind.TOOL,
+        title = title,
+        subtitle = "$catLabel • $desc",
+        keywords = "${t.id} ${t.nameVi} ${t.nameEn} ${t.category.name}",
+        target = CommandPaletteTarget.OpenTool(t.id),
+      )
+    }
+
+    // 3. Workflows / Recipes
+    workflows.forEach { wf ->
+      items += CommandPaletteItem(
+        id = "wf_${wf.id}",
+        kind = CommandPaletteKind.WORKFLOW,
+        title = wf.name,
+        subtitle = wf.description.ifBlank { "${wf.triggerType} • ${wf.lastStatus}" },
+        keywords = "workflow recipe ${wf.name} ${wf.triggerType}",
+        target = CommandPaletteTarget.RunWorkflow(wf.id),
+      )
+    }
+
+    // 4. Recent Notes (top 15)
+    notes.take(15).forEach { note ->
+      items += CommandPaletteItem(
+        id = "note_${note.id}",
+        kind = CommandPaletteKind.NOTE,
+        title = note.title,
+        subtitle = if (note.encrypted) "AES-256-GCM • ${note.category}" else note.category,
+        keywords = "note ghi chu ${note.title} ${note.category}",
+        target = CommandPaletteTarget.OpenNote(note.id),
+      )
+    }
+
+    return items
+  }
+
+  fun search(
+    items: List<CommandPaletteItem>,
+    query: String,
+    kindFilter: CommandPaletteKind? = null,
+    limit: Int = 30,
+  ): List<CommandPaletteItem> {
+    val filtered = if (kindFilter == null) items else items.filter { it.kind == kindFilter }
+    val normQuery = normalize(query)
+    if (normQuery.isBlank()) {
+      return filtered.take(limit)
+    }
+
+    return filtered
+      .mapNotNull { item ->
+        val score = scoreItem(item, normQuery)
+        if (score > 0) item to score else null
+      }
+      .sortedWith(
+        compareByDescending<Pair<CommandPaletteItem, Int>> { it.second }
+          .thenBy { it.first.kind.priority }
+          .thenBy { it.first.title.lowercase() }
+      )
+      .take(limit)
+      .map { it.first }
+  }
+
+  internal fun scoreItem(item: CommandPaletteItem, normQuery: String): Int {
+    val title = normalize(item.title)
+    val subtitle = normalize(item.subtitle)
+    val keywords = normalize(item.keywords)
+
+    var score = 0
+    when {
+      title == normQuery -> score += 200
+      title.startsWith(normQuery) -> score += 140
+      title.contains(normQuery) -> score += 100
+    }
+    if (keywords.contains(normQuery)) score += 60
+    if (subtitle.contains(normQuery)) score += 45
+
+    if (score == 0) {
+      val fuzzyTitle = fuzzySubsequenceScore(title, normQuery)
+      val fuzzyKeys = fuzzySubsequenceScore(keywords, normQuery)
+      score = maxOf(fuzzyTitle, fuzzyKeys)
+    }
+    return score
+  }
+
+  internal fun fuzzySubsequenceScore(haystack: String, needle: String): Int {
+    if (needle.isEmpty()) return 1
+    if (haystack.length < needle.length) return 0
+    var hi = 0
+    var ni = 0
+    var consecutive = 0
+    var bonus = 0
+    while (hi < haystack.length && ni < needle.length) {
+      if (haystack[hi] == needle[ni]) {
+        ni++
+        consecutive++
+        bonus += consecutive * 3
+      } else {
+        consecutive = 0
+      }
+      hi++
+    }
+    return if (ni == needle.length) 20 + bonus else 0
+  }
+
+  internal fun normalize(raw: String): String {
+    if (raw.isBlank()) return ""
+    val replaced = raw.lowercase().replace('đ', 'd')
+    val decomposed = Normalizer.normalize(replaced, Normalizer.Form.NFD)
+    return combiningMarks.replace(decomposed, "").trim()
+  }
+}

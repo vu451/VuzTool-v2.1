@@ -63,4 +63,58 @@
     <string name="agent_pro_required">Agent Mode yêu cầu gói Pro hoặc bật cờ Pro.</string>
     <string name="agent_consent_required">Cần xác nhận đồng ý AI trước khi chạy Agent Mode.</string>
     <string name="agent_pre_run_estimate">Ước lượng trước khi chạy: ~%1$d tokens ($%2$.6f)</string>
+
+    <!-- Common -->
+    <string name="common_close">Đóng</string>
+    <string name="common_clear">Xóa</string>
+
+    <!-- Share Target Chooser -->
+    <string name="share_chooser_title">Nội dung được chia sẻ</string>
+    <string name="share_chooser_subtitle">Dữ liệu từ ứng dụng ngoài — chọn hành động an toàn:</string>
+    <string name="share_images_count">Đã đính kèm %1$d hình ảnh</string>
+    <string name="share_payload_truncated">Nội dung quá dài đã được cắt bớt an toàn.</string>
+    <string name="share_action_analyze_log">Phân tích Log (Analyze Log)</string>
+    <string name="share_action_analyze_log_desc">Gửi nhật ký sang AI Hub để chẩn đoán sự cố</string>
+    <string name="share_action_explain_error">Giải thích Lỗi (Explain Error)</string>
+    <string name="share_action_explain_error_desc">Phân tích stack trace / lỗi hoặc hình ảnh bằng AI</string>
+    <string name="share_action_create_note">Tạo Ghi chú (Create Note)</string>
+    <string name="share_action_create_note_desc">Lưu nội dung vào Ghi chú cá nhân</string>
+    <string name="share_action_scan_secrets">Quét Bí mật (Scan Secrets)</string>
+    <string name="share_action_scan_secrets_desc">Kiểm tra API key, token, mật khẩu bị lộ &amp; che thông tin nhạy cảm</string>
+    <string name="share_secrets_redacted_notice">Đã phát hiện mẫu bí mật — bản xem trước đã được che thông tin nhạy cảm.</string>
+
+    <!-- Command Palette -->
+    <string name="command_palette_hint">Tìm công cụ, workflow, ghi chú, hành động (Ctrl+K)…</string>
+    <string name="command_palette_filter_all">Tất cả</string>
+    <string name="command_palette_filter_actions">Hành động</string>
+    <string name="command_palette_filter_tools">Công cụ</string>
+    <string name="command_palette_filter_workflows">Workflow</string>
+    <string name="command_palette_filter_notes">Ghi chú</string>
+    <string name="command_palette_empty">Không tìm thấy kết quả phù hợp.</string>
+    <string name="command_palette_kind_action">Hành động</string>
+    <string name="command_palette_kind_tool">Công cụ</string>
+    <string name="command_palette_kind_workflow">Workflow</string>
+    <string name="command_palette_kind_note">Ghi chú</string>
+
+    <!-- Glance Widgets -->
+    <string name="widget_todo_label">Kim Vũ To-do</string>
+    <string name="widget_todo_title">Việc cần làm</string>
+    <string name="widget_todo_description">Xem và đánh dấu hoàn thành công việc ngay trên màn hình chính</string>
+    <string name="widget_todo_empty">Không có việc đang chờ</string>
+    <string name="widget_pomodoro_label">Kim Vũ Pomodoro</string>
+    <string name="widget_pomodoro_title">Pomodoro</string>
+    <string name="widget_pomodoro_description">Điều khiển đồng hồ tập trung Pomodoro (Bắt đầu, Tạm dừng, Đặt lại)</string>
+    <string name="widget_pomodoro_phase_focus">TẬP TRUNG</string>
+    <string name="widget_pomodoro_phase_break">NGHỈ</string>
+    <string name="widget_pomodoro_start">Chạy</string>
+    <string name="widget_pomodoro_pause">Dừng</string>
+    <string name="widget_pomodoro_reset">Đặt lại</string>
+    <string name="widget_network_label">Kim Vũ Mạng &amp; Bridge</string>
+    <string name="widget_network_title">Trạng thái Mạng</string>
+    <string name="widget_network_description">Theo dõi kết nối mạng và sức khỏe Termux Bridge</string>
+    <string name="widget_network_transport">Kênh</string>
+    <string name="widget_network_bridge_up">Termux Bridge: Sẵn sàng</string>
+    <string name="widget_network_bridge_down">Termux Bridge: Chưa chạy server cục bộ</string>
+    <string name="widget_network_termux_missing">Termux: Chưa cài đặt</string>
+    <string name="widget_network_refresh">Làm mới</string>
 </resources>

@@ -28,6 +28,8 @@ class VuzQuickWidgetProvider : AppWidgetProvider() {
     const val EXTRA_VUZ_DEST = "extra_vuz_dest"
     const val DEST_AI = "ai_hub"
     const val DEST_DAILY_QR = "personal_qr"
+    const val DEST_TODOS = "personal_todos"
+    const val DEST_POMODORO = "personal_pomodoro"
     const val DEST_CODE_STUDIO = "dev_studio"
     const val DEST_ONLINE_LAN = "online_center"
 
