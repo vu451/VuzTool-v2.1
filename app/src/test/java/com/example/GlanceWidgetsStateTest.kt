@@ -2,7 +2,6 @@ package com.example
 
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.PersonalTodoEntity
-import com.example.data.local.SyncStatus
 import com.example.widget.NetworkWidgetStateProvider
 import com.example.widget.PomodoroWidgetPhase
 import com.example.widget.PomodoroWidgetState
@@ -28,7 +27,7 @@ class GlanceWidgetsStateTest {
         title = "Deleted task",
         priority = "HIGH",
         completed = false,
-        syncStatus = SyncStatus.PENDING_DELETE.code,
+        syncStatus = "PENDING_DELETE",
       ),
     )
 
