@@ -272,6 +272,9 @@ interface SystemDao {
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertAudit(log: AuditLogEntity)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertAuditLog(log: AuditLogEntity)
 }
 
 @Dao
