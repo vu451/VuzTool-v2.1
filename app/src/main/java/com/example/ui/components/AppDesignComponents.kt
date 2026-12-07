@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -40,6 +41,7 @@ fun AppTopBar(
   onOpenGuide: () -> Unit,
   onToggleLanguage: () -> Unit,
   modifier: Modifier = Modifier,
+  onOpenCommandPalette: (() -> Unit)? = null,
 ) {
   val colors = LocalVuzColors.current
   Surface(
@@ -103,6 +105,18 @@ fun AppTopBar(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+          if (onOpenCommandPalette != null) {
+            IconButton(
+              onClick = onOpenCommandPalette,
+              modifier = Modifier.size(48.dp).testTag("command_palette_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Search,
+                contentDescription = VuzStrings.t(language, "Tìm nhanh (Ctrl+K)", "Quick Command Palette (Ctrl+K)"),
+                tint = MaterialTheme.colorScheme.primary,
+              )
+            }
+          }
           IconButton(
             onClick = onOpenGuide,
             modifier = Modifier.size(48.dp).testTag("hdsd_guide_button"),

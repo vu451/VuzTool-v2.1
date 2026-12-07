@@ -29,6 +29,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -44,16 +51,25 @@ import com.example.security.ClipboardSafetyHelper
 import com.example.security.configureAppCheck
 import com.example.tools.PrivilegeAndTermuxBridge
 import com.example.tools.ReminderNotifier
+import com.example.tools.ShareActionDispatcher
+import com.example.tools.ShareIntentParser
+import com.example.tools.SharedPayload
+import com.example.tools.ToolDefinitions
 import com.example.ui.PersonalSyncViewModel
 import com.example.ui.VuzViewModel
 import com.example.ui.components.AppTopBar
 import com.example.ui.components.AppUpdateDialog
+import com.example.ui.components.CommandPaletteActions
+import com.example.ui.components.CommandPaletteDialog
+import com.example.ui.components.CommandPaletteEngine
+import com.example.ui.components.CommandPaletteTarget
 import com.example.ui.components.GearVAnimatedEmblem
 import com.example.ui.components.LanguageToggleButton
 import com.example.ui.components.NeonBadge
 import com.example.ui.components.OtaUiState
 import com.example.ui.components.PulsingStatusDot
 import com.example.ui.components.SensitiveScreenEffect
+import com.example.ui.components.ShareActionChooserSheet
 import com.example.ui.components.SignatureMigrationDialog
 import com.example.ui.components.VuzFormatters
 import com.example.ui.components.VuzLogoHeader
@@ -78,6 +94,7 @@ private enum class MainDestination(val route: String, val icon: ImageVector, val
 
 class MainActivity : FragmentActivity() {
   private val widgetDestState = MutableStateFlow<String?>(null)
+  private val sharedPayloadState = MutableStateFlow<SharedPayload?>(null)
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -86,6 +103,7 @@ class MainActivity : FragmentActivity() {
     ReminderNotifier.ensureChannel(this)
     val bridgePayload = PrivilegeAndTermuxBridge.parseBridgeDeepLink(intent?.data)
     widgetDestState.value = intent?.getStringExtra(VuzQuickWidgetProvider.EXTRA_VUZ_DEST)
+    sharedPayloadState.value = ShareIntentParser.parse(intent, contentResolver)
     enableEdgeToEdge()
     setContent {
       val rootVm: VuzViewModel = viewModel()
@@ -96,11 +114,14 @@ class MainActivity : FragmentActivity() {
         themeMode = rootSettings.selectedThemeMode,
       ) {
         val pendingWidgetDest by widgetDestState.collectAsStateWithLifecycle()
+        val pendingSharedPayload by sharedPayloadState.collectAsStateWithLifecycle()
         VuzToolApp(
           vm = rootVm,
           initialBridgePayload = bridgePayload,
           widgetDestination = pendingWidgetDest,
           onConsumeWidgetDestination = { widgetDestState.value = null },
+          sharedPayload = pendingSharedPayload,
+          onConsumeSharedPayload = { sharedPayloadState.value = null },
         )
       }
     }
@@ -111,6 +132,9 @@ class MainActivity : FragmentActivity() {
     setIntent(intent)
     intent.getStringExtra(VuzQuickWidgetProvider.EXTRA_VUZ_DEST)?.let {
       widgetDestState.value = it
+    }
+    ShareIntentParser.parse(intent, contentResolver)?.let {
+      sharedPayloadState.value = it
     }
   }
 }
@@ -123,6 +147,8 @@ fun VuzToolApp(
   initialBridgePayload: String? = null,
   widgetDestination: String? = null,
   onConsumeWidgetDestination: () -> Unit = {},
+  sharedPayload: SharedPayload? = null,
+  onConsumeSharedPayload: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -229,6 +255,7 @@ fun VuzToolApp(
   var personalTab by remember { mutableStateOf(PersonalTab.NOTES) }
   var personalUtility by remember { mutableStateOf(DailyUtilityTool.EVERYDAY) }
   var showGuideDialog by remember { mutableStateOf(false) }
+  var showCommandPalette by remember { mutableStateOf(false) }
 
   val isWorkspaceEntered = !isBooting && settings.onboardingCompleted &&
     (session != null || firebaseUser != null || settings.guestOfflineActive)
@@ -253,6 +280,15 @@ fun VuzToolApp(
         VuzQuickWidgetProvider.DEST_DAILY_QR -> {
           personalTab = PersonalTab.UTILITIES
           personalUtility = DailyUtilityTool.QR
+          currentDest = MainDestination.PERSONAL
+        }
+        VuzQuickWidgetProvider.DEST_TODOS -> {
+          personalTab = PersonalTab.TODOS
+          currentDest = MainDestination.PERSONAL
+        }
+        VuzQuickWidgetProvider.DEST_POMODORO -> {
+          personalTab = PersonalTab.UTILITIES
+          personalUtility = DailyUtilityTool.POMODORO
           currentDest = MainDestination.PERSONAL
         }
         VuzQuickWidgetProvider.DEST_CODE_STUDIO -> {
@@ -435,7 +471,18 @@ fun VuzToolApp(
         modifier = Modifier
           .fillMaxSize()
           .padding(innerPadding)
-          .background(MaterialTheme.colorScheme.background),
+          .background(MaterialTheme.colorScheme.background)
+          .onPreviewKeyEvent { event ->
+            if (event.type == KeyEventType.KeyDown &&
+              (event.isCtrlPressed || event.isMetaPressed) &&
+              event.key == Key.K
+            ) {
+              showCommandPalette = true
+              true
+            } else {
+              false
+            }
+          },
       ) {
         val useRail = maxWidth >= 600.dp
         Row(modifier = Modifier.fillMaxSize()) {
@@ -464,6 +511,7 @@ fun VuzToolApp(
               onOpenMenu = { scope.launch { drawerState.open() } },
               onOpenGuide = { showGuideDialog = true },
               onToggleLanguage = vm::toggleLanguage,
+              onOpenCommandPalette = { showCommandPalette = true },
             )
 
             if (appMode == AppMode.DEVELOPER) {
@@ -985,6 +1033,107 @@ fun VuzToolApp(
       onDismissLater = vm::dismissUpdateDialog,
       onOpenMigrationWizard = vm::openSignatureMigrationWizard,
       onDismissFailure = vm::dismissOtaFailure,
+    )
+  }
+
+  if (isWorkspaceEntered && showCommandPalette) {
+    val paletteItems = remember(language, appMode, workflowRecipes, notes) {
+      CommandPaletteEngine.buildIndex(
+        language = language,
+        appMode = appMode,
+        tools = ToolDefinitions.allTools,
+        workflows = workflowRecipes,
+        notes = notes,
+      )
+    }
+    CommandPaletteDialog(
+      items = paletteItems,
+      language = language,
+      onDismiss = { showCommandPalette = false },
+      onSelect = { item ->
+        showCommandPalette = false
+        when (val target = item.target) {
+          is CommandPaletteTarget.OpenTool -> {
+            pendingToolOpen = ToolDefinitions.find(target.toolId)
+            currentDest = MainDestination.TOOLS
+          }
+          is CommandPaletteTarget.RunWorkflow -> {
+            workflowRecipes.firstOrNull { it.id == target.recipeId }?.let { recipe ->
+              vm.runWorkflowNow(recipe)
+              currentDest = MainDestination.TOOLS
+            }
+          }
+          is CommandPaletteTarget.OpenNote -> {
+            personalTab = PersonalTab.NOTES
+            currentDest = MainDestination.PERSONAL
+          }
+          is CommandPaletteTarget.QuickAction -> when (target.actionId) {
+            CommandPaletteActions.NEW_NOTE -> {
+              personalTab = PersonalTab.NOTES
+              currentDest = MainDestination.PERSONAL
+            }
+            CommandPaletteActions.SCAN_SECRETS -> {
+              pendingToolOpen = ToolDefinitions.find("sec_secret_scanner")
+              currentDest = MainDestination.TOOLS
+            }
+            CommandPaletteActions.E2E_BACKUP -> {
+              currentDest = MainDestination.SETTINGS
+            }
+            CommandPaletteActions.AGENT_MODE -> {
+              vm.setAiAdvancedMode(true)
+              currentDest = MainDestination.AI
+            }
+            CommandPaletteActions.NEW_TODO -> {
+              personalTab = PersonalTab.TODOS
+              currentDest = MainDestination.PERSONAL
+            }
+            CommandPaletteActions.POMODORO -> {
+              personalTab = PersonalTab.UTILITIES
+              personalUtility = DailyUtilityTool.POMODORO
+              currentDest = MainDestination.PERSONAL
+            }
+            CommandPaletteActions.NETWORK_DOCTOR -> {
+              if (appMode == AppMode.DEVELOPER) {
+                currentDest = MainDestination.ONLINE
+              } else {
+                pendingToolOpen = ToolDefinitions.find("net_connectivity_state")
+                currentDest = MainDestination.TOOLS
+              }
+            }
+          }
+        }
+      },
+    )
+  }
+
+  if (isWorkspaceEntered && sharedPayload != null) {
+    ShareActionChooserSheet(
+      payload = sharedPayload,
+      language = language,
+      onDismiss = onConsumeSharedPayload,
+      onAnalyzeLog = { payload ->
+        pendingAiPrompt = ShareActionDispatcher.buildAnalyzeLogPrompt(payload, language)
+        currentDest = MainDestination.AI
+        onConsumeSharedPayload()
+      },
+      onExplainError = { payload ->
+        pendingAiPrompt = ShareActionDispatcher.buildExplainErrorPrompt(payload, language)
+        currentDest = MainDestination.AI
+        onConsumeSharedPayload()
+      },
+      onCreateNote = { payload ->
+        syncVm.saveNote(
+          existingId = null,
+          title = payload.effectiveTitle(VuzStrings.t(language, "Ghi chú chia sẻ", "Shared Note")),
+          content = payload.text,
+          category = NoteCategory.GENERAL,
+          pinned = false,
+          encrypted = false,
+        )
+        personalTab = PersonalTab.NOTES
+        currentDest = MainDestination.PERSONAL
+        onConsumeSharedPayload()
+      },
     )
   }
 

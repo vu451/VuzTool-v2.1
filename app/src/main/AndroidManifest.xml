@@ -51,6 +51,26 @@
                     android:host="bridge"
                     android:scheme="vuztool" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
         </activity>
 
         <service
@@ -97,6 +117,42 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/vuz_quick_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.TodoGlanceWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_todo_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/vuz_todo_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.PomodoroGlanceWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_pomodoro_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/vuz_pomodoro_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.NetworkStatusGlanceWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_network_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/vuz_network_widget_info" />
         </receiver>
 
         <provider
