@@ -33,8 +33,11 @@ import com.example.data.model.ToolCategory
     PersonalExpenseEntity::class,
     PomodoroSessionEntity::class,
     VaultEntryEntity::class,
+    WorkflowRecipeEntity::class,
+    WorkflowRunEntity::class,
+    PluginGrantEntity::class,
   ],
-  version = 5,
+  version = 6,
   exportSchema = true,
 )
 abstract class VuzDatabase : RoomDatabase() {
@@ -48,6 +51,8 @@ abstract class VuzDatabase : RoomDatabase() {
   abstract fun personalDao(): PersonalDao
   abstract fun pomodoroDao(): PomodoroDao
   abstract fun vaultDao(): VaultDao
+  abstract fun workflowDao(): WorkflowDao
+  abstract fun pluginGrantDao(): PluginGrantDao
 
   companion object {
     @Volatile private var instance: VuzDatabase? = null
@@ -207,13 +212,66 @@ abstract class VuzDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_5_6 = object : Migration(5, 6) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `workflow_recipes` (
+            `id` TEXT NOT NULL PRIMARY KEY,
+            `ownerKey` TEXT NOT NULL,
+            `name` TEXT NOT NULL,
+            `description` TEXT NOT NULL,
+            `triggerType` TEXT NOT NULL,
+            `intervalMinutes` INTEGER NOT NULL,
+            `stepsJson` TEXT NOT NULL,
+            `isEnabled` INTEGER NOT NULL,
+            `lastRunAt` INTEGER NOT NULL,
+            `lastStatus` TEXT NOT NULL,
+            `createdAt` INTEGER NOT NULL,
+            `updatedAt` INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `workflow_runs` (
+            `id` TEXT NOT NULL PRIMARY KEY,
+            `recipeId` TEXT NOT NULL,
+            `recipeName` TEXT NOT NULL,
+            `triggerSource` TEXT NOT NULL,
+            `status` TEXT NOT NULL,
+            `currentStepIndex` INTEGER NOT NULL,
+            `contextOutputsJson` TEXT NOT NULL,
+            `pendingStepToolId` TEXT,
+            `pendingStepReason` TEXT,
+            `stepLogsJson` TEXT NOT NULL,
+            `startedAt` INTEGER NOT NULL,
+            `finishedAt` INTEGER
+          )
+          """.trimIndent()
+        )
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `plugin_capability_grants` (
+            `pluginId` TEXT NOT NULL,
+            `version` TEXT NOT NULL,
+            `grantedCapabilitiesCsv` TEXT NOT NULL,
+            `approvedAt` INTEGER NOT NULL,
+            `approvedBy` TEXT NOT NULL,
+            PRIMARY KEY(`pluginId`, `version`)
+          )
+          """.trimIndent()
+        )
+      }
+    }
+
     fun getInstance(context: Context): VuzDatabase {
       return instance ?: synchronized(this) {
         instance ?: Room.databaseBuilder(
           context.applicationContext,
           VuzDatabase::class.java,
           "vuz_tool_core.db",
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
           .build()
           .also { instance = it }
       }

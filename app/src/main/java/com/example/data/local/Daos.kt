@@ -375,3 +375,48 @@ interface VaultDao {
   @Query("DELETE FROM vault_entries WHERE ownerKey = :ownerKey")
   suspend fun deleteAllForOwner(ownerKey: String)
 }
+
+@Dao
+interface WorkflowDao {
+  @Query("SELECT * FROM workflow_recipes WHERE ownerKey = :ownerKey ORDER BY updatedAt DESC")
+  fun observeRecipes(ownerKey: String): Flow<List<WorkflowRecipeEntity>>
+
+  @Query("SELECT * FROM workflow_recipes WHERE isEnabled = 1 AND triggerType = :triggerType")
+  suspend fun findEnabledByTrigger(triggerType: String): List<WorkflowRecipeEntity>
+
+  @Query("SELECT * FROM workflow_recipes WHERE id = :id LIMIT 1")
+  suspend fun findRecipe(id: String): WorkflowRecipeEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertRecipe(recipe: WorkflowRecipeEntity)
+
+  @Query("DELETE FROM workflow_recipes WHERE id = :id")
+  suspend fun deleteRecipe(id: String)
+
+  @Query("SELECT * FROM workflow_runs ORDER BY startedAt DESC LIMIT 50")
+  fun observeRuns(): Flow<List<WorkflowRunEntity>>
+
+  @Query("SELECT * FROM workflow_runs WHERE status = 'SUSPENDED_APPROVAL' ORDER BY startedAt DESC")
+  fun observePendingApprovals(): Flow<List<WorkflowRunEntity>>
+
+  @Query("SELECT * FROM workflow_runs WHERE id = :id LIMIT 1")
+  suspend fun findRun(id: String): WorkflowRunEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertRun(run: WorkflowRunEntity)
+}
+
+@Dao
+interface PluginGrantDao {
+  @Query("SELECT * FROM plugin_capability_grants WHERE pluginId = :pluginId AND version = :version LIMIT 1")
+  suspend fun findGrant(pluginId: String, version: String): PluginGrantEntity?
+
+  @Query("SELECT * FROM plugin_capability_grants ORDER BY approvedAt DESC")
+  fun observeAllGrants(): Flow<List<PluginGrantEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertGrant(grant: PluginGrantEntity)
+
+  @Query("DELETE FROM plugin_capability_grants WHERE pluginId = :pluginId")
+  suspend fun revokeAllForPlugin(pluginId: String)
+}
