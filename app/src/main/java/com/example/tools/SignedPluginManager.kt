@@ -105,7 +105,7 @@ object SignedPluginManager {
           val id = p.optString("id", "").trim()
           if (id.isBlank() || id in revoked) continue
           val perms = buildList {
-            val pArr = p.optJSONArray("permissions")
+            val pArr = p.optJSONArray("capabilities") ?: p.optJSONArray("permissions")
             if (pArr != null) {
               for (j in 0 until pArr.length()) {
                 pArr.optString(j).trim().takeIf { it.isNotBlank() }?.let { add(it) }
