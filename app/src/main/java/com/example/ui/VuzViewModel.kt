@@ -134,6 +134,15 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
   private val _remoteConfigState = MutableStateFlow(RemoteConfigState.SAFE_DEFAULT)
   val remoteConfigState: StateFlow<RemoteConfigState> = _remoteConfigState.asStateFlow()
 
+  private val _appLocked = MutableStateFlow(false)
+  val appLocked: StateFlow<Boolean> = _appLocked.asStateFlow()
+
+  private val _backendUsername = MutableStateFlow("")
+  val backendUsername: StateFlow<String> = _backendUsername.asStateFlow()
+
+  private val _licenseSyncing = MutableStateFlow(false)
+  val licenseSyncing: StateFlow<Boolean> = _licenseSyncing.asStateFlow()
+
   private var autoUpdateChecked = false
 
   val settings: StateFlow<SystemSettingsState> = repo.observeSettings()
@@ -268,9 +277,14 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
         repo.ensureConversationExists(0L, initialSettings.selectedAiConversationId)
         _licenseSummary.value = repo.evaluateLicense(0L)
       }
+      _backendUsername.value = repo.byokStore.getBackendUsername()
+      _appLocked.value = repo.prefs.isAppLockActive()
       _isBooting.value = false
       RemoteConfigWorker.schedulePeriodicSync(application)
       syncRemoteConfig(silent = true)
+      if (_backendUsername.value.isNotBlank()) {
+        syncLicenseFromBackend(silent = true)
+      }
     }
   }
 
@@ -379,17 +393,29 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun refreshLicense() {
-    val cur = _session.value ?: return
+    val cur = effectiveWorkspaceSession()
+    if (_backendUsername.value.isNotBlank()) {
+      syncLicenseFromBackend(silent = false)
+      return
+    }
     viewModelScope.launch {
-      repo.refreshOfflineGrace(cur)
-      _licenseSummary.value = repo.evaluateLicense(cur.userId)
-      _statusBanner.value = "Đã đồng bộ & làm mới thời hạn ngoại tuyến."
+      repo.refreshOfflineGrace(cur).fold(
+        onSuccess = {
+          _licenseSummary.value = repo.evaluateLicense(cur.userId)
+          _statusBanner.value = "Đã đồng bộ giấy phép từ Backend."
+        },
+        onFailure = {
+          _licenseSummary.value = repo.evaluateLicense(cur.userId)
+          _statusBanner.value = it.message ?: "Vui lòng kết nối tài khoản Backend để đồng bộ Pro."
+        },
+      )
     }
   }
 
   fun transferDevice() {
-    val cur = _session.value ?: return
+    val cur = effectiveWorkspaceSession()
     viewModelScope.launch {
+      _licenseSyncing.value = true
       repo.transferLicenseToThisDevice(cur).fold(
         onSuccess = {
           _licenseSummary.value = repo.evaluateLicense(cur.userId)
@@ -397,6 +423,124 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
         },
         onFailure = { _statusBanner.value = it.message },
       )
+      _licenseSyncing.value = false
+    }
+  }
+
+  fun connectBackendAndSyncLicense(
+    url: String,
+    username: String,
+    password: String,
+    registerMode: Boolean,
+  ) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      _licenseSyncing.value = true
+      repo.linkOrLoginBackend(
+        usernameRaw = username,
+        password = password,
+        registerIfMissing = registerMode,
+        localUserId = cur.userId,
+        urlOverride = url,
+      ).fold(
+        onSuccess = { summary ->
+          _backendUsername.value = repo.byokStore.getBackendUsername()
+          _licenseSummary.value = summary
+          _statusBanner.value = "Đã liên kết Backend & đồng bộ gói ${summary.planCode}."
+        },
+        onFailure = { err ->
+          _statusBanner.value = err.message ?: "Lỗi kết nối Backend"
+        },
+      )
+      _licenseSyncing.value = false
+    }
+  }
+
+  fun syncLicenseFromBackend(silent: Boolean = false) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      _licenseSyncing.value = true
+      repo.syncLicenseFromBackend(localUserId = cur.userId).fold(
+        onSuccess = { summary ->
+          _licenseSummary.value = summary
+          if (!silent) {
+            _statusBanner.value = "Đã đồng bộ trạng thái Pro: ${summary.planCode}."
+          }
+        },
+        onFailure = { err ->
+          if (!silent) {
+            _statusBanner.value = err.message ?: "Không đồng bộ được với Backend."
+          }
+        },
+      )
+      _licenseSyncing.value = false
+    }
+  }
+
+  fun disconnectBackend() {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.unlinkBackendSession()
+      _backendUsername.value = ""
+      _licenseSummary.value = repo.evaluateLicense(cur.userId)
+      _statusBanner.value = "Đã ngắt liên kết tài khoản Backend."
+    }
+  }
+
+  fun unlockAppWithPin(pin: String, onResult: (Boolean) -> Unit = {}) {
+    viewModelScope.launch {
+      val ok = repo.prefs.verifyAppLockPin(pin)
+      if (ok) {
+        _appLocked.value = false
+      }
+      onResult(ok)
+    }
+  }
+
+  fun configureAppLockPin(pin: String, onResult: (Boolean) -> Unit = {}) {
+    viewModelScope.launch {
+      val ok = repo.prefs.setAppLockPin(pin)
+      _statusBanner.value = if (ok) {
+        "Đã bật khóa ứng dụng bằng PIN."
+      } else {
+        "PIN phải gồm 4–12 chữ số."
+      }
+      onResult(ok)
+    }
+  }
+
+  fun disableAppLock() {
+    viewModelScope.launch {
+      repo.prefs.clearAppLockPin()
+      _appLocked.value = false
+      _statusBanner.value = "Đã tắt khóa ứng dụng."
+    }
+  }
+
+  fun setAppLockTimeout(minutes: Int) {
+    viewModelScope.launch {
+      repo.prefs.setAppLockTimeoutMinutes(minutes)
+    }
+  }
+
+  fun onAppBackgrounded() {
+    viewModelScope.launch {
+      if (repo.prefs.isAppLockActive()) {
+        repo.prefs.markAppBackgrounded(System.currentTimeMillis())
+      }
+    }
+  }
+
+  fun checkAppLockOnResume() {
+    viewModelScope.launch {
+      val s = repo.observeSettings().first()
+      if (s.appLockEnabled && s.appLockPinConfigured) {
+        val elapsedMs = System.currentTimeMillis() - s.appLockLastBackgroundAtMs
+        val timeoutMs = s.appLockTimeoutMinutes * 60_000L
+        if (s.appLockLastBackgroundAtMs > 0L && elapsedMs >= timeoutMs) {
+          _appLocked.value = true
+        }
+      }
     }
   }
 
@@ -462,7 +606,7 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     val owner = currentPersonalOwnerKey()
     val userId = _session.value?.userId ?: 0L
     viewModelScope.launch {
-      val pro = repo.isProFeatureUnlocked(userId) || (_session.value?.role != null && _session.value?.role != UserRole.USER)
+      val pro = repo.isProFeatureUnlocked(userId)
       repo.saveVaultEntry(owner, existingId, title, username, rawSecret, category, note, isProUser = pro).fold(
         onSuccess = { _statusBanner.value = "Đã mã hóa & lưu vào Két mật khẩu." },
         onFailure = { _statusBanner.value = it.message },
@@ -559,7 +703,7 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
   fun isProTierEnabledForAgent(proTierOverride: Boolean? = null): Boolean {
     val cur = effectiveWorkspaceSession()
     val lic = _licenseSummary.value
-    val isPro = (lic?.planCode != PlanType.FREE.code && lic?.isActive == true) || cur.role != UserRole.USER
+    val isPro = lic?.planCode != PlanType.FREE.code && lic?.isActive == true
     val runtimeCode = VersionComparator.getRunningVersionCode(getApplication())
       .takeIf { it > 0L } ?: BuildConfig.VERSION_CODE.toLong()
     return FeatureGate.isAgentModeEnabled(
@@ -824,7 +968,7 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
       val lang = curSettings.language
       val curSession = effectiveWorkspaceSession()
       val lic = _licenseSummary.value
-      val isPro = (lic?.planCode != PlanType.FREE.code && lic?.isActive == true) || curSession.role != UserRole.USER
+      val isPro = lic?.planCode != PlanType.FREE.code && lic?.isActive == true
       val runtimeCode = VersionComparator.getRunningVersionCode(getApplication())
         .takeIf { it > 0L } ?: BuildConfig.VERSION_CODE.toLong()
       val canUnlock = FeatureGate.canUnlockDeveloperMode(

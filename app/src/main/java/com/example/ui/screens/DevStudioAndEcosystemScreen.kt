@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AppLanguage
 import com.example.data.model.RiskLevel
+import com.example.security.CryptoVault
 import com.example.tools.*
 import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonBadge
@@ -61,6 +62,8 @@ fun DevStudioAndEcosystemScreen(
   language: AppLanguage,
   onShowBanner: (String) -> Unit,
   isProUser: Boolean = false,
+  localServerUrl: String = PrivilegeAndTermuxBridge.DEFAULT_LOCAL_SERVER_URL,
+  localSessionToken: String = "",
   onNavigateLicenses: () -> Unit = {},
   initialTab: StudioTab? = null,
   prefillCode: String? = null,
@@ -113,6 +116,8 @@ fun DevStudioAndEcosystemScreen(
         language = language,
         context = context,
         isProUser = isProUser,
+        localServerUrl = localServerUrl,
+        localSessionToken = localSessionToken,
         onNavigateLicenses = onNavigateLicenses,
         onShowBanner = onShowBanner,
         onAuditBridgeCommand = onAuditBridgeCommand,
@@ -120,6 +125,8 @@ fun DevStudioAndEcosystemScreen(
       StudioTab.TERMUX_DOCTOR -> TermuxDoctorPanel(
         language = language,
         context = context,
+        localServerUrl = localServerUrl,
+        localSessionToken = localSessionToken,
         onShowBanner = onShowBanner,
         onAuditBridgeCommand = onAuditBridgeCommand,
       )
@@ -160,6 +167,8 @@ private fun EcosystemPowerPanel(
   language: AppLanguage,
   context: Context,
   isProUser: Boolean,
+  localServerUrl: String,
+  localSessionToken: String,
   onNavigateLicenses: () -> Unit,
   onShowBanner: (String) -> Unit,
   onAuditBridgeCommand: (String, String, String) -> Unit,
@@ -524,6 +533,8 @@ private fun EcosystemPowerPanel(
           val res = PrivilegeAndTermuxBridge.executeTermuxCommand(
             context = context,
             command = cmd,
+            localServerUrl = localServerUrl,
+            localSessionToken = localSessionToken,
             onAudit = onAuditBridgeCommand,
           )
           onShowBanner(res.statusMessage.ifBlank { "Termux Bridge: exit ${res.exitCode}" })
@@ -1184,6 +1195,8 @@ private fun ApkAndExifPrivacyPanel(
 private fun TermuxDoctorPanel(
   language: AppLanguage,
   context: Context,
+  localServerUrl: String,
+  localSessionToken: String,
   onShowBanner: (String) -> Unit,
   onAuditBridgeCommand: (String, String, String) -> Unit,
 ) {
@@ -1196,7 +1209,11 @@ private fun TermuxDoctorPanel(
   fun refreshDoctor() {
     scope.launch {
       checking = true
-      report = PrivilegeAndTermuxBridge.runTermuxDoctorChecks(context)
+      report = PrivilegeAndTermuxBridge.runTermuxDoctorChecks(
+        context = context,
+        localServerUrl = localServerUrl,
+        localSessionToken = localSessionToken,
+      )
       checking = false
     }
   }
@@ -1256,6 +1273,8 @@ private fun TermuxDoctorPanel(
                 val res = PrivilegeAndTermuxBridge.executeTermuxCommand(
                   context = context,
                   command = "python3 vuz.py --diag",
+                  localServerUrl = localServerUrl,
+                  localSessionToken = localSessionToken,
                   onAudit = onAuditBridgeCommand,
                 )
                 onShowBanner(res.statusMessage)
@@ -1270,7 +1289,15 @@ private fun TermuxDoctorPanel(
           }
           if (execState.running) {
             OutlinedButton(
-              onClick = { PrivilegeAndTermuxBridge.stopActiveExecution() },
+              onClick = {
+                scope.launch(Dispatchers.IO) {
+                  PrivilegeAndTermuxBridge.stopActiveExecution(
+                    localServerUrl = localServerUrl,
+                    localSessionToken = localSessionToken,
+                    deviceId = CryptoVault.computeDeviceId(context),
+                  )
+                }
+              },
               colors = ButtonDefaults.outlinedButtonColors(contentColor = RoseDanger),
               modifier = Modifier.heightIn(min = 48.dp).testTag("termux_doctor_stop_button"),
             ) {

@@ -66,6 +66,17 @@ data class SystemSettingsState(
   val remoteConfigLastSyncAt: Long = 0L,
   val trustedBackendPublicKeyHex: String = "",
   val localServerToken: String = "",
+  val appLockEnabled: Boolean = false,
+  val appLockPinConfigured: Boolean = false,
+  val appLockTimeoutMinutes: Int = 5,
+  val appLockLastBackgroundAtMs: Long = 0L,
+  val shareSessionTainted: Boolean = false,
+)
+
+data class StoredLicenseEnvelope(
+  val payloadB64: String,
+  val signatureB64: String,
+  val publicKeyHex: String,
 )
 
 class AppPreferences(private val context: Context) {
@@ -112,6 +123,14 @@ class AppPreferences(private val context: Context) {
     val REMOTE_CFG_SYNC_AT = longPreferencesKey("remote_config_last_sync_at")
     val TRUSTED_BACKEND_PUB_HEX = stringPreferencesKey("trusted_backend_public_key_hex")
     val LOCAL_SERVER_TOKEN_ENC = stringPreferencesKey("local_server_token_enc")
+    val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+    val APP_LOCK_PIN_HASH = stringPreferencesKey("app_lock_pin_hash")
+    val APP_LOCK_TIMEOUT_MINS = intPreferencesKey("app_lock_timeout_mins")
+    val APP_LOCK_LAST_BG_MS = longPreferencesKey("app_lock_last_bg_ms")
+    val SHARE_SESSION_TAINTED = booleanPreferencesKey("share_session_tainted")
+    val LIC_ENV_PAYLOAD_ENC = stringPreferencesKey("lic_env_payload_enc")
+    val LIC_ENV_SIG_ENC = stringPreferencesKey("lic_env_sig_enc")
+    val LIC_ENV_PUB = stringPreferencesKey("lic_env_pub")
   }
 
   val settingsFlow: Flow<SystemSettingsState> = context.vuzPrefs.data.map { p ->
@@ -158,6 +177,11 @@ class AppPreferences(private val context: Context) {
       remoteConfigLastSyncAt = p[Keys.REMOTE_CFG_SYNC_AT] ?: 0L,
       trustedBackendPublicKeyHex = p[Keys.TRUSTED_BACKEND_PUB_HEX] ?: "",
       localServerToken = CryptoVault.decryptSecret(p[Keys.LOCAL_SERVER_TOKEN_ENC] ?: ""),
+      appLockEnabled = p[Keys.APP_LOCK_ENABLED] ?: false,
+      appLockPinConfigured = !p[Keys.APP_LOCK_PIN_HASH].isNullOrBlank(),
+      appLockTimeoutMinutes = (p[Keys.APP_LOCK_TIMEOUT_MINS] ?: 5).coerceIn(0, 60),
+      appLockLastBackgroundAtMs = p[Keys.APP_LOCK_LAST_BG_MS] ?: 0L,
+      shareSessionTainted = p[Keys.SHARE_SESSION_TAINTED] ?: false,
     )
   }
 
@@ -350,6 +374,89 @@ class AppPreferences(private val context: Context) {
       it[Keys.REMOTE_CFG_SIG] = signatureB64
       it[Keys.REMOTE_CFG_VER] = configVersion
       it[Keys.REMOTE_CFG_SYNC_AT] = syncedAt
+    }
+  }
+
+  suspend fun setAppLockPin(rawPin: String): Boolean {
+    val clean = rawPin.trim()
+    if (!Regex("""^\d{4,12}$""").matches(clean)) return false
+    val hash = CryptoVault.hashPassword(clean)
+    context.vuzPrefs.edit {
+      it[Keys.APP_LOCK_PIN_HASH] = hash
+      it[Keys.APP_LOCK_ENABLED] = true
+    }
+    return true
+  }
+
+  suspend fun verifyAppLockPin(rawPin: String): Boolean {
+    val clean = rawPin.trim()
+    if (clean.isEmpty()) return false
+    val hash = context.vuzPrefs.data.first()[Keys.APP_LOCK_PIN_HASH].orEmpty()
+    if (hash.isBlank()) return false
+    return CryptoVault.verifyPassword(clean, hash)
+  }
+
+  suspend fun isAppLockActive(): Boolean {
+    val prefs = context.vuzPrefs.data.first()
+    return (prefs[Keys.APP_LOCK_ENABLED] == true) && !prefs[Keys.APP_LOCK_PIN_HASH].isNullOrBlank()
+  }
+
+  suspend fun clearAppLockPin() {
+    context.vuzPrefs.edit {
+      it.remove(Keys.APP_LOCK_PIN_HASH)
+      it[Keys.APP_LOCK_ENABLED] = false
+    }
+  }
+
+  suspend fun setAppLockEnabled(enabled: Boolean) {
+    context.vuzPrefs.edit { prefs ->
+      if (!enabled || !prefs[Keys.APP_LOCK_PIN_HASH].isNullOrBlank()) {
+        prefs[Keys.APP_LOCK_ENABLED] = enabled
+      }
+    }
+  }
+
+  suspend fun setAppLockTimeoutMinutes(minutes: Int) {
+    context.vuzPrefs.edit { it[Keys.APP_LOCK_TIMEOUT_MINS] = minutes.coerceIn(0, 60) }
+  }
+
+  suspend fun markAppBackgrounded(ts: Long = System.currentTimeMillis()) {
+    context.vuzPrefs.edit { it[Keys.APP_LOCK_LAST_BG_MS] = ts }
+  }
+
+  suspend fun setShareSessionTainted(tainted: Boolean) {
+    context.vuzPrefs.edit { it[Keys.SHARE_SESSION_TAINTED] = tainted }
+  }
+
+  suspend fun saveVerifiedLicenseEnvelope(
+    payloadB64: String,
+    signatureB64: String,
+    publicKeyHex: String,
+  ) {
+    context.vuzPrefs.edit {
+      it[Keys.LIC_ENV_PAYLOAD_ENC] = CryptoVault.encryptSecret(payloadB64.trim())
+      it[Keys.LIC_ENV_SIG_ENC] = CryptoVault.encryptSecret(signatureB64.trim())
+      it[Keys.LIC_ENV_PUB] = publicKeyHex.trim()
+    }
+  }
+
+  suspend fun getVerifiedLicenseEnvelope(): StoredLicenseEnvelope? {
+    val p = context.vuzPrefs.data.first()
+    val payloadEnc = p[Keys.LIC_ENV_PAYLOAD_ENC].orEmpty()
+    val sigEnc = p[Keys.LIC_ENV_SIG_ENC].orEmpty()
+    val pub = p[Keys.LIC_ENV_PUB].orEmpty()
+    if (payloadEnc.isBlank() || sigEnc.isBlank() || pub.isBlank()) return null
+    val payload = CryptoVault.decryptSecret(payloadEnc)
+    val sig = CryptoVault.decryptSecret(sigEnc)
+    if (payload.isBlank() || sig.isBlank()) return null
+    return StoredLicenseEnvelope(payloadB64 = payload, signatureB64 = sig, publicKeyHex = pub)
+  }
+
+  suspend fun clearVerifiedLicenseEnvelope() {
+    context.vuzPrefs.edit {
+      it.remove(Keys.LIC_ENV_PAYLOAD_ENC)
+      it.remove(Keys.LIC_ENV_SIG_ENC)
+      it.remove(Keys.LIC_ENV_PUB)
     }
   }
 

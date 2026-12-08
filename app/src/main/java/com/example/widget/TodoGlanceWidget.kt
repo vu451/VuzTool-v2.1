@@ -84,7 +84,22 @@ private fun TodoGlanceContent(context: Context, state: TodoWidgetState) {
 
     Spacer(GlanceModifier.height(8.dp))
 
-    if (state.items.isEmpty()) {
+    if (state.isLocked) {
+      Box(
+        modifier = GlanceModifier
+          .fillMaxSize()
+          .clickable(actionStartActivity(openTodosIntent)),
+        contentAlignment = Alignment.Center,
+      ) {
+        Text(
+          text = context.getString(R.string.widget_todo_locked),
+          style = TextStyle(
+            color = GlanceTheme.colors.onSurfaceVariant,
+            fontSize = 12.sp,
+          ),
+        )
+      }
+    } else if (state.items.isEmpty()) {
       Box(
         modifier = GlanceModifier
           .fillMaxSize()

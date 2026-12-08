@@ -37,7 +37,7 @@ import com.example.data.model.ToolCategory
     WorkflowRunEntity::class,
     PluginGrantEntity::class,
   ],
-  version = 6,
+  version = 7,
   exportSchema = true,
 )
 abstract class VuzDatabase : RoomDatabase() {
@@ -57,7 +57,7 @@ abstract class VuzDatabase : RoomDatabase() {
   companion object {
     @Volatile private var instance: VuzDatabase? = null
 
-    private val MIGRATION_1_2 = object : Migration(1, 2) {
+    val MIGRATION_1_2 = object : Migration(1, 2) {
       override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL(
           """
@@ -265,13 +265,20 @@ abstract class VuzDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `audit_logs` ADD COLUMN `prevHash` TEXT NOT NULL DEFAULT 'GENESIS'")
+        db.execSQL("ALTER TABLE `audit_logs` ADD COLUMN `hash` TEXT NOT NULL DEFAULT ''")
+      }
+    }
+
     fun getInstance(context: Context): VuzDatabase {
       return instance ?: synchronized(this) {
         instance ?: Room.databaseBuilder(
           context.applicationContext,
           VuzDatabase::class.java,
           "vuz_tool_core.db",
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
           .build()
           .also { instance = it }
       }

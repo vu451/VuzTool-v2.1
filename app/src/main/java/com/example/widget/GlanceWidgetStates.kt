@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.example.data.local.AppPreferences
 import com.example.data.local.PersonalTodoEntity
 import com.example.data.model.SyncStatus
 import com.example.data.repo.VuzRepository
@@ -27,6 +28,7 @@ data class TodoWidgetItem(
 data class TodoWidgetState(
   val items: List<TodoWidgetItem>,
   val activeCount: Int,
+  val isLocked: Boolean = false,
 )
 
 object TodoWidgetStateMapper {
@@ -39,7 +41,11 @@ object TodoWidgetStateMapper {
   fun mapFromEntities(
     todos: List<PersonalTodoEntity>,
     maxItems: Int = 5,
+    appLockActive: Boolean = false,
   ): TodoWidgetState {
+    if (appLockActive) {
+      return TodoWidgetState(items = emptyList(), activeCount = 0, isLocked = true)
+    }
     val active = todos
       .filter { !it.completed && it.syncStatus != SyncStatus.PENDING_DELETE.code }
       .sortedWith(
@@ -57,33 +63,40 @@ object TodoWidgetStateMapper {
         )
       },
       activeCount = active.size,
+      isLocked = false,
     )
   }
 
   suspend fun loadState(context: Context): TodoWidgetState = withContext(Dispatchers.IO) {
     runCatching {
+      if (AppPreferences(context).isAppLockActive()) {
+        return@runCatching TodoWidgetState(items = emptyList(), activeCount = 0, isLocked = true)
+      }
       val repo = VuzRepository.shared(context)
       val db = repo.db
       val todos = db.personalDao().getAllTodosOnce("guest")
-      mapFromEntities(todos)
+      mapFromEntities(todos, appLockActive = false)
     }.getOrElse {
-      TodoWidgetState(items = emptyList(), activeCount = 0)
+      TodoWidgetState(items = emptyList(), activeCount = 0, isLocked = false)
     }
   }
 
-  suspend fun toggleTodoAndRefresh(context: Context, todoId: String) {
+  suspend fun toggleTodoAndRefresh(context: Context, todoId: String): Boolean =
     withContext(Dispatchers.IO) {
       runCatching {
+        if (AppPreferences(context).isAppLockActive()) {
+          return@runCatching false
+        }
         val repo = VuzRepository.shared(context)
         val dao = repo.db.personalDao()
-        val todo = dao.findTodo(todoId) ?: return@runCatching
+        val todo = dao.findTodo(todoId) ?: return@runCatching false
         repo.personalRepo.toggleTodoCompleted(todo)
         if (!todo.completed) {
           ReminderNotifier.cancelTodoReminder(context, todo.id)
         }
-      }
+        true
+      }.getOrDefault(false)
     }
-  }
 }
 
 // ==================== 2. POMODORO WIDGET STATE ====================
@@ -247,7 +260,7 @@ object NetworkWidgetStateProvider {
 
     val localServerReachable = runCatching {
       val req = Request.Builder()
-        .url("${PrivilegeAndTermuxBridge.DEFAULT_LOCAL_SERVER_URL}/health")
+        .url("${PrivilegeAndTermuxBridge.DEFAULT_LOCAL_SERVER_URL}/api/health")
         .get()
         .build()
       probeHttp.newCall(req).execute().use { it.isSuccessful }

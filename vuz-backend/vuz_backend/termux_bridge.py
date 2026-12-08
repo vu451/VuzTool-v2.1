@@ -57,14 +57,52 @@ def inspect_termux_doctor() -> Dict[str, Any]:
     }
 
 
+def _pre_normalize(raw: str) -> str:
+    import re
+    import urllib.parse
+
+    cur = raw
+    for _ in range(3):
+        dec = urllib.parse.unquote(cur)
+        if dec == cur:
+            break
+        cur = dec
+    cur = re.sub(
+        r"\\x([0-9a-fA-F]{2})",
+        lambda m: chr(int(m.group(1), 16)),
+        cur,
+    )
+    return cur
+
+
+def _has_invisible_or_ctrl(raw: str) -> bool:
+    for ch in raw:
+        o = ord(ch)
+        if o == 0 or (o < 32 and ch not in ("\n", "\r", "\t")):
+            return True
+        if ch in ("\u200b", "\u200c", "\u200d", "\u200e", "\u200f", "\ufeff") or 0x202A <= o <= 0x202E or 0x2066 <= o <= 0x2069:
+            return True
+    return False
+
+
 def validate_and_tokenize(command: str) -> Tuple[bool, List[str], str]:
+    import re
+
     raw = (command or "").strip()
     if not raw:
         return False, [], "Empty command"
-    if any(ch in raw for ch in ("`", ">", "<", ";", "\n")) or "$(" in raw or "${" in raw or "&&" in raw or "||" in raw or "|" in raw:
-        return False, [], "Shell metacharacters/chaining not permitted in direct local exec"
+    if _has_invisible_or_ctrl(raw):
+        return False, [], "Invisible/Bidi/null control characters blocked"
+
+    norm = _pre_normalize(raw)
+    for candidate in (raw, norm):
+        if any(ch in candidate for ch in ("`", ">", "<", ";", "\n")) or "$(" in candidate or "${" in candidate or "&&" in candidate or "||" in candidate or "|" in candidate:
+            return False, [], "Shell metacharacters/chaining not permitted in direct local exec"
+        if re.search(r"\$[A-Za-z_{]", candidate):
+            return False, [], "Environment variable expansion not permitted in local exec"
+
     try:
-        tokens = shlex.split(raw)
+        tokens = shlex.split(norm if norm != raw else raw)
     except ValueError as exc:
         return False, [], f"Invalid shell syntax: {exc}"
     if not tokens:
@@ -73,12 +111,12 @@ def validate_and_tokenize(command: str) -> Tuple[bool, List[str], str]:
     if binary not in ALLOWED_COMMANDS:
         return False, [], f"Command '{binary}' not in allowlist"
     for tok in tokens:
-        low = tok.lower()
-        if any(m in low for m in FORBIDDEN_MARKERS):
+        low = tok.replace("\\", "/").lower()
+        if any(m in low for m in FORBIDDEN_MARKERS) or "id_rsa" in low or "id_ed25519" in low or "/etc/passwd" in low:
             return False, [], f"Forbidden path/marker in argument: {tok}"
     if binary in ("python", "python3") and "-c" in tokens[1:]:
         joined = " ".join(tokens).lower()
-        if any(bad in joined for bad in ("os.system", "subprocess", "shutil.rmtree", "os.remove", "eval(", "exec(")):
+        if any(bad in joined for bad in ("os.system", "subprocess", "shutil.rmtree", "os.remove", "__import__", "eval(", "exec(")):
             return False, [], "Dangerous inline Python call blocked"
     return True, tokens, "OK"
 

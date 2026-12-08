@@ -34,17 +34,16 @@ def make_handler(app: VuzBackendApp):
 
         def _handle_termux_sse(self, client_ip: str) -> None:
             from urllib.parse import parse_qs, urlparse
-            if client_ip not in ("127.0.0.1", "::1", "localhost"):
-                self.send_error(403, "Localhost only")
+            from vuz_backend.app import HttpError
+
+            parsed = urlparse(self.path)
+            norm = {k.lower(): v for k, v in self.headers.items()}
+            try:
+                app._require_local_bridge_security(norm, "GET", parsed.path, b"", client_ip)
+            except HttpError as he:
+                self.send_error(he.status, he.message)
                 return
-            if app.require_local_token:
-                norm = {k.lower(): v for k, v in self.headers.items()}
-                try:
-                    app._require_local_session_token(norm)
-                except Exception:
-                    self.send_error(401, "Missing or invalid X-Vuz-Session-Token")
-                    return
-            qs = parse_qs(urlparse(self.path).query)
+            qs = parse_qs(parsed.query)
             job_id = (qs.get("job_id") or [""])[0]
             gen = app.termux_jobs.stream_sse(job_id)
             if gen is None:
@@ -74,8 +73,22 @@ def make_handler(app: VuzBackendApp):
     return Handler
 
 
-def build_http_server(host: str, port: int, data_dir: Path, require_local_token: bool = False) -> ThreadingHTTPServer:
-    app = VuzBackendApp(data_dir, require_local_token=require_local_token)
+def _validate_loopback_host(host: str) -> str:
+    norm = (host or "").strip().lower()
+    if norm not in ("127.0.0.1", "::1", "localhost"):
+        raise ValueError(f"Only loopback bind hosts (127.0.0.1, ::1, localhost) are permitted, got {host!r}")
+    return host
+
+
+def build_http_server(
+    host: str,
+    port: int,
+    data_dir: Path,
+    require_local_token: bool = False,
+    app_instance: VuzBackendApp | None = None,
+) -> ThreadingHTTPServer:
+    _validate_loopback_host(host)
+    app = app_instance or VuzBackendApp(data_dir, require_local_token=require_local_token)
     return ThreadingHTTPServer((host, port), make_handler(app))
 
 
@@ -91,6 +104,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    _validate_loopback_host(args.host)
     app = VuzBackendApp(Path(args.data_dir), require_local_token=not args.no_local_token)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(app))
     print(f"Vuz Unified Backend v2.1.0 listening on http://{args.host}:{args.port}")

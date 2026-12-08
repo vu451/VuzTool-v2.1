@@ -101,6 +101,7 @@
     <string name="widget_todo_title">Việc cần làm</string>
     <string name="widget_todo_description">Xem và đánh dấu hoàn thành công việc ngay trên màn hình chính</string>
     <string name="widget_todo_empty">Không có việc đang chờ</string>
+    <string name="widget_todo_locked">Đã khóa bằng PIN • Mở ứng dụng để xem</string>
     <string name="widget_pomodoro_label">Kim Vũ Pomodoro</string>
     <string name="widget_pomodoro_title">Pomodoro</string>
     <string name="widget_pomodoro_description">Điều khiển đồng hồ tập trung Pomodoro (Bắt đầu, Tạm dừng, Đặt lại)</string>

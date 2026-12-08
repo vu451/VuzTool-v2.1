@@ -39,8 +39,13 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.BuildConfig
@@ -49,6 +54,7 @@ import com.example.data.local.AppMode
 import com.example.data.model.*
 import com.example.security.ClipboardSafetyHelper
 import com.example.security.configureAppCheck
+import com.example.tools.BridgeDeepLinkRequest
 import com.example.tools.PrivilegeAndTermuxBridge
 import com.example.tools.ReminderNotifier
 import com.example.tools.ShareActionDispatcher
@@ -95,13 +101,14 @@ private enum class MainDestination(val route: String, val icon: ImageVector, val
 class MainActivity : FragmentActivity() {
   private val widgetDestState = MutableStateFlow<String?>(null)
   private val sharedPayloadState = MutableStateFlow<SharedPayload?>(null)
+  private val bridgeRequestState = MutableStateFlow<BridgeDeepLinkRequest?>(null)
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     VuzStrings.init(this)
     configureAppCheck(this, intent)
     ReminderNotifier.ensureChannel(this)
-    val bridgePayload = PrivilegeAndTermuxBridge.parseBridgeDeepLink(intent?.data)
+    bridgeRequestState.value = PrivilegeAndTermuxBridge.parseBridgeDeepLinkRequest(intent?.data)
     widgetDestState.value = intent?.getStringExtra(VuzQuickWidgetProvider.EXTRA_VUZ_DEST)
     sharedPayloadState.value = ShareIntentParser.parse(intent, contentResolver)
     enableEdgeToEdge()
@@ -115,9 +122,11 @@ class MainActivity : FragmentActivity() {
       ) {
         val pendingWidgetDest by widgetDestState.collectAsStateWithLifecycle()
         val pendingSharedPayload by sharedPayloadState.collectAsStateWithLifecycle()
+        val pendingBridgeRequest by bridgeRequestState.collectAsStateWithLifecycle()
         VuzToolApp(
           vm = rootVm,
-          initialBridgePayload = bridgePayload,
+          bridgeRequest = pendingBridgeRequest,
+          onConsumeBridgeRequest = { bridgeRequestState.value = null },
           widgetDestination = pendingWidgetDest,
           onConsumeWidgetDestination = { widgetDestState.value = null },
           sharedPayload = pendingSharedPayload,
@@ -130,6 +139,9 @@ class MainActivity : FragmentActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
+    PrivilegeAndTermuxBridge.parseBridgeDeepLinkRequest(intent.data)?.let {
+      bridgeRequestState.value = it
+    }
     intent.getStringExtra(VuzQuickWidgetProvider.EXTRA_VUZ_DEST)?.let {
       widgetDestState.value = it
     }
@@ -145,6 +157,8 @@ fun VuzToolApp(
   vm: VuzViewModel = viewModel(),
   syncVm: PersonalSyncViewModel = viewModel(),
   initialBridgePayload: String? = null,
+  bridgeRequest: BridgeDeepLinkRequest? = null,
+  onConsumeBridgeRequest: () -> Unit = {},
   widgetDestination: String? = null,
   onConsumeWidgetDestination: () -> Unit = {},
   sharedPayload: SharedPayload? = null,
@@ -215,16 +229,26 @@ fun VuzToolApp(
   val otaUiState by vm.otaUiState.collectAsStateWithLifecycle()
   val signatureMigrationVisible by vm.signatureMigrationVisible.collectAsStateWithLifecycle()
   val remoteConfig by vm.remoteConfigState.collectAsStateWithLifecycle()
+  val appLocked by vm.appLocked.collectAsStateWithLifecycle()
+  val backendUsername by vm.backendUsername.collectAsStateWithLifecycle()
+  val licenseSyncing by vm.licenseSyncing.collectAsStateWithLifecycle()
   val appMode = settings.appMode
+
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_STOP -> vm.onAppBackgrounded()
+        Lifecycle.Event.ON_START -> vm.checkAppLockOnResume()
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
 
   LaunchedEffect(session?.username) {
     syncVm.bindLocalUsername(session?.username)
-  }
-  LaunchedEffect(initialBridgePayload) {
-    if (!initialBridgePayload.isNullOrBlank()) {
-      vm.auditBridgeCommand("bridge_deeplink", initialBridgePayload.take(180), "INFO")
-      vm.postBanner("Termux Bridge: $initialBridgePayload")
-    }
   }
 
   val snackbarHostState = remember { SnackbarHostState() }
@@ -398,7 +422,7 @@ fun VuzToolApp(
       sessionToken = "workspace",
       deviceId = vm.repo.deviceId,
     )
-    val isProUser = (license?.planCode != PlanType.FREE.code && license?.isActive == true) || activeSession.role != UserRole.USER
+    val isProUser = license?.planCode != PlanType.FREE.code && license?.isActive == true
 
     val barDestinations = remember(appMode) {
       if (appMode == AppMode.DEVELOPER) {
@@ -615,6 +639,8 @@ fun VuzToolApp(
                   language = language,
                   onShowBanner = vm::postBanner,
                   isProUser = isProUser,
+                  localServerUrl = settings.backendUrl,
+                  localSessionToken = settings.localServerToken,
                   onNavigateLicenses = { currentDest = MainDestination.LICENSES },
                   initialTab = pendingStudioTab,
                   prefillCode = pendingStudioCode,
@@ -836,6 +862,10 @@ fun VuzToolApp(
                   onClaimCampaign = vm::claimCampaign,
                   onRefreshLicense = vm::refreshLicense,
                   onTransferDevice = vm::transferDevice,
+                  backendUsername = backendUsername,
+                  licenseSyncing = licenseSyncing,
+                  onConnectBackend = vm::connectBackendAndSyncLicense,
+                  onDisconnectBackend = vm::disconnectBackend,
                   onShowBanner = vm::postBanner,
                 )
 
@@ -878,6 +908,9 @@ fun VuzToolApp(
                   },
                   onExportE2EBackup = vm::exportPersonalE2EBackup,
                   onImportE2EBackup = vm::importPersonalE2EBackup,
+                  onConfigureAppLockPin = vm::configureAppLockPin,
+                  onDisableAppLock = vm::disableAppLock,
+                  onSetAppLockTimeout = vm::setAppLockTimeout,
                   onSignOutGoogle = { syncVm.signOutGoogle(context) },
                   onLogout = vm::logout,
                 )
@@ -992,7 +1025,7 @@ fun VuzToolApp(
               """
               • Hằng ngày & Pro: Pomodoro tập trung, Két mật khẩu AES-256-GCM (Free tối đa 5 mục / Pro không giới hạn), JSON/Base64/JWT, Ghi chú, Việc làm, Thu/chi, Máy tính, QR.
               • Plugin đã ký Ed25519: Kích hoạt WebApp Sandbox, Theme động, APK tiện ích (Termux, Shizuku, Obtainium) với kiểm tra SHA-256 & chứng chỉ ký. Cài file APK ngoài luôn qua PackageInstaller hệ thống.
-              • Gói Pro & Thiết bị: Tối đa 2 thiết bị băm SHA-256, hạn dùng offline 7 ngày, đối chiếu VietQR / Momo / Mã kích hoạt qua Web Admin. Hỗ trợ: lykimvu5@gmail.com.
+              • Gói Pro & Thiết bị: Tối đa 2 thiết bị băm SHA-256, hạn dùng offline 7 ngày, đối chiếu VietQR / Momo / Mã kích hoạt qua Web Admin. Hỗ trợ: $KIM_VU_SUPPORT_EMAIL.
               • Hướng dẫn cài APK từ GitHub (Sideload & Play Protect):
                 1) Tải APK từ GitHub Releases chính thức (kiểm tra khớp SHA256SUMS.txt).
                 2) Vào Cài đặt → Cài đặt ứng dụng không xác định → bật cho Trình duyệt hoặc Kim Vũ.
@@ -1002,7 +1035,7 @@ fun VuzToolApp(
               """
               • Daily & Pro Utilities: Pomodoro Timer, AES-256-GCM Password Vault (5 entries Free / Unlimited Pro), JSON/Base64/JWT Workbench, Notes, To-dos, Budget, Calc, QR.
               • Ed25519 Signed Plugins: Sandboxed WebApps, Dynamic Themes, and Verified Utility APKs (Termux, Shizuku, Obtainium) with pinned SHA-256 & cert verification. Local APK picking always uses Android PackageInstaller.
-              • Pro License & Devices: Up to 2 SHA-256 hashed devices, 7-day offline grace, VietQR / Momo / Activation Code via external Web Admin. Support: lykimvu5@gmail.com.
+              • Pro License & Devices: Up to 2 SHA-256 hashed devices, 7-day offline grace, VietQR / Momo / Activation Code via external Web Admin. Support: $KIM_VU_SUPPORT_EMAIL.
               • GitHub Sideload & Play Protect Guide:
                 1) Download APK from official GitHub Releases and verify SHA256SUMS.txt.
                 2) Enable 'Install unknown apps' for your browser or Kim Vũ in Android Settings.
@@ -1036,7 +1069,7 @@ fun VuzToolApp(
     )
   }
 
-  if (isWorkspaceEntered && showCommandPalette) {
+  if (isWorkspaceEntered && !appLocked && showCommandPalette) {
     val paletteItems = remember(language, appMode, workflowRecipes, notes) {
       CommandPaletteEngine.buildIndex(
         language = language,
@@ -1106,7 +1139,7 @@ fun VuzToolApp(
     )
   }
 
-  if (isWorkspaceEntered && sharedPayload != null) {
+  if (isWorkspaceEntered && !appLocked && sharedPayload != null) {
     ShareActionChooserSheet(
       payload = sharedPayload,
       language = language,
@@ -1135,6 +1168,181 @@ fun VuzToolApp(
         onConsumeSharedPayload()
       },
     )
+  }
+
+  if (isWorkspaceEntered && !appLocked && bridgeRequest != null) {
+    val req = bridgeRequest
+    AlertDialog(
+      onDismissRequest = onConsumeBridgeRequest,
+      containerColor = SurfaceDark,
+      title = {
+        Text(
+          VuzStrings.t(language, "Xác nhận liên kết Bridge ngoài", "Confirm External Bridge Link"),
+          color = AmberWarning,
+        )
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            VuzStrings.t(
+              language,
+              "Một ứng dụng/trang web ngoài đã gửi yêu cầu vuztool://bridge. Hãy kiểm tra trước khi thực hiện:",
+              "An external app/page triggered vuztool://bridge. Review before continuing:",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+          )
+          Text(
+            text = "Action: ${req.action}",
+            style = MaterialTheme.typography.titleSmall,
+            color = NeonCyan,
+          )
+          if (req.target.isNotBlank()) {
+            Text(
+              text = "Target: ${req.target}",
+              style = MaterialTheme.typography.labelMedium,
+              color = TextPrimary,
+            )
+          }
+          if (req.summary.isNotBlank()) {
+            Text(
+              text = req.summary,
+              style = MaterialTheme.typography.bodySmall,
+              color = TextPrimary,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            vm.auditBridgeCommand("bridge_deeplink_confirmed", "${req.action}:${req.target}".take(160), "INFO")
+            when (req.action) {
+              "open_termux_doctor", "termux_diagnostics" -> {
+                if (appMode == AppMode.DEVELOPER) {
+                  pendingStudioTab = StudioTab.TERMUX_DOCTOR
+                  currentDest = MainDestination.DEV_STUDIO
+                } else {
+                  vm.postBanner(
+                    VuzStrings.t(
+                      language,
+                      "Bật Chế độ nhà phát triển trong Cài đặt để mở Termux Doctor.",
+                      "Enable Developer Mode in Settings to open Termux Doctor.",
+                    )
+                  )
+                }
+              }
+              "open_network_doctor" -> {
+                if (appMode == AppMode.DEVELOPER) {
+                  currentDest = MainDestination.ONLINE
+                } else {
+                  pendingToolOpen = ToolDefinitions.find("net_connectivity_state")
+                  currentDest = MainDestination.TOOLS
+                }
+              }
+            }
+            onConsumeBridgeRequest()
+          },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("bridge_deeplink_confirm_button"),
+        ) {
+          Text(VuzStrings.t(language, "Xác nhận mở", "Confirm & Open"))
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = onConsumeBridgeRequest,
+          modifier = Modifier.heightIn(min = 48.dp).testTag("bridge_deeplink_cancel_button"),
+        ) {
+          Text(VuzStrings.t(language, "Từ chối", "Decline"))
+        }
+      },
+    )
+  }
+
+  if (appLocked) {
+    var pinInput by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf(false) }
+    Dialog(
+      onDismissRequest = {},
+      properties = DialogProperties(
+        dismissOnBackPress = false,
+        dismissOnClickOutside = false,
+        usePlatformDefaultWidth = false,
+      ),
+    ) {
+      SensitiveScreenEffect(enabled = true)
+      Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+      ) {
+        Column(
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(28.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Lock,
+            contentDescription = VuzStrings.t(language, "Ứng dụng đang khóa", "App Locked"),
+            tint = NeonCyan,
+            modifier = Modifier.size(56.dp),
+          )
+          Spacer(Modifier.height(14.dp))
+          Text(
+            text = VuzStrings.t(language, "Kim Vũ đang khóa", "Kim Vũ Locked"),
+            style = MaterialTheme.typography.headlineSmall,
+            color = TextPrimary,
+          )
+          Spacer(Modifier.height(6.dp))
+          Text(
+            text = VuzStrings.t(
+              language,
+              "Nhập mã PIN để tiếp tục truy cập dữ liệu cá nhân và các cầu nối hệ thống.",
+              "Enter your App Lock PIN to unlock personal data and bridge controls.",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+          )
+          Spacer(Modifier.height(16.dp))
+          OutlinedTextField(
+            value = pinInput,
+            onValueChange = { raw ->
+              pinInput = raw.filter { it.isDigit() }.take(12)
+              pinError = false
+            },
+            label = { Text(VuzStrings.t(language, "Mã PIN (4–12 chữ số)", "App PIN (4–12 digits)")) },
+            singleLine = true,
+            isError = pinError,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp).testTag("app_lock_pin_input"),
+          )
+          if (pinError) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+              text = VuzStrings.t(language, "Mã PIN không đúng.", "Incorrect PIN."),
+              style = MaterialTheme.typography.labelMedium,
+              color = RoseDanger,
+            )
+          }
+          Spacer(Modifier.height(14.dp))
+          Button(
+            onClick = {
+              vm.unlockAppWithPin(pinInput) { ok ->
+                if (!ok) {
+                  pinError = true
+                  pinInput = ""
+                }
+              }
+            },
+            enabled = pinInput.length >= 4,
+            modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp).heightIn(min = 48.dp).testTag("app_lock_unlock_button"),
+          ) {
+            Text(VuzStrings.t(language, "Mở khóa", "Unlock"))
+          }
+        }
+      }
+    }
   }
 
   if (signatureMigrationVisible) {

@@ -79,6 +79,9 @@ fun SettingsScreen(
   onPinHomeWidget: () -> Unit = {},
   onExportE2EBackup: (String, Boolean, (String) -> Unit) -> Unit = { _, _, _ -> },
   onImportE2EBackup: (String, String) -> Unit = { _, _ -> },
+  onConfigureAppLockPin: (String, (Boolean) -> Unit) -> Unit = { _, cb -> cb(false) },
+  onDisableAppLock: () -> Unit = {},
+  onSetAppLockTimeout: (Int) -> Unit = {},
   onSignOutGoogle: () -> Unit,
   onLogout: () -> Unit,
 ) {
@@ -94,6 +97,9 @@ fun SettingsScreen(
   var showFirebaseGuide by remember { mutableStateOf(false) }
   var showLegalDialog by remember { mutableStateOf(false) }
   var legalInitialTab by remember { mutableStateOf(LegalTab.TERMS) }
+  var showAppLockPinDialog by remember { mutableStateOf(false) }
+  var newPinInput by remember { mutableStateOf("") }
+  var pinDialogError by remember { mutableStateOf(false) }
   val vpnState by VuzDnsVpnService.state.collectAsState()
   val hudState by FloatingHudService.state.collectAsState()
   val cameraGranted = remember(context) {
@@ -285,6 +291,92 @@ fun SettingsScreen(
             VuzStrings.t(language, "Xóa tài khoản & toàn bộ dữ liệu", "Delete Account & All Data"),
             maxLines = 1,
           )
+        }
+      }
+    }
+
+    item {
+      CyberCard(accentColor = if (settings.appLockEnabled && settings.appLockPinConfigured) EmeraldSuccess else AmberWarning) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            VuzStrings.t(language, "Khóa Ứng Dụng (App Lock PIN)", "App Lock Security (PIN)"),
+            style = MaterialTheme.typography.titleMedium,
+            color = TextPrimary,
+          )
+          NeonBadge(
+            text = if (settings.appLockEnabled && settings.appLockPinConfigured) {
+              VuzStrings.t(language, "BẬT", "ON")
+            } else {
+              VuzStrings.t(language, "TẮT", "OFF")
+            },
+            color = if (settings.appLockEnabled && settings.appLockPinConfigured) EmeraldSuccess else TextMuted,
+          )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+          VuzStrings.t(
+            language,
+            "Bảo vệ toàn bộ Workspace, Két mật khẩu, deep link vuztool://bridge và Widget khi rời ứng dụng.",
+            "Locks Workspace, Vault, external vuztool://bridge links, and Todo Widgets when backgrounded.",
+          ),
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary,
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+          Button(
+            onClick = {
+              newPinInput = ""
+              pinDialogError = false
+              showAppLockPinDialog = true
+            },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_configure_pin_button"),
+          ) {
+            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+              if (settings.appLockPinConfigured) VuzStrings.t(language, "Đổi PIN", "Change PIN")
+              else VuzStrings.t(language, "Đặt mã PIN", "Set PIN"),
+              maxLines = 1,
+            )
+          }
+          if (settings.appLockEnabled || settings.appLockPinConfigured) {
+            OutlinedButton(
+              onClick = onDisableAppLock,
+              colors = ButtonDefaults.outlinedButtonColors(contentColor = AmberWarning),
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_disable_app_lock_button"),
+            ) {
+              Text(VuzStrings.t(language, "Tắt khóa", "Disable"), maxLines = 1)
+            }
+          }
+        }
+        if (settings.appLockEnabled && settings.appLockPinConfigured) {
+          Spacer(Modifier.height(8.dp))
+          Text(
+            VuzStrings.t(language, "Tự động khóa sau khi thu nền:", "Auto-lock delay on background:"),
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+          )
+          Spacer(Modifier.height(4.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(0, 1, 5, 15).forEach { mins ->
+              FilterChip(
+                selected = settings.appLockTimeoutMinutes == mins,
+                onClick = { onSetAppLockTimeout(mins) },
+                label = {
+                  Text(
+                    if (mins == 0) VuzStrings.t(language, "Ngay", "Now") else "${mins}m",
+                    maxLines = 1,
+                  )
+                },
+                modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("app_lock_timeout_$mins"),
+              )
+            }
+          }
         }
       }
     }
@@ -832,6 +924,77 @@ fun SettingsScreen(
       language = language,
       initialTab = legalInitialTab,
       onDismiss = { showLegalDialog = false },
+    )
+  }
+
+  if (showAppLockPinDialog) {
+    AlertDialog(
+      onDismissRequest = { showAppLockPinDialog = false },
+      containerColor = SurfaceDark,
+      title = {
+        Text(
+          VuzStrings.t(language, "Thiết lập mã PIN Khóa ứng dụng", "Configure App Lock PIN"),
+          color = NeonCyan,
+        )
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            VuzStrings.t(
+              language,
+              "Nhập 4 đến 12 chữ số. Mã PIN được băm PBKDF2-SHA256 kèm salt ngẫu nhiên.",
+              "Enter 4 to 12 digits. PIN is salted & hashed with PBKDF2-SHA256.",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+          )
+          OutlinedTextField(
+            value = newPinInput,
+            onValueChange = { raw ->
+              newPinInput = raw.filter { it.isDigit() }.take(12)
+              pinDialogError = false
+            },
+            label = { Text(VuzStrings.t(language, "Mã PIN (4–12 chữ số)", "PIN (4–12 digits)")) },
+            singleLine = true,
+            isError = pinDialogError,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth().testTag("settings_pin_input"),
+          )
+          if (pinDialogError) {
+            Text(
+              VuzStrings.t(language, "PIN phải gồm 4–12 chữ số.", "PIN must be 4–12 digits."),
+              style = MaterialTheme.typography.labelSmall,
+              color = RoseDanger,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            onConfigureAppLockPin(newPinInput) { ok ->
+              if (ok) {
+                showAppLockPinDialog = false
+                newPinInput = ""
+              } else {
+                pinDialogError = true
+              }
+            }
+          },
+          enabled = newPinInput.length >= 4,
+          modifier = Modifier.heightIn(min = 48.dp).testTag("settings_pin_save_button"),
+        ) {
+          Text(VuzStrings.t(language, "Lưu PIN", "Save PIN"))
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { showAppLockPinDialog = false },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text(VuzStrings.t(language, "Hủy", "Cancel"))
+        }
+      },
     )
   }
 }

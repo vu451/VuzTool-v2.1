@@ -78,14 +78,70 @@ object PolicyEngine {
       )
     }
 
+    // 0. Reject invisible/zero-width/bidi/null-byte obfuscation before parsing
+    if (containsInvisibleOrControlObfuscation(raw)) {
+      return blocked(
+        "Bị chặn: Phát hiện ký tự điều khiển ẩn / zero-width / Bidi che giấu lệnh.",
+        "Blocked: Invisible zero-width, null-byte, or Bidi control characters detected.",
+        emptyList(),
+      )
+    }
+
+    // 1. Reject double/nested percent-encoding (%25XX) used to bypass parsers
+    val singleDecoded = decodePercentHex(raw)
+    if (decodePercentHex(singleDecoded) != singleDecoded) {
+      return blocked(
+        "Bị chặn: Phát hiện chuỗi mã hóa URL nhiều lớp (%25XX) che giấu lệnh.",
+        "Blocked: Nested/double percent-encoding obfuscation (%25XX) is not allowed.",
+        emptyList(),
+      )
+    }
+
+    // 2. Pre-normalize multi-pass percent-encoding and C-style hex escapes (\xXX)
+    val normalizedCmd = preNormalizeObfuscation(raw)
+    if (normalizedCmd != raw) {
+      val decNorm = evaluateNormalized(normalizedCmd, request)
+      if (decNorm.blocked) return decNorm
+      if (containsShellSubstitutionOrRedirect(normalizedCmd) ||
+        normalizedCmd.contains(";") || normalizedCmd.contains("&&") || normalizedCmd.contains("||")
+      ) {
+        return blocked(
+          "Bị chặn: Phát hiện chuỗi mã hóa URL/Hex che giấu toán tử shell nguy hiểm.",
+          "Blocked: Encoded URL/Hex payload obfuscating shell operators.",
+          decNorm.normalizedTokens,
+        )
+      }
+    }
+
+    return evaluateNormalized(raw, request)
+  }
+
+  private fun evaluateNormalized(raw: String, request: PolicyRequest): PolicyDecision {
     // 1. Block fork bombs, control chars, subshells, and unallowlisted variable expansion
     if (raw.contains(":(){") || raw.contains("fork") && raw.contains(":|:&")) {
       return blocked("Phát hiện mẫu fork bomb.", "Fork bomb pattern detected.", emptyList())
     }
     if (containsShellSubstitutionOrRedirect(raw)) {
       return blocked(
-        "Bị chặn: Phát hiện thay thế lệnh (\$(), backtick), chuyển hướng (>/<) hoặc mở rộng biến (\${...}) ngoài danh sách cho phép.",
-        "Blocked: Command substitution (\$(), backticks), redirection (>/<), or variable expansion (\${...}) is not permitted.",
+        "Bị chặn: Phát hiện thay thế lệnh (\$(), backtick), chuyển hướng (>/<) hoặc mở rộng biến (\${...} / \$VAR) ngoài danh sách cho phép.",
+        "Blocked: Command substitution (\$(), backticks), redirection (>/<), or variable expansion is not permitted.",
+        emptyList(),
+      )
+    }
+    // Check traversal/sensitive markers BEFORE tokenizeSegment consumes single backslashes (\)
+    val rawSlash = raw.replace('\\', '/').lowercase()
+    if (Regex("""(^|\s|["'/])\.\.(/|\s|$|["'])""").containsMatchIn(rawSlash)) {
+      return blocked(
+        "Bị chặn: Phát hiện đường dẫn thoát khỏi workspace (..).",
+        "Blocked: Path traversal (..) outside workspace is forbidden.",
+        emptyList(),
+      )
+    }
+    val matchedSensitive = sensitivePathMarkers.firstOrNull { rawSlash.contains(it) }
+    if (matchedSensitive != null) {
+      return blocked(
+        "Bị chặn: Không được phép truy cập thư mục/tệp nhạy cảm ($matchedSensitive).",
+        "Blocked: Access to sensitive path/file ($matchedSensitive) is forbidden.",
         emptyList(),
       )
     }
@@ -159,8 +215,8 @@ object PolicyEngine {
     val cmdRaw = tokens.first()
     val cmd = normalizeBinaryName(cmdRaw)
 
-    // Check unquoted variable usage ($VAR) in command or arguments
-    if (tokens.any { it.startsWith("$") && it.length > 1 }) {
+    // Check variable expansion ($VAR / ${...}) in command or arguments (including inside double quotes)
+    if (tokens.any { Regex("""\$[A-Za-z_{]""").containsMatchIn(it) }) {
       return blocked(
         "Bị chặn: Không cho phép dùng biến môi trường (\$VAR) trong lệnh thực thi.",
         "Blocked: Environment variable expansion (\$VAR) is not permitted in commands.",
@@ -170,25 +226,25 @@ object PolicyEngine {
 
     // Check path traversal, symlinks & sensitive files across all tokens + base64 decoded payloads
     for (tok in tokens) {
-      val tLower = tok.lowercase()
-      if (tLower == ".." || tLower.contains("/../") || tLower.startsWith("../") || tLower.endsWith("/..")) {
+      val tNorm = tok.replace('\\', '/').lowercase()
+      if (tNorm == ".." || tNorm.contains("/../") || tNorm.startsWith("../") || tNorm.endsWith("/..")) {
         return blocked(
           "Bị chặn: Phát hiện đường dẫn thoát khỏi workspace (..).",
           "Blocked: Path traversal (..) outside workspace is forbidden.",
           tokens,
         )
       }
-      if (sensitivePathMarkers.any { marker -> tLower.contains(marker) }) {
+      if (sensitivePathMarkers.any { marker -> tNorm.contains(marker) }) {
         return blocked(
           "Bị chặn: Không được phép truy cập thư mục/tệp nhạy cảm ($tok).",
           "Blocked: Access to sensitive path/file ($tok) is forbidden.",
           tokens,
         )
       }
-      if (containsSuspiciousBase64Payload(tok)) {
+      if (containsSuspiciousBase64Payload(tok) || containsSuspiciousHexPayload(tok)) {
         return blocked(
-          "Bị chặn: Phát hiện chuỗi Base64 chứa lệnh nguy hiểm bị che giấu.",
-          "Blocked: Obfuscated Base64 payload contains dangerous command patterns.",
+          "Bị chặn: Phát hiện chuỗi Base64/Hex chứa lệnh nguy hiểm bị che giấu.",
+          "Blocked: Obfuscated Base64/Hex payload contains dangerous command patterns.",
           tokens,
         )
       }
@@ -338,6 +394,69 @@ object PolicyEngine {
       dLower.contains("$(") || dLower.contains("`") || dLower.contains("/etc/shadow")
   }
 
+  private fun containsInvisibleOrControlObfuscation(raw: String): Boolean {
+    return raw.any { ch ->
+      ch == '\u0000' ||
+        ch == '\uFEFF' ||
+        (ch in '\u200B'..'\u200F') ||
+        (ch in '\u202A'..'\u202E') ||
+        (ch in '\u2066'..'\u2069') ||
+        (ch.code < 0x20 && ch != '\n' && ch != '\r' && ch != '\t')
+    }
+  }
+
+  private fun preNormalizeObfuscation(raw: String): String {
+    var cur = raw
+    // Up to 3 passes of percent-decoding to catch double/triple encoded obfuscation (%2572%256d)
+    repeat(3) {
+      val decoded = decodePercentHex(cur)
+      if (decoded == cur) return@repeat
+      cur = decoded
+    }
+    // Decode C-style \xHH hex escapes
+    cur = Regex("""\\x([0-9A-Fa-f]{2})""").replace(cur) { m ->
+      val code = m.groupValues[1].toInt(16)
+      if (code in 0x20..0x7E) code.toChar().toString() else " "
+    }
+    return cur
+  }
+
+  private fun decodePercentHex(input: String): String {
+    if (!input.contains('%')) return input
+    val sb = StringBuilder(input.length)
+    var i = 0
+    while (i < input.length) {
+      if (input[i] == '%' && i + 2 < input.length) {
+        val hex = input.substring(i + 1, i + 3)
+        val byteVal = hex.toIntOrNull(16)
+        if (byteVal != null && (byteVal in 0x20..0x7E || byteVal == 0x0A)) {
+          sb.append(byteVal.toChar())
+          i += 3
+          continue
+        }
+      }
+      sb.append(input[i])
+      i++
+    }
+    return sb.toString()
+  }
+
+  private fun containsSuspiciousHexPayload(token: String): Boolean {
+    val clean = token.removePrefix("0x").removePrefix("0X")
+    if (clean.length < 8 || clean.length % 2 != 0) return false
+    if (!Regex("^[0-9a-fA-F]+$").matches(clean)) return false
+    val decoded = runCatching {
+      val bytes = ByteArray(clean.length / 2) { idx ->
+        clean.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
+      }
+      String(bytes, Charsets.UTF_8)
+    }.getOrNull() ?: return false
+    if (decoded.any { it.code < 9 || (it.code in 14..31) }) return false
+    val dLower = decoded.lowercase()
+    return Regex("""\b(rm|sh|bash|zsh|su|sudo|curl|wget|dd|mkfs|chmod|chown|python|nc|ncat)\b""").containsMatchIn(dLower) ||
+      dLower.contains("$(") || dLower.contains("`") || dLower.contains("/etc/shadow")
+  }
+
   private fun normalizeBinaryName(rawToken: String): String {
     val unquoted = rawToken.replace("\"", "").replace("'", "").replace("\\", "")
     return unquoted.substringAfterLast('/').trim().lowercase()
@@ -366,7 +485,10 @@ object PolicyEngine {
       }
       if (!inSingle) {
         if (ch == '`') return true
-        if (ch == '$' && i + 1 < raw.length && (raw[i + 1] == '(' || raw[i + 1] == '{')) return true
+        if (ch == '$' && i + 1 < raw.length) {
+          val next = raw[i + 1]
+          if (next == '(' || next == '{' || next == '_' || next.isLetter()) return true
+        }
         if (ch == '>' || ch == '<') return true
       }
       i++

@@ -45,6 +45,7 @@ class VuzRepository(private val context: Context) {
   val deviceHash: String by lazy { CryptoVault.sha256Hex(deviceId) }
 
   @Volatile private var proEntitlementCache: Triple<Long, Boolean, Long>? = null // (userId, isPro, cachedAtMs)
+  @Volatile private var proCacheFingerprint: String = ""
 
   private val reservedUsernames = setOf("root", "system", "administrator", "null", "undefined")
   private val usernameRegex = Regex("^[A-Za-z0-9_.]{3,32}$")
@@ -346,12 +347,16 @@ class VuzRepository(private val context: Context) {
 
   /**
    * Short-TTL (<60s) verified Pro check backing Pro tools & features.
-   * Re-verifies license HMAC, expiry, 2-device hash list, 7-day offline grace, and clock rollback.
+   * Requires a cryptographically verified Ed25519 envelope bound to this device (max 2 devices),
+   * within 7-day offline grace, and with monotonic clock anti-rollback check.
    */
   suspend fun isProFeatureUnlocked(userId: Long): Boolean {
     val now = System.currentTimeMillis()
+    val s = prefs.settingsFlow.first()
+    val env = prefs.getVerifiedLicenseEnvelope()
+    val fp = "${env?.payloadB64.orEmpty()}|${env?.signatureB64.orEmpty()}|${s.trustedBackendPublicKeyHex}|${s.maxSeenClockMs}"
     val cached = proEntitlementCache
-    if (cached != null && cached.first == userId && now - cached.third < 60_000L) {
+    if (cached != null && cached.first == userId && proCacheFingerprint == fp && now - cached.third < 60_000L) {
       return cached.second
     }
     val summary = evaluateLicense(userId)
@@ -362,113 +367,144 @@ class VuzRepository(private val context: Context) {
         "pro-cache|$userId|${summary.planCode}|$deviceHash|${summary.expiresAt ?: 0L}|${summary.offlineGraceUntil}",
         summary.verificationDigest,
       )
+    val afterSettings = prefs.settingsFlow.first()
+    proCacheFingerprint = "${env?.payloadB64.orEmpty()}|${env?.signatureB64.orEmpty()}|${afterSettings.trustedBackendPublicKeyHex}|${afterSettings.maxSeenClockMs}"
     proEntitlementCache = Triple(userId, unlocked, now)
     return unlocked
   }
 
   suspend fun evaluateLicense(userId: Long): LicenseStatusSummary {
-    val lic = db.licenseDao().getActiveLicenseForUser(userId)
     val freePlan = db.licenseDao().findPlan(PlanType.FREE.code)
-    if (lic == null) {
-      return LicenseStatusSummary(
-        planCode = PlanType.FREE.code,
-        planNameVi = freePlan?.nameVi ?: "Miễn phí",
-        planNameEn = freePlan?.nameEn ?: "Free",
-        isActive = true,
-        isOfflineGraceValid = true,
-        deviceBound = false,
-        deviceId = deviceId,
-        expiresAt = null,
-        offlineGraceUntil = Long.MAX_VALUE,
-        transferCount = 0,
-        maxTransfers = 1,
-        anomalyDetected = false,
-        allowedCategories = parseCategories(freePlan?.allowedCategoriesCsv),
-        boundDeviceHashes = emptyList(),
-        maxDevices = 2,
-      )
-    }
-
-    val plan = db.licenseDao().findPlan(lic.planCode) ?: freePlan
+    val lic = db.licenseDao().getActiveLicenseForUser(userId)
+    val s = prefs.settingsFlow.first()
     val now = System.currentTimeMillis()
-    val maxSeen = prefs.settingsFlow.first().maxSeenClockMs
-    val clockRollback = maxSeen > now + 86_400_000L
+    val clockRollback = s.maxSeenClockMs > now + 86_400_000L
     if (!clockRollback) {
       prefs.recordMonotonicClock(now)
     }
-    val payload = licensePayload(lic.userId, lic.planCode, lic.deviceId, lic.expiresAt, lic.offlineGraceUntil, lic.boundDeviceHashesCsv)
-    val legacyPayload = legacyLicensePayload(lic.userId, lic.planCode, lic.deviceId, lic.expiresAt, lic.offlineGraceUntil)
-    val signatureValid = CryptoVault.verifyLicensePayload(payload, lic.signatureHmac) ||
-      CryptoVault.verifyLicensePayload(legacyPayload, lic.signatureHmac)
-    val notExpired = lic.expiresAt == null || lic.expiresAt > now
-    val graceCeil = lic.activatedAt + Ed25519Verifier.MAX_OFFLINE_GRACE_MS + 60_000L
-    val boundedGraceUntil = if (lic.planCode == PlanType.FREE.code) lic.offlineGraceUntil else minOf(lic.offlineGraceUntil, maxOf(graceCeil, lic.lastVerifiedAt + Ed25519Verifier.MAX_OFFLINE_GRACE_MS))
-    val graceValid = now <= boundedGraceUntil
-    val boundHashes = parseBoundHashes(lic.boundDeviceHashesCsv, lic.deviceId)
-    val sameDevice = lic.deviceId == deviceId || deviceHash in boundHashes
-    val withinDeviceCap = boundHashes.size <= Ed25519Verifier.MAX_DEVICES_PER_LICENSE
-    val anomaly = !signatureValid || !sameDevice || !withinDeviceCap || lic.anomalyFlag || clockRollback
 
-    if ((!signatureValid || clockRollback) && !lic.anomalyFlag) {
-      db.licenseDao().updateLicense(lic.copy(anomalyFlag = true))
-      audit(
-        "system",
-        if (clockRollback) "license.clock_rollback" else "license.tamper_detected",
-        "user:$userId",
-        if (clockRollback) "Device clock rolled back >24h" else "HMAC signature mismatch",
-        "ALERT",
+    val env = prefs.getVerifiedLicenseEnvelope()
+    if (env != null) {
+      val pubKey = env.publicKeyHex.ifBlank { s.trustedBackendPublicKeyHex }
+      val keyMismatch = s.trustedBackendPublicKeyHex.isNotBlank() &&
+        !pubKey.equals(s.trustedBackendPublicKeyHex, ignoreCase = true)
+      val verified = if (keyMismatch) {
+        Ed25519Verifier.VerifiedLicenseEnvelope(false, "Untrusted backend Ed25519 public key")
+      } else {
+        Ed25519Verifier.verifySignedEnvelope(
+          payloadB64 = env.payloadB64,
+          signatureB64 = env.signatureB64,
+          publicKeyHex = pubKey,
+          maxSeenClockMs = s.maxSeenClockMs,
+          currentDeviceHash = deviceHash,
+          nowMs = now,
+        )
+      }
+
+      if (!verified.valid) {
+        audit(
+          "system",
+          if (clockRollback) "license.clock_rollback" else "license.ed25519_invalid",
+          "user:$userId",
+          verified.reason,
+          "ALERT",
+        )
+        proEntitlementCache = null
+        return LicenseStatusSummary(
+          planCode = PlanType.FREE.code,
+          planNameVi = freePlan?.nameVi ?: "Miễn phí",
+          planNameEn = freePlan?.nameEn ?: "Free",
+          isActive = true,
+          isOfflineGraceValid = false,
+          deviceBound = false,
+          deviceId = deviceId,
+          expiresAt = null,
+          offlineGraceUntil = Long.MAX_VALUE,
+          transferCount = verified.deviceHashes.size,
+          maxTransfers = 2,
+          anomalyDetected = true,
+          allowedCategories = parseCategories(freePlan?.allowedCategoriesCsv),
+          boundDeviceHashes = verified.deviceHashes,
+          maxDevices = Ed25519Verifier.MAX_DEVICES_PER_LICENSE,
+        )
+      }
+
+      if (verified.planCode == PlanType.FREE.code) {
+        proEntitlementCache = null
+        return LicenseStatusSummary(
+          planCode = PlanType.FREE.code,
+          planNameVi = freePlan?.nameVi ?: "Miễn phí",
+          planNameEn = freePlan?.nameEn ?: "Free",
+          isActive = true,
+          isOfflineGraceValid = true,
+          deviceBound = verified.deviceHashes.isEmpty() || deviceHash in verified.deviceHashes,
+          deviceId = verified.deviceId.ifBlank { deviceId },
+          expiresAt = null,
+          offlineGraceUntil = Long.MAX_VALUE,
+          transferCount = verified.deviceHashes.size,
+          maxTransfers = 2,
+          anomalyDetected = false,
+          allowedCategories = parseCategories(freePlan?.allowedCategoriesCsv),
+          boundDeviceHashes = verified.deviceHashes,
+          maxDevices = Ed25519Verifier.MAX_DEVICES_PER_LICENSE,
+        )
+      }
+
+      val plan = db.licenseDao().findPlan(verified.planCode) ?: freePlan
+      val digest = CryptoVault.signLicensePayload(
+        "pro-cache|$userId|${verified.planCode}|$deviceHash|${verified.expiresAt ?: 0L}|${verified.offlineGraceUntil}"
       )
-    }
-
-    val effectiveActive = !lic.isRevoked && signatureValid && notExpired && graceValid && sameDevice && withinDeviceCap && !clockRollback
-
-    // Auto-downgrade paid plan to Free upon expiration or offline grace expiration without deleting user data
-    if (!effectiveActive && lic.planCode != PlanType.FREE.code && (!notExpired || !graceValid || clockRollback)) {
-      db.licenseDao().revokeActiveForUser(userId)
-      grantLicenseInternal(userId, PlanType.FREE.code, "auto_downgrade")
-      audit("system", "license.auto_downgrade", "user:$userId", "Downgraded ${lic.planCode} -> FREE (expired=$notExpired, grace=$graceValid)", "INFO")
-      proEntitlementCache = Triple(userId, false, now)
       return LicenseStatusSummary(
-        planCode = PlanType.FREE.code,
-        planNameVi = freePlan?.nameVi ?: "Miễn phí",
-        planNameEn = freePlan?.nameEn ?: "Free",
+        planCode = verified.planCode,
+        planNameVi = plan?.nameVi ?: verified.planCode,
+        planNameEn = plan?.nameEn ?: verified.planCode,
         isActive = true,
         isOfflineGraceValid = true,
         deviceBound = true,
-        deviceId = deviceId,
-        expiresAt = null,
-        offlineGraceUntil = Long.MAX_VALUE,
-        transferCount = lic.transferCount,
-        maxTransfers = 2,
-        anomalyDetected = clockRollback,
-        allowedCategories = parseCategories(freePlan?.allowedCategoriesCsv),
-        boundDeviceHashes = listOf(deviceHash),
-        maxDevices = 2,
+        deviceId = verified.deviceId.ifBlank { deviceId },
+        expiresAt = verified.expiresAt,
+        offlineGraceUntil = verified.offlineGraceUntil,
+        transferCount = verified.deviceHashes.size.coerceAtLeast(1),
+        maxTransfers = (plan?.maxDeviceTransfers ?: 2).coerceAtMost(2),
+        anomalyDetected = false,
+        allowedCategories = parseCategories(plan?.allowedCategoriesCsv),
+        boundDeviceHashes = verified.deviceHashes.ifEmpty { listOf(deviceHash) },
+        maxDevices = Ed25519Verifier.MAX_DEVICES_PER_LICENSE,
+        verificationDigest = digest,
       )
     }
 
-    val effectivePlan = if (effectiveActive) lic.planCode else PlanType.FREE.code
-    val digest = if (effectiveActive && effectivePlan != PlanType.FREE.code) {
-      CryptoVault.signLicensePayload("pro-cache|$userId|$effectivePlan|$deviceHash|${lic.expiresAt ?: 0L}|${lic.offlineGraceUntil}")
-    } else ""
-
+    // No Ed25519 signed envelope present: local Room Pro rows cannot unlock Pro features
+    val suspiciousRoomPro = lic != null && !lic.isRevoked && lic.planCode != PlanType.FREE.code
+    if (suspiciousRoomPro) {
+      db.licenseDao().revokeActiveForUser(userId)
+      audit(
+        "system",
+        "license.room_bypass_ignored",
+        "user:$userId",
+        "Ignored unsigned Room ${lic?.planCode} row without Ed25519 envelope",
+        "ALERT",
+      )
+    } else if (clockRollback) {
+      audit("system", "license.clock_rollback", "user:$userId", "Device clock rolled back >24h", "ALERT")
+    }
+    proEntitlementCache = null
     return LicenseStatusSummary(
-      planCode = effectivePlan,
-      planNameVi = if (effectiveActive) (plan?.nameVi ?: lic.planCode) else (freePlan?.nameVi ?: "Miễn phí"),
-      planNameEn = if (effectiveActive) (plan?.nameEn ?: lic.planCode) else (freePlan?.nameEn ?: "Free"),
-      isActive = effectiveActive,
-      isOfflineGraceValid = graceValid && !clockRollback,
-      deviceBound = sameDevice,
-      deviceId = lic.deviceId,
-      expiresAt = if (effectiveActive) lic.expiresAt else null,
-      offlineGraceUntil = lic.offlineGraceUntil,
-      transferCount = lic.transferCount,
-      maxTransfers = (plan?.maxDeviceTransfers ?: 2).coerceAtMost(2),
-      anomalyDetected = anomaly,
-      allowedCategories = if (effectiveActive) parseCategories(plan?.allowedCategoriesCsv) else parseCategories(freePlan?.allowedCategoriesCsv),
-      boundDeviceHashes = boundHashes,
+      planCode = PlanType.FREE.code,
+      planNameVi = freePlan?.nameVi ?: "Miễn phí",
+      planNameEn = freePlan?.nameEn ?: "Free",
+      isActive = true,
+      isOfflineGraceValid = !clockRollback,
+      deviceBound = false,
+      deviceId = deviceId,
+      expiresAt = null,
+      offlineGraceUntil = Long.MAX_VALUE,
+      transferCount = 0,
+      maxTransfers = 1,
+      anomalyDetected = suspiciousRoomPro || clockRollback,
+      allowedCategories = parseCategories(freePlan?.allowedCategoriesCsv),
+      boundDeviceHashes = emptyList(),
       maxDevices = Ed25519Verifier.MAX_DEVICES_PER_LICENSE,
-      verificationDigest = digest,
     )
   }
 
@@ -495,59 +531,233 @@ class VuzRepository(private val context: Context) {
     return result
   }
 
-  suspend fun transferLicenseToThisDevice(session: AuthSessionState): Result<Unit> {
-    val lic = db.licenseDao().getActiveLicenseForUser(session.userId)
-      ?: return Result.failure(IllegalArgumentException("Không có giấy phép để chuyển thiết bị."))
-    val bound = parseBoundHashes(lic.boundDeviceHashesCsv, lic.deviceId).toMutableList()
-    if (deviceHash in bound || lic.deviceId == deviceId) return Result.success(Unit)
-    val maxDevices = Ed25519Verifier.MAX_DEVICES_PER_LICENSE
-    if (bound.size >= maxDevices) {
-      audit(session.username, "license.device_limit", lic.planCode, "Exceeded $maxDevices bound devices", "ALERT")
-      return Result.failure(IllegalStateException("Đã đạt giới hạn $maxDevices thiết bị cho giấy phép này. Liên hệ Web Admin để đặt lại."))
+  suspend fun linkOrLoginBackend(
+    usernameRaw: String,
+    password: String,
+    registerIfMissing: Boolean = false,
+    localUserId: Long = 0L,
+    urlOverride: String? = null,
+  ): Result<LicenseStatusSummary> {
+    val username = usernameRaw.trim()
+    if (username.isBlank() || password.isBlank()) {
+      return Result.failure(IllegalArgumentException("Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu Backend."))
     }
-    bound.add(deviceHash)
-    val nextCsv = bound.joinToString(",")
-    val plan = db.licenseDao().findPlan(lic.planCode)
-    val graceHours = (plan?.offlineGraceHours ?: 168).coerceAtMost(168)
-    val graceUntil = System.currentTimeMillis() + graceHours * 3_600_000L
-    val payload = licensePayload(lic.userId, lic.planCode, deviceId, lic.expiresAt, graceUntil, nextCsv)
-    db.licenseDao().updateLicense(
-      lic.copy(
-        deviceId = deviceId,
-        boundDeviceHashesCsv = nextCsv,
-        transferCount = bound.size,
-        offlineGraceUntil = graceUntil,
-        lastVerifiedAt = System.currentTimeMillis(),
-        signatureHmac = CryptoVault.signLicensePayload(payload),
-        anomalyFlag = false,
-      )
+    val rawUrl = (urlOverride ?: prefs.settingsFlow.first().backendUrl).trim().trimEnd('/')
+    if (rawUrl.isBlank()) {
+      return Result.failure(IllegalArgumentException("Chưa cấu hình URL Backend."))
+    }
+    if (urlOverride != null) {
+      prefs.setBackendUrl(rawUrl)
+    }
+
+    val health = serverClient.probeHealth(rawUrl, prefs.settingsFlow.first().localServerToken)
+    if (health.reachable && health.ed25519PublicKeyHex.length == 64) {
+      prefs.setTrustedBackendPublicKeyHex(health.ed25519PublicKeyHex)
+    }
+
+    var authRes = serverClient.remoteLogin(rawUrl, username, password, deviceId)
+    if (authRes.isFailure && registerIfMissing) {
+      authRes = serverClient.remoteRegister(rawUrl, username, password, deviceId)
+    }
+    val json = authRes.getOrElse { return Result.failure(it) }
+    val accessToken = json.optString("access_token", "").trim()
+    val refreshToken = json.optString("refresh_token", "").trim()
+    val deviceSecret = json.optString("device_hmac_secret", "").trim()
+    val userObj = json.optJSONObject("user")
+    val resolvedName = userObj?.optString("username", username)?.ifBlank { username } ?: username
+
+    if (accessToken.isBlank()) {
+      return Result.failure(IllegalStateException("Backend không trả về access_token hợp lệ."))
+    }
+    byokStore.saveBackendSession(
+      username = resolvedName,
+      accessToken = accessToken,
+      refreshToken = refreshToken,
+      deviceSecret = deviceSecret,
     )
+
+    val envObj = json.optJSONObject("license_envelope")
+    if (envObj != null) {
+      applyBackendLicenseEnvelope(
+        envObj = envObj,
+        baseUrl = rawUrl,
+        accessToken = accessToken,
+        deviceSecret = deviceSecret,
+      )
+    }
+    audit(resolvedName, "backend.link", rawUrl, "Linked backend account for Pro license sync", "INFO")
+    return Result.success(evaluateLicense(localUserId))
+  }
+
+  suspend fun syncLicenseFromBackend(
+    localUserId: Long = 0L,
+    urlOverride: String? = null,
+  ): Result<LicenseStatusSummary> {
+    val s = prefs.settingsFlow.first()
+    val baseUrl = (urlOverride ?: s.backendUrl).trim().trimEnd('/')
+    val accessToken = byokStore.getBackendAccessToken()
+    val deviceSecret = byokStore.getBackendDeviceSecret()
+    if (baseUrl.isBlank() || accessToken.isBlank()) {
+      return Result.failure(IllegalStateException("Chưa liên kết tài khoản Backend để đồng bộ Pro."))
+    }
+
+    val meRes = withBackendAutoRefresh(baseUrl, accessToken, deviceSecret) { tok ->
+      serverClient.fetchMeOnline(baseUrl, tok, deviceSecret.ifBlank { null }, deviceId)
+    }
+    val meJson = meRes.getOrElse { return Result.failure(it) }
+
+    // Sync payment statuses from Web Admin into Room
+    val paymentsArr = meJson.optJSONArray("payments")
+    if (paymentsArr != null) {
+      val actorName = meJson.optJSONObject("user")?.optString("username", "")?.ifBlank { "backend" } ?: "backend"
+      for (i in 0 until paymentsArr.length()) {
+        val p = paymentsArr.optJSONObject(i) ?: continue
+        val ref = p.optString("transfer_ref", "").trim()
+        if (ref.isBlank()) continue
+        val status = p.optString("status", "PENDING").uppercase()
+        val note = p.optString("note", "")
+        val resolvedAt = if (p.has("resolved_at") && !p.isNull("resolved_at")) p.optLong("resolved_at") else null
+        val existing = db.paymentDao().findByTransferRef(ref)
+        if (existing != null) {
+          db.paymentDao().updatePayment(
+            existing.copy(
+              status = status,
+              note = note.ifBlank { existing.note },
+              resolvedBy = if (status != "PENDING") "web_admin" else existing.resolvedBy,
+              resolvedAt = resolvedAt ?: if (status != "PENDING") System.currentTimeMillis() else existing.resolvedAt,
+            )
+          )
+        } else {
+          db.paymentDao().insertPayment(
+            PaymentRequestEntity(
+              userId = localUserId,
+              username = actorName,
+              planCode = p.optString("plan_code", PlanType.MONTHLY.code),
+              amountVnd = p.optLong("amount_vnd", 0L),
+              method = p.optString("method", "BANK_TRANSFER"),
+              transferRef = ref,
+              status = status,
+              note = note,
+              createdAt = p.optLong("created_at", System.currentTimeMillis()),
+              resolvedBy = if (status != "PENDING") "web_admin" else null,
+              resolvedAt = resolvedAt,
+            )
+          )
+        }
+      }
+    }
+
+    val latestAccess = byokStore.getBackendAccessToken().ifBlank { accessToken }
+    val envObj = meJson.optJSONObject("license_envelope")
+    if (envObj != null) {
+      applyBackendLicenseEnvelope(
+        envObj = envObj,
+        baseUrl = baseUrl,
+        accessToken = latestAccess,
+        deviceSecret = deviceSecret,
+      )
+    }
+
+    return Result.success(evaluateLicense(localUserId))
+  }
+
+  private suspend fun applyBackendLicenseEnvelope(
+    envObj: JSONObject,
+    baseUrl: String,
+    accessToken: String,
+    deviceSecret: String,
+  ) {
+    var activeEnv = envObj
+    var payloadB64 = activeEnv.optString("payload_b64", "").trim()
+    var sigB64 = activeEnv.optString("signature_ed25519_b64", "").trim()
+    var pubHex = activeEnv.optString("public_key_hex", "").trim()
+    if (payloadB64.isBlank() || sigB64.isBlank()) return
+
+    val decoded = runCatching {
+      JSONObject(String(Ed25519Verifier.decodeBase64Url(payloadB64), java.nio.charset.StandardCharsets.UTF_8))
+    }.getOrNull()
+    val planCode = decoded?.optString("plan_code", PlanType.FREE.code) ?: PlanType.FREE.code
+    val hashesArr = decoded?.optJSONArray("device_hashes")
+    val boundHashes = buildList {
+      if (hashesArr != null) {
+        for (i in 0 until hashesArr.length()) {
+          val h = hashesArr.optString(i, "").trim()
+          if (h.isNotBlank()) add(h)
+        }
+      }
+    }
+
+    // If admin approved Pro while this device hash isn't bound yet, attempt device bind/transfer automatically
+    if (planCode != PlanType.FREE.code && deviceHash !in boundHashes) {
+      val transferRes = withBackendAutoRefresh(baseUrl, accessToken, deviceSecret) { tok ->
+        serverClient.transferLicenseOnline(baseUrl, tok, deviceSecret.ifBlank { null }, deviceId)
+      }
+      transferRes.getOrNull()?.optJSONObject("license_envelope")?.let { transferred ->
+        activeEnv = transferred
+        payloadB64 = activeEnv.optString("payload_b64", payloadB64).trim()
+        sigB64 = activeEnv.optString("signature_ed25519_b64", sigB64).trim()
+        pubHex = activeEnv.optString("public_key_hex", pubHex).trim()
+      }
+    }
+
+    if (pubHex.length == 64 && prefs.settingsFlow.first().trustedBackendPublicKeyHex.isBlank()) {
+      prefs.setTrustedBackendPublicKeyHex(pubHex)
+    }
+    val effectivePub = pubHex.ifBlank { prefs.settingsFlow.first().trustedBackendPublicKeyHex }
+    if (effectivePub.length == 64) {
+      prefs.saveVerifiedLicenseEnvelope(payloadB64, sigB64, effectivePub)
+    }
     proEntitlementCache = null
-    audit(session.username, "license.device_bind", lic.planCode, "Bound device (${bound.size}/$maxDevices)", "INFO")
+  }
+
+  private suspend fun <T> withBackendAutoRefresh(
+    baseUrl: String,
+    initialAccessToken: String,
+    deviceSecret: String,
+    call: suspend (accessToken: String) -> Result<T>,
+  ): Result<T> {
+    val first = call(initialAccessToken)
+    if (first.isSuccess) return first
+    val msg = first.exceptionOrNull()?.message.orEmpty()
+    if (!msg.contains("HTTP 401")) return first
+    val refreshToken = byokStore.getBackendRefreshToken()
+    if (refreshToken.isBlank()) return first
+    val refreshed = serverClient.refreshTokenOnline(baseUrl, refreshToken, deviceId).getOrNull() ?: return first
+    val newAccess = refreshed.optString("access_token", "").trim()
+    val newRefresh = refreshed.optString("refresh_token", refreshToken).trim()
+    if (newAccess.isBlank()) return first
+    byokStore.updateBackendTokens(newAccess, newRefresh)
+    return call(newAccess)
+  }
+
+  suspend fun unlinkBackendSession() {
+    byokStore.clearBackendSession()
+    prefs.clearVerifiedLicenseEnvelope()
+    proEntitlementCache = null
+  }
+
+  suspend fun transferLicenseToThisDevice(session: AuthSessionState): Result<Unit> {
+    val s = prefs.settingsFlow.first()
+    val baseUrl = s.backendUrl.trim().trimEnd('/')
+    val accessToken = byokStore.getBackendAccessToken()
+    val deviceSecret = byokStore.getBackendDeviceSecret()
+    if (baseUrl.isBlank() || accessToken.isBlank()) {
+      return Result.failure(IllegalStateException("Vui lòng liên kết tài khoản Backend trước khi chuyển thiết bị."))
+    }
+    val res = withBackendAutoRefresh(baseUrl, accessToken, deviceSecret) { tok ->
+      serverClient.transferLicenseOnline(baseUrl, tok, deviceSecret.ifBlank { null }, deviceId)
+    }
+    val json = res.getOrElse { return Result.failure(it) }
+    val envObj = json.optJSONObject("license_envelope")
+    if (envObj != null) {
+      applyBackendLicenseEnvelope(envObj, baseUrl, accessToken, deviceSecret)
+    }
+    audit(session.username, "license.device_bind", deviceId, "Synced device transfer from backend", "INFO")
     return Result.success(Unit)
   }
 
   suspend fun refreshOfflineGrace(session: AuthSessionState): Result<Unit> {
-    val lic = db.licenseDao().getActiveLicenseForUser(session.userId) ?: return Result.success(Unit)
-    val now = System.currentTimeMillis()
-    val maxCeiling = lic.activatedAt + Ed25519Verifier.MAX_OFFLINE_GRACE_MS
-    if (now > maxCeiling && lic.planCode != PlanType.FREE.code) {
-      audit(session.username, "license.offline_grace_expired", lic.planCode, "Cannot extend offline grace past 7-day ceiling without server verification", "WARN")
-      return Result.failure(IllegalStateException("Đã hết hạn ngoại tuyến 7 ngày. Vui lòng kết nối máy chủ để xác thực lại."))
-    }
-    val plan = db.licenseDao().findPlan(lic.planCode)
-    val graceHours = (plan?.offlineGraceHours ?: 168).coerceAtMost(168)
-    val graceUntil = minOf(now + graceHours * 3_600_000L, maxCeiling)
-    val payload = licensePayload(lic.userId, lic.planCode, lic.deviceId, lic.expiresAt, graceUntil, lic.boundDeviceHashesCsv)
-    db.licenseDao().updateLicense(
-      lic.copy(
-        lastVerifiedAt = now,
-        offlineGraceUntil = graceUntil,
-        signatureHmac = CryptoVault.signLicensePayload(payload),
-      )
-    )
-    proEntitlementCache = null
-    return Result.success(Unit)
+    return syncLicenseFromBackend(session.userId).map { }
   }
 
   suspend fun adminResetDeviceBinding(actor: AuthSessionState, targetUserId: Long): Result<Unit> {
@@ -574,14 +784,16 @@ class VuzRepository(private val context: Context) {
     targetUserId: Long,
     planCode: String?,
   ): Result<Unit> {
-    if (!hasPerm(actor, AdminPermission.LICENSES_MANAGE)) return denied(actor, "license.manage")
-    if (planCode == null) {
-      db.licenseDao().revokeActiveForUser(targetUserId)
-      audit(actor.username, "license.revoke", "user:$targetUserId", "Revoked active license", "WARN")
-    } else {
-      grantLicenseInternal(targetUserId, planCode, actor.username)
-    }
-    return Result.success(Unit)
+    audit(
+      actor.username,
+      "license.local_grant_blocked",
+      "user:$targetUserId",
+      "Blocked client-side license grant/revoke (${planCode ?: "REVOKE"}); must use signed Web Admin API",
+      "ALERT",
+    )
+    return Result.failure(
+      SecurityException("Không cho phép cấp/thu hồi Pro cục bộ; chỉ Backend ký Ed25519 mới có hiệu lực.")
+    )
   }
 
   suspend fun savePlan(actor: AuthSessionState, plan: LicensePlanEntity): Result<Unit> {
@@ -593,47 +805,50 @@ class VuzRepository(private val context: Context) {
 
   // ==================== PAYMENTS, CODES & LINK CAMPAIGNS ====================
   suspend fun generateActivationCode(actor: AuthSessionState, planCode: String, durationDays: Int): Result<String> {
-    if (!hasPerm(actor, AdminPermission.CODES_MANAGE)) return denied(actor, "codes.generate")
-    val rawCode = CryptoVault.generateActivationCode()
-    db.paymentDao().insertCode(
-      ActivationCodeEntity(
-        codeHash = CryptoVault.sha256Hex(rawCode),
-        codePreview = rawCode.take(8) + "••••" + rawCode.takeLast(4),
-        planCode = planCode,
-        durationDays = durationDays,
-        createdBy = actor.username,
-      )
+    audit(
+      actor.username,
+      "code.local_mint_blocked",
+      planCode,
+      "Blocked client-side activation code generation; use Backend Admin API",
+      "ALERT",
     )
-    audit(actor.username, "code.generate", planCode, "Days=$durationDays (${rawCode.take(8)}...)", "INFO")
-    return Result.success(rawCode)
+    return Result.failure(
+      SecurityException("Không cho phép tạo mã kích hoạt cục bộ; vui lòng tạo trên Web Admin Backend.")
+    )
   }
 
   suspend fun redeemActivationCode(session: AuthSessionState, rawCode: String): Result<String> {
     val normalized = rawCode.trim().uppercase()
-    val code = db.paymentDao().findCode(CryptoVault.sha256Hex(normalized))
-      ?: return Result.failure(IllegalArgumentException("Mã kích hoạt không tồn tại."))
-    if (code.isRevoked || code.usedBy != null) {
-      audit(session.username, "code.redeem_duplicate", code.codePreview, "Attempted reused/revoked code", "WARN")
-      return Result.failure(IllegalStateException("Mã kích hoạt đã được sử dụng hoặc bị thu hồi."))
+    if (normalized.isBlank()) {
+      return Result.failure(IllegalArgumentException("Vui lòng nhập mã kích hoạt."))
     }
-    db.paymentDao().updateCode(code.copy(usedBy = session.username, usedAt = System.currentTimeMillis()))
-    grantLicenseInternal(session.userId, code.planCode, "code:${code.codePreview}", overrideDays = code.durationDays)
-    db.paymentDao().insertPayment(
-      PaymentRequestEntity(
-        userId = session.userId,
-        username = session.username,
-        planCode = code.planCode,
-        amountVnd = 0L,
-        method = "ACTIVATION_CODE",
-        transferRef = code.codePreview,
-        status = "APPROVED",
-        note = "Redeemed activation code",
-        resolvedBy = "system",
-        resolvedAt = System.currentTimeMillis(),
+    val baseUrl = prefs.settingsFlow.first().backendUrl.trim().trimEnd('/')
+    val accessToken = byokStore.getBackendAccessToken()
+    val deviceSecret = byokStore.getBackendDeviceSecret()
+    if (baseUrl.isBlank() || accessToken.isBlank()) {
+      audit(
+        session.username,
+        "code.offline_redeem_blocked",
+        normalized.take(8),
+        "Blocked offline activation code redemption without linked backend session",
+        "ALERT",
       )
-    )
-    audit(session.username, "code.redeem", code.planCode, code.codePreview, "INFO")
-    return Result.success("Kích hoạt thành công gói ${code.planCode}!")
+      return Result.failure(
+        SecurityException("Không hỗ trợ kích hoạt mã ngoại tuyến; vui lòng kết nối tài khoản Backend để xác thực trực tuyến.")
+      )
+    }
+
+    val redeemRes = withBackendAutoRefresh(baseUrl, accessToken, deviceSecret) { tok ->
+      serverClient.redeemCodeOnline(baseUrl, tok, deviceSecret.ifBlank { null }, deviceId, normalized)
+    }
+    val json = redeemRes.getOrElse { return Result.failure(it) }
+    val latestAccess = byokStore.getBackendAccessToken().ifBlank { accessToken }
+    json.optJSONObject("license_envelope")?.let { envObj ->
+      applyBackendLicenseEnvelope(envObj, baseUrl, latestAccess, deviceSecret)
+    }
+    val planCode = json.optString("plan_code", PlanType.MONTHLY.code)
+    audit(session.username, "code.redeem_online", planCode, normalized.take(8) + "••••", "INFO")
+    return Result.success("Kích hoạt thành công gói $planCode qua Backend!")
   }
 
   suspend fun submitBankTransferRequest(session: AuthSessionState, planCode: String): Result<PaymentRequestEntity> =
@@ -647,6 +862,36 @@ class VuzRepository(private val context: Context) {
     val plan = db.licenseDao().findPlan(planCode)
       ?: return Result.failure(IllegalArgumentException("Gói không tồn tại."))
     val normMethod = if (method.uppercase() == "MOMO") "MOMO" else "BANK_TRANSFER"
+
+    val s = prefs.settingsFlow.first()
+    val baseUrl = s.backendUrl.trim().trimEnd('/')
+    val accessToken = byokStore.getBackendAccessToken()
+    val deviceSecret = byokStore.getBackendDeviceSecret()
+
+    if (baseUrl.isNotBlank() && accessToken.isNotBlank()) {
+      val serverRes = withBackendAutoRefresh(baseUrl, accessToken, deviceSecret) { tok ->
+        serverClient.submitPaymentRequest(baseUrl, tok, deviceSecret.ifBlank { null }, deviceId, plan.code, normMethod)
+      }
+      if (serverRes.isSuccess) {
+        val j = serverRes.getOrThrow()
+        val ref = j.optString("transfer_ref", "").trim()
+        val req = PaymentRequestEntity(
+          userId = session.userId,
+          username = session.username,
+          planCode = j.optString("plan_code", plan.code),
+          amountVnd = j.optLong("amount_vnd", plan.priceVnd),
+          method = j.optString("method", normMethod),
+          transferRef = ref,
+          status = j.optString("status", "PENDING"),
+          note = j.optString("note", "Pending Web Admin"),
+          createdAt = j.optLong("created_at", System.currentTimeMillis()),
+        )
+        val id = db.paymentDao().insertPayment(req)
+        audit(session.username, "payment.request_online", ref, "Method=$normMethod, Plan=${plan.code}", "INFO")
+        return Result.success(req.copy(id = id))
+      }
+    }
+
     val prefix = if (normMethod == "MOMO") "MOMO" else "VUZ"
     val ref = "$prefix-${session.username.uppercase().take(6)}-${CryptoVault.generateToken(3).uppercase().take(5)}"
     val note = if (normMethod == "MOMO") {
@@ -734,10 +979,10 @@ class VuzRepository(private val context: Context) {
       return ToolExecutionResult(toolId, false, "Công cụ đã bị quản trị viên tạm tắt.")
     }
     val lic = evaluateLicense(session.userId)
-    if (def.minTier != PlanType.FREE && !isProFeatureUnlocked(session.userId) && session.role == UserRole.USER) {
+    if (def.minTier != PlanType.FREE && !isProFeatureUnlocked(session.userId)) {
       return ToolExecutionResult(toolId, false, "Công cụ thuộc gói Kim Vũ Pro (${def.minTier.code}). Nâng cấp Pro để mở khóa.")
     }
-    if (def.category !in lic.allowedCategories && session.role == UserRole.USER) {
+    if (def.category !in lic.allowedCategories) {
       return ToolExecutionResult(toolId, false, "Gói hiện tại (${lic.planCode}) không bao gồm nhóm ${def.category.labelVi}.")
     }
 
@@ -1184,8 +1429,8 @@ class VuzRepository(private val context: Context) {
       .map { it.role to it.content }
 
     val lic = evaluateLicense(session.userId)
-    val isProUser = (lic.planCode != PlanType.FREE.code && lic.isActive) || session.role != UserRole.USER
-    val allowedTools = ToolDefinitions.allTools.filter { it.aiCallable && (it.category in lic.allowedCategories || session.role != UserRole.USER) }
+    val isProUser = lic.planCode != PlanType.FREE.code && lic.isActive
+    val allowedTools = ToolDefinitions.allTools.filter { it.aiCallable && it.category in lic.allowedCategories }
 
     suspend fun runConfig(cfg: AiKeyConfigEntity): AiCompletionResponse {
       val provider = AiProvider.fromId(cfg.providerId)
@@ -1972,8 +2217,22 @@ class VuzRepository(private val context: Context) {
   }
 
   suspend fun audit(actor: String, action: String, target: String, details: String, severity: String) {
+    val prevHash = db.systemDao().getLatestAuditLog()?.hash?.takeIf { it.isNotBlank() }
+      ?: com.example.tools.AgentModeEngine.GENESIS_HASH
+    val ts = System.currentTimeMillis()
+    val canonical = com.example.tools.AgentModeEngine.canonicalAuditData(ts, actor, action, target, details)
+    val hash = com.example.tools.AgentModeEngine.computeChainedHash(prevHash, canonical)
     db.systemDao().insertAudit(
-      AuditLogEntity(actor = actor, action = action, target = target, details = details, severity = severity)
+      AuditLogEntity(
+        timestamp = ts,
+        actor = actor,
+        action = action,
+        target = target,
+        details = details,
+        severity = severity,
+        prevHash = prevHash,
+        hash = hash,
+      )
     )
   }
 }

@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import com.example.security.CryptoVault
 import com.example.security.Ed25519Verifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,11 +25,15 @@ import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import java.io.File
 import java.net.URI
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Collections
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 enum class PrivilegeTier(val labelVi: String, val labelEn: String) {
   NON_ROOT_STANDARD("Non-Root Chuẩn", "Non-Root Standard"),
@@ -97,6 +102,13 @@ data class TermuxExecState(
   val updatedAtMs: Long = 0L,
 )
 
+data class BridgeDeepLinkRequest(
+  val action: String,
+  val target: String = "",
+  val summary: String = "",
+  val timestampMs: Long,
+)
+
 object PrivilegeAndTermuxBridge {
 
   const val PERMISSION_TERMUX_RUN_COMMAND = "com.termux.permission.RUN_COMMAND"
@@ -106,6 +118,19 @@ object PrivilegeAndTermuxBridge {
   const val DEFAULT_TIMEOUT_SEC = 15
   const val MAX_TIMEOUT_SEC = 60
   private const val MAX_DEEP_LINK_PAYLOAD_LEN = 4096
+  private const val MAX_DEEP_LINK_AGE_MS = 15L * 60_000L
+
+  val ALLOWED_BRIDGE_ACTIONS = setOf(
+    "open_termux_doctor",
+    "open_network_doctor",
+    "termux_diagnostics",
+  )
+
+  private val forbiddenBridgePayloadKeys = setOf(
+    "command", "cmd", "script", "url", "uri", "path", "file", "exec", "shell", "args",
+  )
+
+  private val allowedTargetRegex = Regex("^[a-zA-Z0-9._-]{0,64}$")
 
   private val allowedTermuxExecutables = setOf(
     "/data/data/com.termux/files/usr/bin/bash",
@@ -289,9 +314,10 @@ object PrivilegeAndTermuxBridge {
 
     if (healthOk) {
       runCatching {
+        val devId = CryptoVault.computeDeviceId(context)
         val docReq = Request.Builder()
           .url("$baseUrl/api/termux/doctor")
-          .apply { if (localSessionToken.isNotBlank()) header("X-Vuz-Session-Token", localSessionToken.trim()) }
+          .withLocalBridgeAuth(localSessionToken, "GET", "/api/termux/doctor", ByteArray(0), devId)
           .get()
           .build()
         localHttpClient.newCall(docReq).execute().use { resp ->
@@ -505,11 +531,13 @@ object PrivilegeAndTermuxBridge {
     val clampedTimeout = timeoutSec.coerceIn(1, MAX_TIMEOUT_SEC)
 
     try {
-      // Priority 1: Local Server (127.0.0.1) with Session Token + SSE
+      // Priority 1: Local Server (127.0.0.1) with Session Token + HMAC Anti-Replay + SSE
       val baseUrl = if (isLocalLoopbackUrl(localServerUrl)) localServerUrl.trimEnd('/') else DEFAULT_LOCAL_SERVER_URL
+      val devId = CryptoVault.computeDeviceId(context)
       val serverRes = tryExecuteViaLocalServerSse(
         baseUrl = baseUrl,
         sessionToken = localSessionToken,
+        deviceId = devId,
         command = cleanCmd,
         timeoutSec = clampedTimeout,
       )
@@ -553,6 +581,7 @@ object PrivilegeAndTermuxBridge {
   private fun tryExecuteViaLocalServerSse(
     baseUrl: String,
     sessionToken: String,
+    deviceId: String,
     command: String,
     timeoutSec: Int,
   ): TermuxExecState? {
@@ -561,11 +590,12 @@ object PrivilegeAndTermuxBridge {
       put("timeout_sec", timeoutSec)
       put("max_output_bytes", MAX_OUTPUT_CHARS)
     }.toString()
+    val payloadBytes = payload.toByteArray(StandardCharsets.UTF_8)
 
     val startReq = Request.Builder()
       .url("$baseUrl/api/termux/exec")
-      .apply { if (sessionToken.isNotBlank()) header("X-Vuz-Session-Token", sessionToken.trim()) }
-      .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+      .withLocalBridgeAuth(sessionToken, "POST", "/api/termux/exec", payloadBytes, deviceId)
+      .post(payloadBytes.toRequestBody("application/json; charset=utf-8".toMediaType()))
       .build()
 
     val startResp = runCatching { localHttpClient.newCall(startReq).execute() }.getOrNull() ?: return null
@@ -608,7 +638,7 @@ object PrivilegeAndTermuxBridge {
 
       val sseReq = Request.Builder()
         .url("$baseUrl/api/termux/exec/stream?job_id=$jobId")
-        .apply { if (sessionToken.isNotBlank()) header("X-Vuz-Session-Token", sessionToken.trim()) }
+        .withLocalBridgeAuth(sessionToken, "GET", "/api/termux/exec/stream", ByteArray(0), deviceId)
         .header("Accept", "text/event-stream")
         .get()
         .build()
@@ -685,16 +715,18 @@ object PrivilegeAndTermuxBridge {
   fun stopActiveExecution(
     localServerUrl: String = DEFAULT_LOCAL_SERVER_URL,
     localSessionToken: String = "",
+    deviceId: String = "ANDROID",
   ) {
     stopRequested.set(true)
     activeHttpCall?.cancel()
     val jobId = activeLocalJobId
     if (!jobId.isNullOrBlank() && isLocalLoopbackUrl(localServerUrl)) {
       val baseUrl = localServerUrl.trimEnd('/')
+      val bodyBytes = JSONObject().put("job_id", jobId).toString().toByteArray(StandardCharsets.UTF_8)
       val req = Request.Builder()
         .url("$baseUrl/api/termux/stop")
-        .apply { if (localSessionToken.isNotBlank()) header("X-Vuz-Session-Token", localSessionToken.trim()) }
-        .post(JSONObject().put("job_id", jobId).toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+        .withLocalBridgeAuth(localSessionToken, "POST", "/api/termux/stop", bodyBytes, deviceId)
+        .post(bodyBytes.toRequestBody("application/json; charset=utf-8".toMediaType()))
         .build()
       runCatching { localHttpClient.newCall(req).execute().close() }
     }
@@ -704,6 +736,32 @@ object PrivilegeAndTermuxBridge {
       statusMessage = "Đã dừng theo yêu cầu người dùng",
       updatedAtMs = System.currentTimeMillis(),
     )
+  }
+
+  private fun Request.Builder.withLocalBridgeAuth(
+    sessionToken: String,
+    method: String,
+    path: String,
+    bodyBytes: ByteArray,
+    deviceId: String,
+  ): Request.Builder {
+    val tok = sessionToken.trim()
+    if (tok.isEmpty()) return this
+    val ts = (System.currentTimeMillis() / 1000L).toString()
+    val nonceBytes = ByteArray(12).also { rng.nextBytes(it) }
+    val nonce = nonceBytes.joinToString("") { "%02x".format(it) }
+    val bodySha = MessageDigest.getInstance("SHA-256").digest(bodyBytes).joinToString("") { "%02x".format(it) }
+    val canonical = "${method.uppercase()}\n$path\n$ts\n$nonce\n$bodySha"
+    val mac = Mac.getInstance("HmacSHA256").apply {
+      init(SecretKeySpec(tok.toByteArray(StandardCharsets.UTF_8), "HmacSHA256"))
+    }
+    val sig = mac.doFinal(canonical.toByteArray(StandardCharsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    header("X-Vuz-Session-Token", tok)
+    header("X-Vuz-Device-Id", deviceId.ifBlank { "ANDROID" })
+    header("X-Vuz-Timestamp", ts)
+    header("X-Vuz-Nonce", nonce)
+    header("X-Vuz-Signature", sig)
+    return this
   }
 
   private fun appendCapped(sb: StringBuilder, chunk: String): Boolean {
@@ -822,25 +880,62 @@ object PrivilegeAndTermuxBridge {
   }
 
   /**
-   * Parses and validates incoming vuztool://bridge?payload=... deep links as UNTRUSTED input.
-   * Rejects oversized, malformed, or stale payloads and strips control/ANSI characters.
+   * Parses and strictly validates incoming vuztool://bridge?payload=... BROWSABLE deep links.
+   * Rejects extra parameters, double encoding, forbidden keys (command/url/path/...),
+   * non-allowlisted actions, shell metacharacters, stale timestamps (>15m), and path traversal.
    */
-  fun parseBridgeDeepLink(uri: Uri?): String? {
+  fun parseBridgeDeepLinkRequest(
+    uri: Uri?,
+    nowMs: Long = System.currentTimeMillis(),
+  ): BridgeDeepLinkRequest? {
     if (uri == null || uri.scheme != "vuztool" || uri.host != "bridge") return null
+    val encodedQuery = uri.encodedQuery.orEmpty()
+    if (encodedQuery.contains("%25", ignoreCase = true)) return null
+    val paramNames = runCatching { uri.queryParameterNames }.getOrNull() ?: return null
+    if (paramNames != setOf("payload")) return null
+
     val raw = uri.getQueryParameter("payload") ?: return null
-    if (raw.length > MAX_DEEP_LINK_PAYLOAD_LEN) return null
+    if (raw.isBlank() || raw.length > MAX_DEEP_LINK_PAYLOAD_LEN) return null
+
     return runCatching {
-      val decoded = String(Ed25519Verifier.decodeBase64Url(raw), Charsets.UTF_8)
+      val decoded = String(Ed25519Verifier.decodeBase64Url(raw), StandardCharsets.UTF_8)
       if (decoded.length > MAX_DEEP_LINK_PAYLOAD_LEN) return null
       val json = JSONObject(decoded)
-      val action = sanitizeUntrustedText(json.optString("action", "")).take(64)
-      if (action.isBlank()) return null
+
+      for (forbidden in forbiddenBridgePayloadKeys) {
+        if (json.has(forbidden)) return null
+      }
+
+      val action = sanitizeUntrustedText(json.optString("action", ""))
+      if (action !in ALLOWED_BRIDGE_ACTIONS) return null
+
       val ts = json.optLong("ts", 0L)
-      val now = System.currentTimeMillis()
-      if (ts > 0L && kotlin.math.abs(now - ts) > 86_400_000L) return null
-      val summary = sanitizeUntrustedText(json.optString("summary", "")).take(240)
-      if (summary.isNotBlank()) "$action: $summary" else action
+      if (ts <= 0L || kotlin.math.abs(nowMs - ts) > MAX_DEEP_LINK_AGE_MS) return null
+
+      val target = sanitizeUntrustedText(json.optString("target", ""))
+      if (!allowedTargetRegex.matches(target) || target.contains("..")) return null
+
+      val rawSummary = json.optString("summary", "")
+      val lowerSummary = rawSummary.lowercase()
+      val dangerousSummaryMarkers = listOf(
+        "&&", "||", ";", "|", "`", "$(", "\${",
+        "http://", "https://", "/etc/", "/sdcard/", "/data/", "~/", "..",
+      )
+      if (dangerousSummaryMarkers.any { lowerSummary.contains(it) }) return null
+      val summary = sanitizeUntrustedText(rawSummary).take(240)
+
+      BridgeDeepLinkRequest(
+        action = action,
+        target = target,
+        summary = summary,
+        timestampMs = ts,
+      )
     }.getOrNull()
+  }
+
+  fun parseBridgeDeepLink(uri: Uri?): String? {
+    val req = parseBridgeDeepLinkRequest(uri) ?: return null
+    return if (req.summary.isNotBlank()) "${req.action}: ${req.summary}" else req.action
   }
 
   private fun sanitizeUntrustedText(input: String): String {

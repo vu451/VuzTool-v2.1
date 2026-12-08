@@ -12,6 +12,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import java.io.ByteArrayInputStream
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -60,6 +62,11 @@ class ShareTargetTest {
     val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
     val u1 = Uri.parse("content://media/external/images/1")
     val u2 = Uri.parse("content://media/external/images/2")
+    val pngHeader = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D)
+    val shadowCr = Shadows.shadowOf(ctx.contentResolver)
+    shadowCr.registerInputStream(u1, ByteArrayInputStream(pngHeader))
+    shadowCr.registerInputStream(u2, ByteArrayInputStream(pngHeader))
+
     val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
       type = "image/png"
       putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(u1, u2))

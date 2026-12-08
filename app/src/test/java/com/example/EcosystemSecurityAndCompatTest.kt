@@ -96,10 +96,11 @@ class EcosystemSecurityAndCompatTest {
     val snap = PrivilegeAndTermuxBridge.inspectPrivileges(ctx)
     assertEquals(PrivilegeTier.NON_ROOT_STANDARD, snap.activeTier)
 
-    // Verify bridge deep-link parser works round-trip
-    val b64 = Base64.getUrlEncoder().withoutPadding().encodeToString("{\"action\":\"diag\"}".toByteArray())
+    // Verify hardened bridge deep-link parser works round-trip for allowlisted action + fresh ts
+    val b64 = Base64.getUrlEncoder().withoutPadding()
+      .encodeToString("""{"action":"termux_diagnostics","ts":${System.currentTimeMillis()}}""".toByteArray())
     val parsed = PrivilegeAndTermuxBridge.parseBridgeDeepLink(Uri.parse("vuztool://bridge?payload=$b64"))
-    assertEquals("diag", parsed)
+    assertEquals("termux_diagnostics", parsed)
 
     // Verify FileProvider and Services exist in Manifest package manager
     val pm = ctx.packageManager

@@ -47,7 +47,13 @@ class HttpError(Exception):
 
 
 class VuzBackendApp:
-    def __init__(self, data_dir: Path, web_dir: Optional[Path] = None, require_local_token: bool = False):
+    def __init__(
+        self,
+        data_dir: Path,
+        web_dir: Optional[Path] = None,
+        require_local_token: bool = False,
+        local_token_ttl_sec: int = 86400,
+    ):
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db = Database(self.data_dir / "vuz_backend.db")
@@ -58,6 +64,9 @@ class VuzBackendApp:
         self.web_dir = web_dir or (Path(__file__).resolve().parent.parent / "web")
         self.require_local_token = require_local_token or os.environ.get("VUZ_REQUIRE_LOCAL_TOKEN", "") == "1"
         self.local_session_token = os.environ.get("VUZ_LOCAL_TOKEN", "").strip() or secrets.token_urlsafe(32)
+        self.local_token_ttl_sec = max(1, int(local_token_ttl_sec))
+        self.local_token_issued_at = time.time()
+        self.local_token_expires_at = self.local_token_issued_at + self.local_token_ttl_sec
         if self.require_local_token:
             token_path = self.data_dir / "session.token"
             token_path.write_text(self.local_session_token, encoding="utf-8")
@@ -297,9 +306,52 @@ class VuzBackendApp:
     def _require_local_session_token(self, headers: Dict[str, str]) -> None:
         if not self.require_local_token:
             return
+        if time.time() > self.local_token_expires_at:
+            raise HttpError(401, "Local session token expired", "LOCAL_TOKEN_EXPIRED")
         provided = (headers.get("x-vuz-session-token") or "").strip()
         if not provided or not hmac.compare_digest(provided, self.local_session_token):
             raise HttpError(401, "Missing or invalid X-Vuz-Session-Token", "LOCAL_TOKEN_REQUIRED")
+
+    def _require_local_bridge_security(
+        self,
+        headers: Dict[str, str],
+        method: str,
+        path: str,
+        body: bytes,
+        client_ip: str,
+    ) -> None:
+        if client_ip not in ("127.0.0.1", "::1", "localhost"):
+            raise HttpError(403, "Localhost only", "LOCALHOST_ONLY")
+        if headers.get("origin", "").strip():
+            raise HttpError(403, "Browser Origin forbidden on local Termux bridge", "ORIGIN_BLOCKED")
+        if not self.limiter.allow(f"termux_local:{client_ip}", max_requests=60, window_seconds=60):
+            raise HttpError(429, "Rate limit exceeded for local Termux bridge", "RATE_LIMITED")
+        if time.time() > self.local_token_expires_at:
+            raise HttpError(401, "Local session token expired", "LOCAL_TOKEN_EXPIRED")
+        provided_tok = (headers.get("x-vuz-session-token") or "").strip()
+        if not provided_tok or not hmac.compare_digest(provided_tok, self.local_session_token):
+            raise HttpError(401, "Missing or invalid X-Vuz-Session-Token", "LOCAL_TOKEN_REQUIRED")
+        dev_id = (headers.get("x-vuz-device-id") or "").strip()
+        if not dev_id or len(dev_id) > 128:
+            raise HttpError(401, "Missing or invalid X-Vuz-Device-Id", "DEVICE_ID_REQUIRED")
+        ts_s = (headers.get("x-vuz-timestamp") or "").strip()
+        nonce = (headers.get("x-vuz-nonce") or "").strip()
+        sig = (headers.get("x-vuz-signature") or "").strip()
+        if not (ts_s and nonce and sig):
+            raise HttpError(401, "Missing X-Vuz-Timestamp / X-Vuz-Nonce / X-Vuz-Signature", "SIGNATURE_REQUIRED")
+        try:
+            ts_val = int(ts_s)
+        except ValueError:
+            raise HttpError(400, "Invalid X-Vuz-Timestamp", "INVALID_TIMESTAMP")
+        if abs(int(time.time()) - ts_val) > 60:
+            raise HttpError(401, "Request timestamp outside allowed ±60s window", "TIMESTAMP_SKEW")
+        if not self.db.check_and_store_nonce(f"local:{dev_id}:{nonce}", dev_id):
+            self.db.audit("termux_bridge", "security.replay_blocked", path, f"device={dev_id},nonce={nonce[:12]}", "ALERT")
+            raise HttpError(409, "Replay attack detected: duplicate nonce", "REPLAY_DETECTED")
+        expected = compute_request_hmac(self.local_session_token, method, path, ts_s, nonce, body)
+        if not hmac.compare_digest(expected, sig.lower()):
+            self.db.audit("termux_bridge", "security.hmac_mismatch", path, f"device={dev_id}", "ALERT")
+            raise HttpError(401, "Invalid HMAC request signature", "INVALID_SIGNATURE")
 
     # ==================== MAIN DISPATCH ====================
     def handle(
@@ -316,23 +368,20 @@ class VuzBackendApp:
         norm_headers = {k.lower(): v for k, v in headers.items()}
 
         try:
-            origin = norm_headers.get("origin", "").strip()
-            if origin and not self._is_allowed_local_origin(origin):
-                raise HttpError(403, "Cross-origin request blocked", "ORIGIN_BLOCKED")
+            if method.upper() == "OPTIONS":
+                raise HttpError(403, "CORS preflight disabled", "CORS_DISABLED")
 
-            if method == "OPTIONS":
-                allow_origin = origin if (origin and self._is_allowed_local_origin(origin)) else "http://127.0.0.1:8787"
-                return 204, {
-                    "Access-Control-Allow-Origin": allow_origin,
-                    "Vary": "Origin",
-                    "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
-                    "Access-Control-Allow-Headers": "Authorization,Content-Type,X-Vuz-Session-Token,X-Vuz-Timestamp,X-Vuz-Nonce,X-Vuz-Device-Id,X-Vuz-Signature,X-Bank-Signature",
-                }, b""
+            origin = norm_headers.get("origin", "").strip()
+            if origin and (path.startswith("/api/termux/") or not self._is_allowed_local_origin(origin)):
+                raise HttpError(403, "Cross-origin request blocked", "ORIGIN_BLOCKED")
 
             if not path.startswith("/api/"):
                 return self._serve_web(path)
 
-            self._require_local_session_token(norm_headers)
+            if path.startswith("/api/termux/"):
+                self._require_local_bridge_security(norm_headers, method.upper(), path, body, client_ip)
+            else:
+                self._require_local_session_token(norm_headers)
             return self._route_api(method.upper(), path, query, norm_headers, body, client_ip)
         except HttpError as he:
             return self._json_resp(he.status, {"ok": False, "error": he.message, "code": he.code})
@@ -812,13 +861,14 @@ class VuzBackendApp:
                 prefix = "MOMO" if pay_method == "MOMO" else "VUZ"
                 ref = f"{prefix}-{actor['username'][:6].upper()}-{secrets.token_hex(3).upper()}"
                 note = "Momo wallet payment — pending Web Admin verification" if pay_method == "MOMO" else "Awaiting statement reconciliation"
-                conn.execute(
+                cur = conn.execute(
                     """INSERT INTO payment_requests(user_id, username, plan_code, amount_vnd, method, transfer_ref, status, note, created_at)
                        VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)""",
                     (actor["user_id"], actor["username"], plan_code, int(plan["price_vnd"]), pay_method, ref, note, now_ms()),
                 )
+                pay_id = int(cur.lastrowid)
             vietqr_url = f"https://img.vietqr.io/image/VCB-1029384756-compact2.png?amount={plan['price_vnd']}&addInfo={urllib.parse.quote(ref)}"
-            return self._json_resp(201, {"ok": True, "method": pay_method, "transfer_ref": ref, "amount_vnd": int(plan["price_vnd"]), "vietqr_url": vietqr_url})
+            return self._json_resp(201, {"ok": True, "id": pay_id, "status": "PENDING", "method": pay_method, "transfer_ref": ref, "amount_vnd": int(plan["price_vnd"]), "vietqr_url": vietqr_url})
 
         if path == "/api/campaigns/claim" and method == "POST":
             data = self._parse_json(body)
@@ -931,18 +981,26 @@ class VuzBackendApp:
             if path == "/api/admin/users" and method == "GET":
                 self._require_perm(actor, "users.manage")
                 with self.db.connect() as conn:
-                    rows = [
-                        {
-                            "id": r["id"],
-                            "username": r["username"],
-                            "role": r["role"],
-                            "permissions": json.loads(r["permissions_json"] or "[]"),
-                            "is_locked": bool(r["is_locked"]),
-                            "failed_attempts": r["failed_attempts"],
-                            "created_at": r["created_at"],
-                        }
-                        for r in conn.execute("SELECT * FROM users ORDER BY id ASC").fetchall()
-                    ]
+                    rows = []
+                    for r in conn.execute("SELECT * FROM users ORDER BY id ASC").fetchall():
+                        lic = conn.execute(
+                            "SELECT plan_code, expires_at, transfer_count FROM user_licenses WHERE user_id=? AND is_revoked=0 ORDER BY id DESC LIMIT 1",
+                            (r["id"],),
+                        ).fetchone()
+                        rows.append(
+                            {
+                                "id": r["id"],
+                                "username": r["username"],
+                                "role": r["role"],
+                                "permissions": json.loads(r["permissions_json"] or "[]"),
+                                "is_locked": bool(r["is_locked"]),
+                                "failed_attempts": r["failed_attempts"],
+                                "plan_code": lic["plan_code"] if lic else "FREE",
+                                "license_expires_at": lic["expires_at"] if lic else None,
+                                "transfer_count": int(lic["transfer_count"]) if lic else 0,
+                                "created_at": r["created_at"],
+                            }
+                        )
                 return self._json_resp(200, {"ok": True, "users": rows})
 
             if path.startswith("/api/admin/users/") and method == "POST":
@@ -970,8 +1028,9 @@ class VuzBackendApp:
                     if action == "grant-plan":
                         self._require_perm(actor, "licenses.manage")
                         data = self._parse_json(body)
-                        self._grant_license(target_id, str(data.get("plan_code", "MONTHLY")).upper(), str(data.get("device_id", "")), actor["username"])
-                        return self._json_resp(200, {"ok": True})
+                        p_code = str(data.get("plan_code", "MONTHLY")).strip().upper() or "FREE"
+                        self._grant_license(target_id, p_code, str(data.get("device_id", "")), actor["username"])
+                        return self._json_resp(200, {"ok": True, "user_id": target_id, "plan_code": p_code})
                     if action in ("reset-device", "reset-devices"):
                         self._require_perm(actor, "licenses.manage")
                         with self.db.connect() as conn:
