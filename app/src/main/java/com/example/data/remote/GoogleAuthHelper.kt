@@ -5,7 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
-import android.util.Log
+import com.example.security.VuzLogger
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -128,7 +128,7 @@ object GoogleAuthHelper {
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      Log.d(TAG, "Silent auto sign-in skipped: ${e.message}")
+      VuzLogger.d(TAG, "Silent auto sign-in skipped: ${e.message}")
       null
     }
   }
@@ -161,7 +161,7 @@ object GoogleAuthHelper {
       (err is CancelledAuthException || errMsg.contains("reauth", ignoreCase = true) || errMsg.contains("[16]"))
 
     if (shouldClearAndTryOneTap) {
-      Log.w(TAG, "Clearing stale CredentialManager state and retrying One Tap after: $errMsg")
+      VuzLogger.w(TAG, "Clearing stale CredentialManager state and retrying One Tap after: $errMsg")
       runCatching { credentialManager.clearCredentialState(ClearCredentialStateRequest()) }
       val retryResult = executeCredentialRequest(
         credentialManager = credentialManager,
@@ -227,17 +227,17 @@ object GoogleAuthHelper {
         Result.failure(IllegalArgumentException("Loại thông tin xác thực không hợp lệ."))
       }
     } catch (e: GetCredentialCancellationException) {
-      Log.w(TAG, "Google Sign-In cancelled or dismissed: ${e.message}", e)
+      VuzLogger.w(TAG, "Google Sign-In cancelled or dismissed: ${e.message}", e)
       Result.failure(CancelledAuthException(e.message, signingSha1(activity)))
     } catch (e: NoCredentialException) {
-      Log.w(TAG, "No Google credential available: ${e.message}", e)
+      VuzLogger.w(TAG, "No Google credential available: ${e.message}", e)
       Result.failure(
         IllegalStateException(
           "Không tìm thấy tài khoản Google khả dụng trên máy (${e.message ?: "NoCredential"})."
         )
       )
     } catch (e: GetCredentialException) {
-      Log.e(TAG, "CredentialManager error (${e.type}): ${e.message}", e)
+      VuzLogger.e(TAG, "CredentialManager error (${e.type}): ${e.message}", e)
       val sha1 = signingSha1(activity)
       Result.failure(
         IllegalStateException(
@@ -248,7 +248,7 @@ object GoogleAuthHelper {
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      Log.e(TAG, "Google Sign-In failed", e)
+      VuzLogger.e(TAG, "Google Sign-In failed", e)
       Result.failure(e)
     }
   }
@@ -302,7 +302,7 @@ object GoogleAuthHelper {
         try {
           credentialManager.clearCredentialState(ClearCredentialStateRequest())
         } catch (e: Exception) {
-          Log.w(TAG, "Failed to clear credential state: ${e.message}")
+          VuzLogger.w(TAG, "Failed to clear credential state: ${e.message}")
         } finally {
           safeAuth()?.signOut()
           onComplete()

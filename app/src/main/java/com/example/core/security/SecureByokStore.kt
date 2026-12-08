@@ -67,6 +67,56 @@ class SecureByokStore(private val context: Context) {
     }
   }
 
+  suspend fun saveBackendSession(
+    username: String,
+    accessToken: String,
+    refreshToken: String,
+    deviceSecret: String,
+  ) {
+    context.byokSecureStore.edit { prefs ->
+      prefs[stringPreferencesKey("backend_username")] = username.trim()
+      prefs[stringPreferencesKey("backend_access_token")] = CryptoVault.encryptSecret(accessToken)
+      prefs[stringPreferencesKey("backend_refresh_token")] = CryptoVault.encryptSecret(refreshToken)
+      if (deviceSecret.isNotBlank()) {
+        prefs[stringPreferencesKey("backend_device_secret")] = CryptoVault.encryptSecret(deviceSecret)
+      }
+    }
+  }
+
+  suspend fun updateBackendTokens(accessToken: String, refreshToken: String) {
+    context.byokSecureStore.edit { prefs ->
+      prefs[stringPreferencesKey("backend_access_token")] = CryptoVault.encryptSecret(accessToken)
+      prefs[stringPreferencesKey("backend_refresh_token")] = CryptoVault.encryptSecret(refreshToken)
+    }
+  }
+
+  suspend fun getBackendUsername(): String =
+    context.byokSecureStore.data.first()[stringPreferencesKey("backend_username")].orEmpty()
+
+  suspend fun getBackendAccessToken(): String {
+    val enc = context.byokSecureStore.data.first()[stringPreferencesKey("backend_access_token")].orEmpty()
+    return if (enc.isBlank()) "" else CryptoVault.decryptSecret(enc)
+  }
+
+  suspend fun getBackendRefreshToken(): String {
+    val enc = context.byokSecureStore.data.first()[stringPreferencesKey("backend_refresh_token")].orEmpty()
+    return if (enc.isBlank()) "" else CryptoVault.decryptSecret(enc)
+  }
+
+  suspend fun getBackendDeviceSecret(): String {
+    val enc = context.byokSecureStore.data.first()[stringPreferencesKey("backend_device_secret")].orEmpty()
+    return if (enc.isBlank()) "" else CryptoVault.decryptSecret(enc)
+  }
+
+  suspend fun clearBackendSession() {
+    context.byokSecureStore.edit { prefs ->
+      prefs.remove(stringPreferencesKey("backend_username"))
+      prefs.remove(stringPreferencesKey("backend_access_token"))
+      prefs.remove(stringPreferencesKey("backend_refresh_token"))
+      prefs.remove(stringPreferencesKey("backend_device_secret"))
+    }
+  }
+
   suspend fun clearAll() {
     context.byokSecureStore.edit { it.clear() }
   }

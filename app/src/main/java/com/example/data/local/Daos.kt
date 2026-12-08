@@ -111,6 +111,9 @@ interface PaymentDao {
   @Query("SELECT * FROM payment_requests WHERE userId = :userId ORDER BY createdAt DESC")
   fun observeUserPayments(userId: Long): Flow<List<PaymentRequestEntity>>
 
+  @Query("SELECT * FROM payment_requests WHERE transferRef = :ref LIMIT 1")
+  suspend fun findByTransferRef(ref: String): PaymentRequestEntity?
+
   @Query("SELECT * FROM payment_requests WHERE userId = :userId AND campaignId = :campaignId AND createdAt > :sinceMs LIMIT 1")
   suspend fun findRecentCampaignClaim(userId: Long, campaignId: Long, sinceMs: Long): PaymentRequestEntity?
 
@@ -269,6 +272,15 @@ interface SystemDao {
 
   @Query("SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT 300")
   fun observeAuditLogs(): Flow<List<AuditLogEntity>>
+
+  @Query("SELECT * FROM audit_logs ORDER BY id DESC LIMIT 1")
+  suspend fun getLatestAuditLog(): AuditLogEntity?
+
+  @Query("SELECT * FROM audit_logs WHERE timestamp >= :sinceMs ORDER BY id ASC")
+  suspend fun getAuditLogsSince(sinceMs: Long): List<AuditLogEntity>
+
+  @Query("SELECT * FROM audit_logs ORDER BY id ASC LIMIT :limit")
+  suspend fun getAuditLogsOrdered(limit: Int = 200): List<AuditLogEntity>
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertAudit(log: AuditLogEntity)

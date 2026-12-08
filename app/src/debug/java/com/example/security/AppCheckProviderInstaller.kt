@@ -2,7 +2,6 @@ package com.example.security
 
 import android.content.Context
 import android.content.Intent
-import android.util.Log
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
@@ -23,11 +22,11 @@ internal fun installPlatformAppCheckProvider(context: Context, intent: Intent?) 
     prefs.edit()
       .putString(DEBUG_SECRET_KEY, debugToken)
       .commit()
-    Log.d(TAG, "App Check debug secret configured.")
+    VuzLogger.d(TAG, "App Check debug secret configured.")
   }
 
   FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
     DebugAppCheckProviderFactory.getInstance()
   )
-  Log.d(TAG, "DebugAppCheckProviderFactory installed (debug build only).")
+  VuzLogger.d(TAG, "DebugAppCheckProviderFactory installed (debug build only).")
 }

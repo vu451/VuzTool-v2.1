@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.model.AppLanguage
 import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonBadge
@@ -30,7 +31,8 @@ enum class LegalTab(val labelVi: String, val labelEn: String) {
   SUPPORT("Hỗ trợ", "Support"),
 }
 
-const val KIM_VU_SUPPORT_EMAIL = "lykimvu5@gmail.com"
+val KIM_VU_SUPPORT_EMAIL: String
+  get() = BuildConfig.SUPPORT_EMAIL.ifBlank { "support@vuztool.example" }
 
 @Composable
 fun LegalAndSupportDialog(

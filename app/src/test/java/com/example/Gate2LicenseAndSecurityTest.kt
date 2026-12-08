@@ -163,4 +163,139 @@ class Gate2LicenseAndSecurityTest {
     assertEquals(PlanType.FREE.code, downgraded.planCode)
     assertFalse(repo.isProFeatureUnlocked(session.userId))
   }
+
+  @Test
+  fun repository_syncsProApproval_paymentStatus_andRevocation_viaSignedEd25519Envelope() = runBlocking {
+    val keyPair = Ed25519Sign.KeyPair.newKeyPair()
+    val signer = Ed25519Sign(keyPair.privateKey)
+    val pubHex = bytesToHex(keyPair.publicKey)
+
+    fun signedEnvelope(planCode: String, hashes: List<String>, expiresAt: Long?): JSONObject {
+      val now = System.currentTimeMillis()
+      val payloadBytes = JSONObject().apply {
+        put("plan_code", planCode)
+        put("device_id", if (hashes.isEmpty()) "UNBOUND" else "ANDROID-DEV")
+        put("device_hashes", JSONArray(hashes))
+        put("issued_at", now)
+        if (expiresAt != null) put("expires_at", expiresAt) else put("expires_at", JSONObject.NULL)
+        put("offline_grace_until", now + Ed25519Verifier.MAX_OFFLINE_GRACE_MS)
+      }.toString().toByteArray(StandardCharsets.UTF_8)
+      return JSONObject().apply {
+        put("payload_b64", b64Url(payloadBytes))
+        put("signature_ed25519_b64", b64Url(signer.sign(payloadBytes)))
+        put("public_key_hex", pubHex)
+      }
+    }
+
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    val repo = VuzRepository(ctx)
+    repo.initialize()
+    val (session, _) = repo.registerFreeUser("sync_tester", "KimVu@2026#Safe").getOrThrow()
+
+    val server = okhttp3.mockwebserver.MockWebServer()
+    var currentPlan = "FREE"
+    var currentPaymentStatus = "PENDING"
+    var boundHashes = mutableListOf(repo.deviceHash)
+
+    server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+      override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+        val path = request.path ?: "/"
+        val respJson = when {
+          path == "/api/health" -> JSONObject().apply {
+            put("ok", true)
+            put("service", "vuz-unified-backend")
+            put("ed25519_public_key_hex", pubHex)
+          }
+          path == "/api/auth/login" -> JSONObject().apply {
+            put("ok", true)
+            put("access_token", "jwt-access-1")
+            put("refresh_token", "vuzrt-refresh-1")
+            put("device_hmac_secret", "sec-hmac-1")
+            put("user", JSONObject().put("id", 7).put("username", "sync_tester").put("role", "user"))
+            put("license_envelope", signedEnvelope(currentPlan, boundHashes, null))
+          }
+          path == "/api/plans" -> JSONObject().put("ok", true).put("plans", JSONArray())
+          path == "/api/payments/request" -> JSONObject().apply {
+            put("ok", true)
+            put("id", 99)
+            put("plan_code", "MONTHLY")
+            put("method", "BANK_TRANSFER")
+            put("transfer_ref", "VUZ-SYNC-8899")
+            put("amount_vnd", 79000)
+            put("status", currentPaymentStatus)
+            put("note", "Pending Web Admin")
+            put("created_at", System.currentTimeMillis())
+          }
+          path == "/api/license/transfer" -> {
+            if (repo.deviceHash !in boundHashes) boundHashes.add(repo.deviceHash)
+            val exp = if (currentPlan == "FREE") null else System.currentTimeMillis() + 30L * 86_400_000L
+            JSONObject().put("ok", true).put("license_envelope", signedEnvelope(currentPlan, boundHashes, exp))
+          }
+          path == "/api/me" -> {
+            val exp = if (currentPlan == "FREE") null else System.currentTimeMillis() + 30L * 86_400_000L
+            val pays = JSONArray().put(
+              JSONObject().apply {
+                put("transfer_ref", "VUZ-SYNC-8899")
+                put("plan_code", "MONTHLY")
+                put("amount_vnd", 79000)
+                put("method", "BANK_TRANSFER")
+                put("status", currentPaymentStatus)
+                put("note", if (currentPaymentStatus == "APPROVED") "Approved by admin" else "Pending")
+                put("created_at", System.currentTimeMillis())
+              }
+            )
+            JSONObject().apply {
+              put("ok", true)
+              put("user", JSONObject().put("id", 7).put("username", "sync_tester").put("role", "user"))
+              put("license_envelope", signedEnvelope(currentPlan, boundHashes, exp))
+              put("payments", pays)
+            }
+          }
+          else -> JSONObject().put("error", "Not found")
+        }
+        val code = if (path == "/api/payments/request") 201 else 200
+        return okhttp3.mockwebserver.MockResponse()
+          .setResponseCode(code)
+          .addHeader("Content-Type", "application/json")
+          .setBody(respJson.toString())
+      }
+    }
+    server.start()
+    try {
+      val baseUrl = server.url("/").toString().trimEnd('/')
+      val linkRes = repo.linkOrLoginBackend(
+        usernameRaw = "sync_tester",
+        password = "KimVu@2026#Safe",
+        registerIfMissing = false,
+        localUserId = session.userId,
+        urlOverride = baseUrl,
+      )
+      assertTrue(linkRes.isSuccess)
+      assertEquals("FREE", linkRes.getOrThrow().planCode)
+      assertFalse(repo.isProFeatureUnlocked(session.userId))
+
+      // Submit payment request -> lands in Room with server's exact ref
+      val payReq = repo.submitPaymentRequest(session, PlanType.MONTHLY.code, "BANK_TRANSFER").getOrThrow()
+      assertEquals("VUZ-SYNC-8899", payReq.transferRef)
+      assertEquals("PENDING", payReq.status)
+
+      // Simulate Admin approving payment on Web Admin AND granting with unbound device list
+      currentPlan = "MONTHLY"
+      currentPaymentStatus = "APPROVED"
+      boundHashes = mutableListOf(CryptoVault.sha256Hex("WEB-PORTAL-01"))
+
+      val syncPro = repo.syncLicenseFromBackend(session.userId).getOrThrow()
+      assertEquals("MONTHLY", syncPro.planCode)
+      assertTrue(repo.isProFeatureUnlocked(session.userId))
+      assertEquals("APPROVED", repo.db.paymentDao().findByTransferRef("VUZ-SYNC-8899")?.status)
+
+      // Simulate Admin revoking back to FREE
+      currentPlan = "FREE"
+      val syncFree = repo.syncLicenseFromBackend(session.userId).getOrThrow()
+      assertEquals("FREE", syncFree.planCode)
+      assertFalse(repo.isProFeatureUnlocked(session.userId))
+    } finally {
+      server.shutdown()
+    }
+  }
 }

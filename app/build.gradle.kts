@@ -24,6 +24,16 @@ android {
       .trim().lowercase().let { if (it == "store") "store" else "direct" }
     buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"$distChannel\"")
 
+    val supportEmail = ((project.findProperty("SUPPORT_EMAIL") as? String)
+      ?: System.getenv("SUPPORT_EMAIL")
+      ?: "support@vuztool.example").trim().replace("\"", "")
+    buildConfigField("String", "SUPPORT_EMAIL", "\"$supportEmail\"")
+
+    val certPins = ((project.findProperty("BACKEND_CERT_PINS") as? String)
+      ?: System.getenv("BACKEND_CERT_PINS")
+      ?: "").trim().replace("\"", "")
+    buildConfigField("String", "BACKEND_CERT_PINS", "\"$certPins\"")
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -159,13 +169,13 @@ dependencies {
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
-  implementation(libs.firebase.appcheck.recaptcha)
+  releaseImplementation(libs.firebase.appcheck.playintegrity)
   debugImplementation(libs.firebase.appcheck.debug)
   implementation(libs.tink.android)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.coroutines.play.services)
-  implementation(libs.logging.interceptor)
+  // implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)

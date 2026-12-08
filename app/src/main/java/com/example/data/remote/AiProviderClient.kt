@@ -1,5 +1,6 @@
 package com.example.data.remote
 
+import com.example.BuildConfig
 import com.example.core.ai.GeminiModelRepository
 import com.example.core.common.UiState
 import com.example.data.local.AiKeyConfigEntity
@@ -44,17 +45,25 @@ class AiProviderClient(
     OkHttpClient.Builder()
       .connectTimeout(12, TimeUnit.SECONDS)
       .readTimeout(45, TimeUnit.SECONDS)
+      .apply {
+        VuzServerClient.buildConfiguredCertificatePinner()?.let { certificatePinner(it) }
+      }
       .build(),
   private val modelRepo: GeminiModelRepository = GeminiModelRepository(httpClient = httpClient),
   private val backoffDelaysMs: List<Long> = listOf(500L, 1000L, 2000L),
 ) {
-  fun validateBaseUrl(provider: AiProvider, url: String): String? {
+  fun validateBaseUrl(
+    provider: AiProvider,
+    url: String,
+    isDebugBuild: Boolean = BuildConfig.DEBUG,
+  ): String? {
     if (provider != AiProvider.CUSTOM_OPENAI && provider != AiProvider.LOCAL) return null
     val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return "URL không hợp lệ / Invalid URL"
     val scheme = uri.scheme?.lowercase().orEmpty()
     val host = uri.host?.lowercase().orEmpty()
     if (scheme == "https") return null
-    if (scheme == "http" && host in setOf("127.0.0.1", "localhost", "10.0.2.2")) return null
+    val isAllowedHttpHost = host in setOf("127.0.0.1", "localhost") || (isDebugBuild && host == "10.0.2.2")
+    if (scheme == "http" && isAllowedHttpHost) return null
     return "Base URL bắt buộc HTTPS (HTTP chỉ cho localhost/127.0.0.1)"
   }
 

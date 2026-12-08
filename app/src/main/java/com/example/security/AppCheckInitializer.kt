@@ -2,7 +2,6 @@ package com.example.security
 
 import android.content.Context
 import android.content.Intent
-import android.util.Log
 import com.google.firebase.FirebaseApp
 
 private const val TAG = "AppCheckInit"
@@ -14,6 +13,6 @@ fun configureAppCheck(context: Context, intent: Intent?) {
     }
     installPlatformAppCheckProvider(context, intent)
   } catch (e: Exception) {
-    Log.e(TAG, "Failed to initialize Firebase App Check", e)
+    VuzLogger.e(TAG, "Failed to initialize Firebase App Check", e)
   }
 }

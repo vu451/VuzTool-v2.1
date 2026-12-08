@@ -1,9 +1,11 @@
 package com.example.data.remote
 
 import android.os.Build
+import com.example.BuildConfig
 import com.example.data.remote.VersionComparator.optCleanString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.CertificatePinner
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -61,22 +63,22 @@ data class AppUpdateInfo(
 )
 
 class VuzServerClient(
-  private val httpClient: OkHttpClient =
-    OkHttpClient.Builder()
-      .connectTimeout(6, TimeUnit.SECONDS)
-      .readTimeout(10, TimeUnit.SECONDS)
-      .build(),
+  private val httpClient: OkHttpClient = defaultPinnedClient(),
 ) {
   private val rng = SecureRandom()
 
-  fun isAllowedBackendUrl(rawUrl: String): Pair<Boolean, String?> {
+  fun isAllowedBackendUrl(
+    rawUrl: String,
+    isDebugBuild: Boolean = BuildConfig.DEBUG,
+  ): Pair<Boolean, String?> {
     val trimmed = rawUrl.trim()
     val uri = runCatching { URI(trimmed) }.getOrNull()
       ?: return false to "URL không hợp lệ / Invalid URL"
     val scheme = uri.scheme?.lowercase().orEmpty()
     val host = uri.host?.lowercase().orEmpty()
     if (scheme == "https") return true to null
-    if (scheme == "http" && host in setOf("127.0.0.1", "localhost", "10.0.2.2")) {
+    val isAllowedHttpHost = host in setOf("127.0.0.1", "localhost") || (isDebugBuild && host == "10.0.2.2")
+    if (scheme == "http" && isAllowedHttpHost) {
       return true to null
     }
     return false to "Bắt buộc HTTPS cho máy chủ từ xa (HTTP chỉ cho localhost/127.0.0.1)"
@@ -150,6 +152,26 @@ class VuzServerClient(
     }
   }
 
+  suspend fun resolveReachableBackendUrl(configuredUrl: String): Pair<String, BackendProbeResult> {
+    val primary = configuredUrl.trim().trimEnd('/').ifBlank { "http://127.0.0.1:8787" }
+    val pRes = probeHealth(primary)
+    if (pRes.reachable && pRes.detail.contains("vuz-unified-backend")) {
+      return primary to pRes
+    }
+    val alt = when {
+      primary.endsWith(":8787") -> primary.removeSuffix(":8787") + ":8788"
+      primary.endsWith(":8788") -> primary.removeSuffix(":8788") + ":8787"
+      else -> null
+    }
+    if (alt != null) {
+      val altRes = probeHealth(alt)
+      if (altRes.reachable && altRes.detail.contains("vuz-unified-backend")) {
+        return alt to altRes
+      }
+    }
+    return primary to pRes
+  }
+
   suspend fun remoteRegister(baseUrl: String, username: String, password: String, deviceId: String): Result<JSONObject> =
     postJson(baseUrl, "/api/auth/register", JSONObject().apply {
       put("username", username)
@@ -168,6 +190,67 @@ class VuzServerClient(
       put("password", password)
       put("device_id", deviceId)
     })
+
+  suspend fun refreshTokenOnline(
+    baseUrl: String,
+    refreshToken: String,
+    deviceId: String,
+  ): Result<JSONObject> =
+    postJson(baseUrl, "/api/auth/refresh", JSONObject().apply {
+      put("refresh_token", refreshToken)
+      put("device_id", deviceId)
+    })
+
+  suspend fun fetchMeOnline(
+    baseUrl: String,
+    accessToken: String,
+    deviceSecret: String?,
+    deviceId: String,
+  ): Result<JSONObject> =
+    getJson(
+      baseUrl = baseUrl,
+      path = "/api/me",
+      accessToken = accessToken,
+      deviceSecret = deviceSecret,
+      deviceId = deviceId,
+    )
+
+  suspend fun transferLicenseOnline(
+    baseUrl: String,
+    accessToken: String,
+    deviceSecret: String?,
+    deviceId: String,
+  ): Result<JSONObject> =
+    postJson(
+      baseUrl = baseUrl,
+      path = "/api/license/transfer",
+      bodyObj = JSONObject().apply {
+        put("device_id", deviceId)
+      },
+      accessToken = accessToken,
+      deviceSecret = deviceSecret,
+      deviceId = deviceId,
+    )
+
+  suspend fun claimCampaignOnline(
+    baseUrl: String,
+    accessToken: String,
+    deviceSecret: String?,
+    deviceId: String,
+    campaignId: Long,
+    proofCode: String,
+  ): Result<JSONObject> =
+    postJson(
+      baseUrl = baseUrl,
+      path = "/api/campaigns/claim",
+      bodyObj = JSONObject().apply {
+        put("campaign_id", campaignId)
+        put("proof_code", proofCode)
+      },
+      accessToken = accessToken,
+      deviceSecret = deviceSecret,
+      deviceId = deviceId,
+    )
 
   suspend fun verifyLicenseOnline(
     baseUrl: String,
@@ -508,6 +591,40 @@ class VuzServerClient(
   }
 
   companion object {
+    fun buildConfiguredCertificatePinner(
+      pinsCsv: String = BuildConfig.BACKEND_CERT_PINS,
+    ): CertificatePinner? {
+      val entries = pinsCsv.split(',', ';', '\n')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+      if (entries.isEmpty()) return null
+      val builder = CertificatePinner.Builder()
+      var addedCount = 0
+      for (entry in entries) {
+        val eqIdx = entry.indexOf('=')
+        if (eqIdx <= 0) continue
+        val host = entry.substring(0, eqIdx).trim()
+        val pin = entry.substring(eqIdx + 1).trim()
+        if (host.isNotBlank() && (pin.startsWith("sha256/") || pin.startsWith("sha1/"))) {
+          runCatching {
+            builder.add(host, pin)
+            addedCount++
+          }
+        }
+      }
+      return if (addedCount > 0) builder.build() else null
+    }
+
+    fun defaultPinnedClient(
+      pinsCsv: String = BuildConfig.BACKEND_CERT_PINS,
+    ): OkHttpClient = OkHttpClient.Builder()
+      .connectTimeout(6, TimeUnit.SECONDS)
+      .readTimeout(10, TimeUnit.SECONDS)
+      .apply {
+        buildConfiguredCertificatePinner(pinsCsv)?.let { certificatePinner(it) }
+      }
+      .build()
+
     fun compareVersions(candidate: String, current: String): Int {
       fun parseParts(v: String): List<Int> =
         v.trim().removePrefix("v").removePrefix("V")
@@ -523,6 +640,36 @@ class VuzServerClient(
         if (ai != bi) return ai.compareTo(bi)
       }
       return 0
+    }
+  }
+
+  private fun parseHttpError(code: Int, text: String): String {
+    val apiErr = runCatching { JSONObject(text).optString("error", "") }.getOrDefault("").trim()
+    return if (apiErr.isNotBlank()) "HTTP $code: $apiErr" else "HTTP $code: ${text.take(180)}"
+  }
+
+  private suspend fun getJson(
+    baseUrl: String,
+    path: String,
+    accessToken: String? = null,
+    deviceSecret: String? = null,
+    deviceId: String? = null,
+  ): Result<JSONObject> = withContext(Dispatchers.IO) {
+    val (ok, err) = isAllowedBackendUrl(baseUrl)
+    if (!ok) return@withContext Result.failure(IllegalArgumentException(err ?: "Invalid URL"))
+    val cleanBase = baseUrl.trimEnd('/')
+    val emptyBytes = ByteArray(0)
+    runCatching {
+      val req = Request.Builder()
+        .url("$cleanBase$path")
+        .get()
+        .withAntiReplay(accessToken, deviceSecret, deviceId, "GET", path, emptyBytes)
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        val text = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) error(parseHttpError(resp.code, text))
+        JSONObject(text)
+      }
     }
   }
 
@@ -547,7 +694,7 @@ class VuzServerClient(
         .build()
       httpClient.newCall(req).execute().use { resp ->
         val text = resp.body?.string().orEmpty()
-        if (!resp.isSuccessful) error("HTTP ${resp.code}: ${text.take(180)}")
+        if (!resp.isSuccessful) error(parseHttpError(resp.code, text))
         JSONObject(text)
       }
     }

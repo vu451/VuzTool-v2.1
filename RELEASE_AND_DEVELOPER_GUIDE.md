@@ -1,6 +1,6 @@
 # Kim Vũ (`com.aistudio.vuztool.kxmpzq`) — Release Signing, Play Protect & Android Developer Verification Guide
 
-> **Hỗ trợ / Support:** `lykimvu5@gmail.com`  
+> **Hỗ trợ / Support:** `support@vuztool.example` (cấu hình qua `SUPPORT_EMAIL` khi build)  
 > **Repository phân phối APK:** `https://github.com/vu451/VuzTool-v2.1`
 
 ---

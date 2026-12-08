@@ -265,8 +265,13 @@ fun ProfileScreen(
               Text(VuzStrings.t(language, "Giấy phép", "Licenses"))
             }
           } else {
-            OutlinedButton(onClick = onSwitchToLocalAuth, modifier = Modifier.heightIn(min = 48.dp)) {
-              Text(VuzStrings.t(language, "Đăng nhập Local", "Local Login"))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              OutlinedButton(onClick = onNavigateLicenses, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(VuzStrings.t(language, "Giấy phép", "Licenses"), maxLines = 1)
+              }
+              OutlinedButton(onClick = onSwitchToLocalAuth, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(VuzStrings.t(language, "Local", "Local"), maxLines = 1)
+              }
             }
           }
         }

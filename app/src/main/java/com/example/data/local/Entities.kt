@@ -239,6 +239,8 @@ data class AuditLogEntity(
   val target: String,
   val details: String,
   val severity: String = "INFO", // "INFO", "WARN", "ALERT"
+  val prevHash: String = "GENESIS",
+  val hash: String = "",
 )
 
 @Entity(tableName = "personal_notes")

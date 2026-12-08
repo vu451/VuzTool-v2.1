@@ -369,6 +369,51 @@ class VuzUnifiedBackendSecurityTests(unittest.TestCase):
         _, ota_get = self._call("GET", "/api/ota/latest?channel=Stable")
         self.assertEqual(ota_get["release"]["min_version_code"], 10)
 
+    def test_admin_approve_payment_and_direct_grant_plan_sync(self) -> None:
+        _, sa = self._call("POST", "/api/auth/login", {"username": "vuz_root", "password": "SuperAdmin#2026", "device_id": "SA"})
+        sa_token = sa["access_token"]
+        _, reg = self._call("POST", "/api/auth/register", {"username": "pro_sync_user", "password": "SyncUser#2026", "device_id": "ANDROID-01"})
+        u_token = reg["access_token"]
+        uid = reg["user"]["id"]
+
+        # Initially FREE in /api/admin/users
+        st, users_res = self._call("GET", "/api/admin/users", token=sa_token)
+        self.assertEqual(st, 200)
+        target = [u for u in users_res["users"] if u["id"] == uid][0]
+        self.assertEqual(target["plan_code"], "FREE")
+
+        # User creates VietQR payment -> returns id & PENDING -> Admin approves -> /api/me reflects MONTHLY & APPROVED
+        st, pay = self._call("POST", "/api/payments/request", {"plan_code": "MONTHLY", "method": "BANK_TRANSFER"}, token=u_token)
+        self.assertEqual(st, 201)
+        self.assertEqual(pay["status"], "PENDING")
+        pay_id = pay["id"]
+
+        st, res_pay = self._call("POST", f"/api/admin/payments/{pay_id}/resolve", {"approve": True}, token=sa_token)
+        self.assertEqual(st, 200)
+
+        st, me = self._call("GET", "/api/me", token=u_token)
+        self.assertEqual(st, 200)
+        ok_env, env_payload = self.app.keyring.verify_license_envelope(me["license_envelope"])
+        self.assertTrue(ok_env)
+        self.assertEqual(env_payload["plan_code"], "MONTHLY")
+        matched_pay = [p for p in me["payments"] if p["transfer_ref"] == pay["transfer_ref"]][0]
+        self.assertEqual(matched_pay["status"], "APPROVED")
+
+        # Direct grant-plan upgrade to YEARLY & downgrade back to FREE reflected in both /api/admin/users & /api/me
+        st, g_yearly = self._call("POST", f"/api/admin/users/{uid}/grant-plan", {"plan_code": "YEARLY"}, token=sa_token)
+        self.assertEqual(st, 200)
+        self.assertEqual(g_yearly["plan_code"], "YEARLY")
+        _, users_res2 = self._call("GET", "/api/admin/users", token=sa_token)
+        target2 = [u for u in users_res2["users"] if u["id"] == uid][0]
+        self.assertEqual(target2["plan_code"], "YEARLY")
+
+        st, g_free = self._call("POST", f"/api/admin/users/{uid}/grant-plan", {"plan_code": "FREE"}, token=sa_token)
+        self.assertEqual(st, 200)
+        _, me_after = self._call("GET", "/api/me", token=u_token)
+        ok_env2, env_payload2 = self.app.keyring.verify_license_envelope(me_after["license_envelope"])
+        self.assertTrue(ok_env2)
+        self.assertEqual(env_payload2["plan_code"], "FREE")
+
 
 if __name__ == "__main__":
     unittest.main()

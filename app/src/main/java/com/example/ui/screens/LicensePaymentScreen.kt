@@ -42,12 +42,25 @@ fun LicensePaymentScreen(
   onClaimCampaign: (CampaignEntity, String) -> Unit,
   onRefreshLicense: () -> Unit,
   onTransferDevice: () -> Unit,
+  backendUsername: String = "",
+  licenseSyncing: Boolean = false,
+  onConnectBackend: (url: String, username: String, password: String, registerMode: Boolean) -> Unit = { _, _, _, _ -> },
+  onDisconnectBackend: () -> Unit = {},
   onShowBanner: (String) -> Unit = {},
 ) {
   val context = LocalContext.current
   var activationCode by remember { mutableStateOf("") }
-  var campaignProofCode by remember { mutableStateOf("") }
   var selectedPayMethod by remember { mutableStateOf("BANK_TRANSFER") }
+  var serverUrlInput by remember(settings.backendUrl) { mutableStateOf(settings.backendUrl) }
+  var backendUserInput by remember(session.username) {
+    mutableStateOf(
+      session.username.takeIf {
+        it.isNotBlank() && !it.equals("Guest", ignoreCase = true) && !it.equals("Khách", ignoreCase = true) && !it.contains(" ")
+      }.orEmpty()
+    )
+  }
+  var backendPassInput by remember { mutableStateOf("") }
+  var showBackendPass by remember { mutableStateOf(false) }
   var showLegalDialog by remember { mutableStateOf(false) }
   var legalTab by remember { mutableStateOf(LegalTab.TERMS) }
   val vndFmt = remember { NumberFormat.getNumberInstance(Locale.forLanguageTag("vi-VN")) }
@@ -102,11 +115,147 @@ fun LicensePaymentScreen(
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          OutlinedButton(onClick = onRefreshLicense, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-            Text(VuzStrings.t(language, "Xác thực lại", "Re-verify"))
+          OutlinedButton(
+            onClick = onRefreshLicense,
+            enabled = !licenseSyncing,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("license_reverify_button"),
+          ) {
+            Text(
+              if (licenseSyncing) VuzStrings.t(language, "Đang đồng bộ...", "Syncing...")
+              else VuzStrings.t(language, "Xác thực lại", "Re-verify")
+            )
           }
-          OutlinedButton(onClick = onTransferDevice, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+          OutlinedButton(
+            onClick = onTransferDevice,
+            enabled = !licenseSyncing,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("license_bind_device_button"),
+          ) {
             Text(VuzStrings.t(language, "Gắn máy này ($boundCount/2)", "Bind Device ($boundCount/2)"))
+          }
+        }
+      }
+    }
+
+    // Web Admin Server Pro Sync Card
+    item {
+      CyberCard(accentColor = if (backendUsername.isNotBlank()) EmeraldSuccess else AmberWarning) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(
+              Icons.Filled.CloudSync,
+              contentDescription = null,
+              tint = if (backendUsername.isNotBlank()) EmeraldSuccess else AmberWarning,
+            )
+            Text(
+              VuzStrings.t(language, "Đồng bộ Web Admin Pro", "Web Admin Pro Sync"),
+              style = MaterialTheme.typography.titleMedium,
+              color = TextPrimary,
+            )
+          }
+          NeonBadge(
+            text = if (backendUsername.isNotBlank()) backendUsername else VuzStrings.t(language, "CHƯA LIÊN KẾT", "UNLINKED"),
+            color = if (backendUsername.isNotBlank()) EmeraldSuccess else AmberWarning,
+          )
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+          value = serverUrlInput,
+          onValueChange = { serverUrlInput = it },
+          label = { Text(VuzStrings.t(language, "URL Máy chủ (Termux: 127.0.0.1:8788)", "Server URL (Termux: 127.0.0.1:8788)")) },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("backend_url_input"),
+        )
+        Spacer(Modifier.height(8.dp))
+        if (backendUsername.isNotBlank()) {
+          Text(
+            text = VuzStrings.t(
+              language,
+              "Đã liên kết tài khoản \"$backendUsername\". Sau khi Admin duyệt Pro hoặc cấp gói trên Web Admin, bấm \"Đồng bộ Pro ngay\" để cập nhật.",
+              "Linked account \"$backendUsername\". After Web Admin approves Pro, tap \"Sync Pro Now\" to refresh.",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+          )
+          Spacer(Modifier.height(10.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+              onClick = onRefreshLicense,
+              enabled = !licenseSyncing,
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("backend_sync_button"),
+            ) {
+              if (licenseSyncing) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = ObsidianBg)
+                Spacer(Modifier.width(6.dp))
+              }
+              Text(VuzStrings.t(language, "Đồng bộ Pro ngay", "Sync Pro Now"), maxLines = 1)
+            }
+            OutlinedButton(
+              onClick = onDisconnectBackend,
+              enabled = !licenseSyncing,
+              modifier = Modifier.heightIn(min = 48.dp).testTag("backend_disconnect_button"),
+            ) {
+              Text(VuzStrings.t(language, "Ngắt", "Unlink"), maxLines = 1)
+            }
+          }
+        } else {
+          Text(
+            text = VuzStrings.t(
+              language,
+              "Đăng nhập (hoặc tạo mới) đúng tên tài khoản trên Web Admin để đồng bộ duyệt Pro, mã kích hoạt & VietQR/Momo.",
+              "Sign in (or create) the matching Web Admin account to sync Pro approvals, codes & payments.",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+          )
+          Spacer(Modifier.height(8.dp))
+          OutlinedTextField(
+            value = backendUserInput,
+            onValueChange = { backendUserInput = it },
+            label = { Text(VuzStrings.t(language, "Tên đăng nhập máy chủ", "Server username")) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("backend_username_input"),
+          )
+          Spacer(Modifier.height(8.dp))
+          OutlinedTextField(
+            value = backendPassInput,
+            onValueChange = { backendPassInput = it },
+            label = { Text(VuzStrings.t(language, "Mật khẩu máy chủ", "Server password")) },
+            singleLine = true,
+            visualTransformation = if (showBackendPass) {
+              androidx.compose.ui.text.input.VisualTransformation.None
+            } else {
+              androidx.compose.ui.text.input.PasswordVisualTransformation()
+            },
+            trailingIcon = {
+              IconButton(onClick = { showBackendPass = !showBackendPass }) {
+                Icon(
+                  if (showBackendPass) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                  contentDescription = VuzStrings.t(language, "Hiện/ẩn mật khẩu", "Toggle password visibility"),
+                )
+              }
+            },
+            modifier = Modifier.fillMaxWidth().testTag("backend_password_input"),
+          )
+          Spacer(Modifier.height(10.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+              onClick = { onConnectBackend(serverUrlInput, backendUserInput, backendPassInput, false) },
+              enabled = !licenseSyncing && backendUserInput.isNotBlank() && backendPassInput.isNotBlank(),
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("backend_login_button"),
+            ) {
+              Text(VuzStrings.t(language, "Đăng nhập & Sync", "Sign In & Sync"), maxLines = 1)
+            }
+            OutlinedButton(
+              onClick = { onConnectBackend(serverUrlInput, backendUserInput, backendPassInput, true) },
+              enabled = !licenseSyncing && backendUserInput.isNotBlank() && backendPassInput.isNotBlank(),
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("backend_register_button"),
+            ) {
+              Text(VuzStrings.t(language, "Tạo & Liên kết", "Create & Link"), maxLines = 1)
+            }
           }
         }
       }

@@ -1,7 +1,7 @@
 package com.example.data.remote
 
-import android.util.Log
 import com.example.data.model.AiMode
+import com.example.security.VuzLogger
 import com.example.data.model.AppLanguage
 import com.example.data.model.ToolDefinition
 import com.google.firebase.Firebase
@@ -158,13 +158,13 @@ class FirebaseAiService {
       finalText = withTimeout(timeoutMs) { streamFromModel(primaryModel) }
     } catch (e: TimeoutCancellationException) {
       currentCoroutineContext().ensureActive()
-      Log.w(TAG, "Primary model $primaryId timed out; considering fallback", e)
+      VuzLogger.w(TAG, "Primary model $primaryId timed out; considering fallback", e)
       primaryFailure = e
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
       if (isTransientFailure(e) && primaryId != FALLBACK_MODEL_ID) {
-        Log.w(TAG, "Primary model $primaryId hit transient error; failing over to $FALLBACK_MODEL_ID", e)
+        VuzLogger.w(TAG, "Primary model $primaryId hit transient error; failing over to $FALLBACK_MODEL_ID", e)
         primaryFailure = e
       } else {
         throw e
@@ -206,7 +206,7 @@ class FirebaseAiService {
       try {
         upstream.collect { emit(it) }
       } catch (e: TimeoutCancellationException) {
-        Log.e(TAG, "Firebase AI timed out after fallback", e)
+        VuzLogger.e(TAG, "Firebase AI timed out after fallback", e)
         emit(
           FirebaseAiStreamEvent.Error(
             message = if (language == AppLanguage.VI) {
@@ -220,7 +220,7 @@ class FirebaseAiService {
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
-        Log.e(TAG, "Firebase AI generation failed", e)
+        VuzLogger.e(TAG, "Firebase AI generation failed", e)
         val msg = e.localizedMessage ?: "Firebase AI không phản hồi. Kiểm tra kết nối Internet hoặc App Check."
         val isAppCheckOrAuth = msg.contains("App Check", ignoreCase = true) ||
           msg.contains("403") ||
