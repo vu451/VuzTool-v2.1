@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from . import __version__
 from .security import ADMIN_PERMISSIONS, generate_recovery_codes, hash_password, sha256_hex
 
 
@@ -28,6 +29,7 @@ CREATE TABLE IF NOT EXISTS users (
   recovery_hashes_json TEXT NOT NULL DEFAULT '[]',
   totp_secret TEXT NOT NULL DEFAULT '',
   totp_enabled INTEGER NOT NULL DEFAULT 0,
+  is_plugin_banned INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 
@@ -137,7 +139,55 @@ CREATE TABLE IF NOT EXISTS plugins (
   is_revoked INTEGER NOT NULL DEFAULT 0,
   is_trusted INTEGER NOT NULL DEFAULT 0,
   is_enabled INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  rejection_reason TEXT NOT NULL DEFAULT '',
+  trust_level TEXT NOT NULL DEFAULT 'UNVERIFIED',
+  license_type TEXT NOT NULL DEFAULT 'MIT',
+  source_url TEXT NOT NULL DEFAULT '',
+  permissions_json TEXT NOT NULL DEFAULT '[]',
+  entrypoint TEXT NOT NULL DEFAULT '',
+  signature_ed25519_b64 TEXT NOT NULL DEFAULT '',
+  author_public_key_hex TEXT NOT NULL DEFAULT '',
+  install_count INTEGER NOT NULL DEFAULT 0,
+  rating_sum INTEGER NOT NULL DEFAULT 0,
+  rating_count INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS plugin_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  plugin_id TEXT NOT NULL,
+  reporter_username TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  details TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'TAKEDOWN', 'DISMISSED')),
+  created_at INTEGER NOT NULL,
+  resolved_by TEXT,
+  resolved_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS plugin_reviews (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  plugin_id TEXT NOT NULL,
+  username TEXT NOT NULL,
+  rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+  comment TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  UNIQUE (plugin_id, username)
+);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  idem_key TEXT PRIMARY KEY,
+  actor TEXT NOT NULL,
+  route TEXT NOT NULL,
+  status_code INTEGER NOT NULL,
+  response_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS schema_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS ota_releases (
@@ -182,7 +232,9 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   action TEXT NOT NULL,
   target TEXT NOT NULL,
   details TEXT NOT NULL,
-  severity TEXT NOT NULL DEFAULT 'INFO'
+  severity TEXT NOT NULL DEFAULT 'INFO',
+  prev_hash TEXT NOT NULL DEFAULT '',
+  entry_hash TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS remote_config_state (
@@ -257,13 +309,35 @@ class Database:
                 "ALTER TABLE plugins ADD COLUMN download_url TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE plugins ADD COLUMN signer_cert_sha256 TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE plugins ADD COLUMN is_revoked INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE plugins ADD COLUMN status TEXT NOT NULL DEFAULT 'PENDING'",
+                "ALTER TABLE plugins ADD COLUMN rejection_reason TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE plugins ADD COLUMN trust_level TEXT NOT NULL DEFAULT 'UNVERIFIED'",
+                "ALTER TABLE plugins ADD COLUMN license_type TEXT NOT NULL DEFAULT 'MIT'",
+                "ALTER TABLE plugins ADD COLUMN source_url TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE plugins ADD COLUMN permissions_json TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE plugins ADD COLUMN entrypoint TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE plugins ADD COLUMN signature_ed25519_b64 TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE plugins ADD COLUMN author_public_key_hex TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE plugins ADD COLUMN install_count INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE plugins ADD COLUMN rating_sum INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE plugins ADD COLUMN rating_count INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE users ADD COLUMN is_plugin_banned INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE audit_logs ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE audit_logs ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''",
             ):
                 try:
                     conn.execute(alter)
                 except sqlite3.OperationalError:
                     pass
+            conn.execute(
+                "UPDATE plugins SET status='APPROVED' WHERE is_trusted=1 AND is_revoked=0 AND status='PENDING'"
+            )
+            conn.execute(
+                "UPDATE plugins SET status='REVOKED' WHERE is_revoked=1 AND status!='REVOKED'"
+            )
+            conn.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', '2')")
 
     def seed_defaults(self) -> None:
         all_cats = json.dumps(["network", "security", "system", "ai", "developer", "file", "diagnostic", "privacy"])
@@ -296,14 +370,14 @@ class Database:
                 ts = now_ms()
                 rel_url = "https://github.com/vu451/VuzTool-v2.1/releases/latest/download/app-debug.apk"
                 for ch, ver, notes in [
-                    ("Stable", "2.1.0", "Ecosystem 2.1: Shizuku, Termux Bridge, VpnService DNS, Floating HUD, Dev Studio, Ed25519 License"),
-                    ("Beta", "2.1.1-beta", "Extended telemetry & Termux CLI plugin sync"),
-                    ("Dev", "2.2.0-dev", "Nightly experimental build"),
+                    ("Stable", __version__, "Ecosystem 3.0.0: Unified version sync, hardened backup rules, channel-gated permissions & structured logging"),
+                    ("Beta", f"{__version__}-beta", "Pre-release channel for Web Admin & Termux X11 validation"),
+                    ("Dev", f"{__version__}-dev", "Nightly experimental build"),
                 ]:
                     conn.execute(
                         """INSERT INTO ota_releases(channel, version, apk_url, apk_sha256, termux_version, release_notes, is_paused, published_at, published_by)
                            VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'system')""",
-                        (ch, ver, rel_url, "pending-ci-sha256", "2.1.0", notes, ts),
+                        (ch, ver, rel_url, "pending-ci-sha256", __version__, notes, ts),
                     )
 
             if conn.execute("SELECT 1 FROM ai_policies WHERE id=1").fetchone() is None:
@@ -316,8 +390,10 @@ class Database:
             if conn.execute("SELECT 1 FROM plugins").fetchone() is None:
                 manifest = json.dumps({"action": "http_get_status", "url": "https://{{input}}"})
                 conn.execute(
-                    """INSERT INTO plugins(id, name, version, description, author, category, sha256, manifest_json, is_trusted, is_enabled, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?)""",
+                    """INSERT INTO plugins(
+                        id, name, version, description, author, category, sha256, manifest_json,
+                        plugin_type, is_trusted, is_enabled, status, trust_level, license_type, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'DECLARATIVE', 1, 1, 'APPROVED', 'OFFICIAL', 'MIT', ?)""",
                     ("https_status_probe", "HTTPS Status Probe", "1.0.0", "Verify TLS/HTTP health for HTTPS domains", "Vuz Core", "network", sha256_hex(manifest), manifest, now_ms()),
                 )
 
@@ -358,12 +434,51 @@ class Database:
                         default_flags,
                     )
 
+    @staticmethod
+    def _compute_audit_hash(prev_hash: str, ts: int, actor: str, action: str, target: str, details: str, severity: str) -> str:
+        raw = f"{prev_hash}|{ts}|{actor}|{action}|{target}|{details}|{severity}"
+        return sha256_hex(raw)
+
     def audit(self, actor: str, action: str, target: str, details: str, severity: str = "INFO") -> None:
+        ts = now_ms()
         with self.connect() as conn:
+            last = conn.execute("SELECT entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1").fetchone()
+            prev_hash = last["entry_hash"] if last and last["entry_hash"] else "GENESIS"
+            entry_hash = self._compute_audit_hash(prev_hash, ts, actor, action, target, details, severity)
             conn.execute(
-                "INSERT INTO audit_logs(timestamp, actor, action, target, details, severity) VALUES (?, ?, ?, ?, ?, ?)",
-                (now_ms(), actor, action, target, details, severity),
+                """INSERT INTO audit_logs(timestamp, actor, action, target, details, severity, prev_hash, entry_hash)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (ts, actor, action, target, details, severity, prev_hash, entry_hash),
             )
+
+    def verify_audit_chain(self) -> Dict[str, Any]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, timestamp, actor, action, target, details, severity, prev_hash, entry_hash FROM audit_logs ORDER BY id ASC"
+            ).fetchall()
+        expected_prev = "GENESIS"
+        checked = 0
+        for row in rows:
+            checked += 1
+            if not row["entry_hash"]:
+                # Legacy row prior to hash-chain migration; reset anchor cleanly if unhashed
+                expected_prev = "GENESIS"
+                continue
+            if row["prev_hash"] != expected_prev:
+                return {"valid": False, "checked": checked, "broken_at_id": row["id"], "reason": "prev_hash mismatch"}
+            expected = self._compute_audit_hash(
+                row["prev_hash"],
+                int(row["timestamp"]),
+                row["actor"],
+                row["action"],
+                row["target"],
+                row["details"],
+                row["severity"],
+            )
+            if row["entry_hash"] != expected:
+                return {"valid": False, "checked": checked, "broken_at_id": row["id"], "reason": "entry_hash tampered"}
+            expected_prev = row["entry_hash"]
+        return {"valid": True, "checked": checked, "broken_at_id": None, "head_hash": expected_prev}
 
     def bootstrap_super_admin(self, username: str, password: str) -> Dict[str, Any]:
         with self.connect() as conn:

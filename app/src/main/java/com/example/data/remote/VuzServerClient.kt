@@ -371,6 +371,100 @@ class VuzServerClient(
     }
   }
 
+  suspend fun submitCommunityPlugin(
+    baseUrl: String,
+    accessToken: String,
+    deviceSecret: String?,
+    deviceId: String,
+    id: String,
+    name: String,
+    version: String,
+    description: String,
+    category: String,
+    pluginType: String,
+    licenseType: String,
+    sourceUrl: String,
+    manifestJson: String,
+    permissions: List<String>,
+  ): Result<JSONObject> =
+    postJson(
+      baseUrl = baseUrl,
+      path = "/api/plugins/register",
+      bodyObj = JSONObject().apply {
+        put("id", id.trim().lowercase())
+        put("name", name.trim())
+        put("version", version.trim().ifBlank { "1.0.0" })
+        put("description", description.trim())
+        put("category", category.trim().ifBlank { "custom" })
+        put("plugin_type", pluginType.trim().ifBlank { "DECLARATIVE" })
+        put("license_type", licenseType.trim().ifBlank { "MIT" })
+        put("source_url", sourceUrl.trim())
+        put("manifest_json", manifestJson)
+        put("permissions", org.json.JSONArray(permissions))
+      },
+      accessToken = accessToken,
+      deviceSecret = deviceSecret,
+      deviceId = deviceId,
+    )
+
+  suspend fun ratePlugin(
+    baseUrl: String,
+    accessToken: String,
+    deviceSecret: String?,
+    deviceId: String,
+    pluginId: String,
+    rating: Int,
+    comment: String = "",
+  ): Result<JSONObject> =
+    postJson(
+      baseUrl = baseUrl,
+      path = "/api/plugins/${pluginId.trim()}/rate",
+      bodyObj = JSONObject().apply {
+        put("rating", rating.coerceIn(1, 5))
+        put("comment", comment.trim())
+      },
+      accessToken = accessToken,
+      deviceSecret = deviceSecret,
+      deviceId = deviceId,
+    )
+
+  suspend fun reportPluginAbuse(
+    baseUrl: String,
+    accessToken: String,
+    deviceSecret: String?,
+    deviceId: String,
+    pluginId: String,
+    reason: String,
+    details: String = "",
+  ): Result<JSONObject> =
+    postJson(
+      baseUrl = baseUrl,
+      path = "/api/plugins/${pluginId.trim()}/report",
+      bodyObj = JSONObject().apply {
+        put("reason", reason.trim())
+        put("details", details.trim())
+      },
+      accessToken = accessToken,
+      deviceSecret = deviceSecret,
+      deviceId = deviceId,
+    )
+
+  suspend fun recordPluginInstallHit(
+    baseUrl: String,
+    accessToken: String,
+    deviceSecret: String?,
+    deviceId: String,
+    pluginId: String,
+  ): Result<JSONObject> =
+    postJson(
+      baseUrl = baseUrl,
+      path = "/api/plugins/${pluginId.trim()}/install-hit",
+      bodyObj = JSONObject(),
+      accessToken = accessToken,
+      deviceSecret = deviceSecret,
+      deviceId = deviceId,
+    )
+
   suspend fun fetchRemoteConfigJson(
     baseUrl: String,
     env: String = "production",

@@ -100,12 +100,12 @@ class Gate4DailyToolsAndOtaTest {
     assertTrue(blockedRes.summary.contains("Pro", ignoreCase = true))
 
     // OTA forced update condition & semver check
-    assertTrue(VuzServerClient.compareVersions("1.1.0", BuildConfig.VERSION_NAME) > 0)
+    assertTrue(VuzServerClient.compareVersions("3.1.0", BuildConfig.VERSION_NAME) > 0)
     val forcedUpdate = AppUpdateInfo(
       hasUpdate = true,
       currentVersion = BuildConfig.VERSION_NAME,
-      latestVersion = "2.0.0",
-      downloadUrl = "https://github.com/vu451/VuzTool-v2.1/releases/download/v2.0.0/app-release.apk",
+      latestVersion = "4.0.0",
+      downloadUrl = "https://github.com/vu451/VuzTool-v2.1/releases/download/v4.0.0/app-release.apk",
       releasePageUrl = "https://github.com/vu451/VuzTool-v2.1/releases/latest",
       sha256 = "abc",
       releaseNotes = "Security update",

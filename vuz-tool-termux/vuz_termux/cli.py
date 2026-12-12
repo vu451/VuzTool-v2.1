@@ -18,8 +18,11 @@ from .tools import (
     collect_system_diagnostics,
     decode_jwt_unverified,
     emit_android_bridge_payload,
+    enable_allow_external_apps,
     inspect_network_target,
+    inspect_x11_desktop_status,
     score_password_strength,
+    stop_x11_desktop,
     strip_jpeg_exif_bytes,
 )
 
@@ -128,7 +131,7 @@ def _interactive_tui(client: TermuxBackendClient) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="vuz", description="Vuz Tool Termux Edition v2.1.0")
+    p = argparse.ArgumentParser(prog="vuz", description=f"Vuz Tool Termux Edition v{__version__}")
     p.add_argument("--version", action="store_true", help="Print version")
     p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
     p.add_argument("--url", help="Unified Backend URL override")
@@ -142,6 +145,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--sync", action="store_true", help="Check backend health, license & heartbeat")
     p.add_argument("--ota", action="store_true", help="Check latest OTA release")
     p.add_argument("--bridge", action="store_true", help="Send diagnostics to Android APK bridge")
+    p.add_argument("--x11-status", action="store_true", help="Inspect Termux:X11 & desktop toolchain status")
+    p.add_argument("--x11-enable-external", action="store_true", help="Safely enable allow-external-apps=true")
+    p.add_argument("--x11-stop", action="store_true", help="Stop active X11/DE/VNC/code-server desktop processes")
     return p
 
 
@@ -196,6 +202,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
     if args.bridge:
         _out(emit_android_bridge_payload("termux_diagnostics", collect_system_diagnostics()), args.json)
+        return 0
+    if args.x11_status:
+        _out(inspect_x11_desktop_status(), args.json)
+        return 0
+    if args.x11_enable_external:
+        _out(enable_allow_external_apps(), args.json)
+        return 0
+    if args.x11_stop:
+        _out(stop_x11_desktop(), args.json)
         return 0
 
     return _interactive_tui(client)

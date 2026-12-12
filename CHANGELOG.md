@@ -1,4 +1,15 @@
-# Changelog — Vuz Tool v2.1.0 Ecosystem
+# Changelog — Vuz Tool v3.0.0 Ecosystem
+
+## v3.0.0 (Master Upgrade — Stages 1–7)
+- **Single Source of Truth Versioning (`3.0.0`, `versionCode >= 5`):** Synchronized `gradle.properties`, `app/build.gradle.kts`, `vuz-backend`, `vuz-tool-termux`, OTA seed/API metadata, CI release workflows, and `CHANGELOG.md`, verified by `.github/scripts/verify_version_sync.py`.
+- **Backup & Data Extraction Rules:** Hardened `backup_rules.xml` and `data_extraction_rules.xml` to explicitly exclude Room databases (`vuz_tool_core.db*`), encrypted DataStore/SharedPreferences, Tink/Keystore metadata, device secrets, and local plugin caches.
+- **Channel-Gated Permissions & Rationale:** Preserved `-PdistributionChannel=direct|store`, stripped sensitive permissions (`REQUEST_INSTALL_PACKAGES`, `SYSTEM_ALERT_WINDOW`, `RUN_COMMAND`) on `store` manifests, enforced rationale + audit logging for sensitive permissions on `direct`, and handled denials gracefully.
+- **Structured Error Logging & Repo Cleanup:** Replaced silent `catch (_: ...)` blocks with secret-redacted `VuzLogger` telemetry, preserved R8/ProGuard keep rules, and archived historical AI Studio assets to `docs/archive/aistudio/`.
+- **Web Admin & User Portal Hardening (`vuz-backend/`):** Added security headers, CSRF double-submit + Origin validation, PBKDF2-SHA256 + refresh token rotation + `super_admin`/RBAC audit trails, responsive mobile/desktop UI, `/download` Direct APK hub, and WAL-safe `backup-db` / verified `restore-db` CLI commands.
+- **Android M3 Redesign & Tool Center Split:** Unified dark/light Material 3 surfaces, separated **ToolCenter** (local tools) from **PluginStore** (remote/community `.vuzpkg` & Mod Hub), and refactored `VuzRepository` with `RepositoryAgentHelper` & `RepositoryPluginOtaHelper`.
+- **Termux & Termux:X11 Desktop (`vuz-tool-termux/`):** Added `vuz-termux x11` desktop bootstrap, XFCE4/Openbox/i3wm presets, hardware-accelerated VirGL/Mesa detection, 2-way `vuztool://bridge` command execution with PolicyEngine + confirmation gating, and `DevStudioAndEcosystemScreen` X11 launcher controls.
+- **`.vuzpkg` Package System, Community Store & Mod Hub:** Implemented Zip-Bomb & Zip-Slip hardened `VuzPkgManager` with Ed25519 trust tiers (`OFFICIAL`, `VERIFIED_AUTHOR`, `UNVERIFIED` confirmation gate), anti-downgrade/anti-spoofing, community submit/rate/report endpoints, and `ModHubManager` (strict executable/anti-cheat blocklist, OSI/CC redistribution license gating, SHA-256 verified SAF original backup & 1-tap restore).
+- **Direct APK Distribution & Lossless Upgrade Path:** Enhanced `.github/workflows/build-apk.yml` (`-PdistributionChannel=direct` release APK + `apksigner verify` + `update.json` + `SHA256SUMS.txt` + `mapping.txt`), documented VPS/Nginx/CLI deployment & lossless `v2.1 → 3.0.0` Room migration path.
 
 ## v2.1.0 (Master Ecosystem Upgrade)
 
@@ -23,5 +34,5 @@
 
 ### 5. Manual Production Configuration Steps
 1. **Firebase Auth / App Check:** Register SHA-1 & SHA-256 from `debug.keystore` (and Play Store release signing key) in Firebase Console and supply `app/google-services.json` (or `GOOGLE_SERVICES_JSON` GitHub Secret).
-2. **Backend Deployment:** Bootstrap the sole Super Admin via `python3 -m vuz_backend.cli init-superadmin` before exposing `vuz-backend` externally behind HTTPS/TLS.
+2. **Backend Deployment:** Bootstrap the sole Super Admin via `python3 -m vuz_backend.cli init-super-admin` before exposing `vuz-backend` externally behind HTTPS/TLS.
 3. **Device Bridges:** Install Termux (`com.termux`) with `allow-external-apps=true` for Termux Bridge, and Shizuku (`moe.shizuku.privileged.api`) for ADB-level tier elevation without root.

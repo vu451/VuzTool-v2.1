@@ -16,6 +16,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from . import __version__
 from .db import Database, now_ms
 from .security import (
     ADMIN_PERMISSIONS,
@@ -97,6 +98,22 @@ class VuzBackendApp:
             headers.update(extra_headers)
         return status, headers, json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
+    def _parse_cookies(self, headers: Dict[str, str]) -> Dict[str, str]:
+        raw = headers.get("cookie") or headers.get("Cookie") or ""
+        out: Dict[str, str] = {}
+        for part in raw.split(";"):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                out[k.strip()] = urllib.parse.unquote(v.strip())
+        return out
+
+    def _session_cookie_header(self, token: str, headers: Dict[str, str], clear: bool = False) -> str:
+        proto = (headers.get("x-forwarded-proto") or "").strip().lower()
+        secure_attr = "; Secure" if proto == "https" else ""
+        if clear:
+            return f"vuz_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{secure_attr}"
+        return f"vuz_session={urllib.parse.quote(token, safe='')}; HttpOnly; SameSite=Strict; Path=/; Max-Age=900{secure_attr}"
+
     def _parse_json(self, body: bytes) -> Dict[str, Any]:
         if not body:
             return {}
@@ -112,9 +129,13 @@ class VuzBackendApp:
 
     def _require_auth(self, headers: Dict[str, str]) -> Dict[str, Any]:
         auth = headers.get("authorization", "") or headers.get("Authorization", "")
-        if not auth.lower().startswith("bearer "):
+        token = ""
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+        else:
+            token = self._parse_cookies(headers).get("vuz_session", "").strip()
+        if not token:
             raise HttpError(401, "Missing Bearer access token", "UNAUTHORIZED")
-        token = auth[7:].strip()
         claims = self.keyring.verify_jwt(token)
         if not claims:
             raise HttpError(401, "Invalid or expired access token", "TOKEN_EXPIRED")
@@ -309,8 +330,32 @@ class VuzBackendApp:
         if time.time() > self.local_token_expires_at:
             raise HttpError(401, "Local session token expired", "LOCAL_TOKEN_EXPIRED")
         provided = (headers.get("x-vuz-session-token") or "").strip()
+        if not provided:
+            provided = self._parse_cookies(headers).get("vuz_local_token", "").strip()
         if not provided or not hmac.compare_digest(provided, self.local_session_token):
             raise HttpError(401, "Missing or invalid X-Vuz-Session-Token", "LOCAL_TOKEN_REQUIRED")
+
+    def _check_idempotency(self, headers: Dict[str, str], data: Dict[str, Any], actor_name: str, route: str) -> Tuple[str, Optional[Tuple[int, Dict[str, str], bytes]]]:
+        idem = (headers.get("x-idempotency-key") or str(data.get("idempotency_key") or "")).strip()[:80]
+        if not idem:
+            return "", None
+        scoped = f"{actor_name}:{route}:{idem}"
+        cutoff = now_ms() - 600_000
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM idempotency_keys WHERE created_at < ?", (cutoff,))
+            row = conn.execute("SELECT status_code, response_json FROM idempotency_keys WHERE idem_key=?", (scoped,)).fetchone()
+        if row is not None:
+            return scoped, self._json_resp(int(row["status_code"]), json.loads(row["response_json"]))
+        return scoped, None
+
+    def _store_idempotency(self, scoped_key: str, actor_name: str, route: str, status: int, payload: Dict[str, Any]) -> None:
+        if not scoped_key:
+            return
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO idempotency_keys(idem_key, actor, route, status_code, response_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (scoped_key, actor_name, route, status, json.dumps(payload, ensure_ascii=False), now_ms()),
+            )
 
     def _require_local_bridge_security(
         self,
@@ -368,6 +413,9 @@ class VuzBackendApp:
         norm_headers = {k.lower(): v for k, v in headers.items()}
 
         try:
+            if len(body) > 1_048_576:
+                raise HttpError(413, "Request payload too large (max 1 MiB)", "PAYLOAD_TOO_LARGE")
+
             if method.upper() == "OPTIONS":
                 raise HttpError(403, "CORS preflight disabled", "CORS_DISABLED")
 
@@ -377,6 +425,19 @@ class VuzBackendApp:
 
             if not path.startswith("/api/"):
                 return self._serve_web(path)
+
+            if path == "/api/local/unlock" and method.upper() == "POST":
+                data = self._parse_json(body)
+                tok = (norm_headers.get("x-vuz-session-token") or str(data.get("token", ""))).strip()
+                if self.require_local_token:
+                    if time.time() > self.local_token_expires_at:
+                        raise HttpError(401, "Local session token expired", "LOCAL_TOKEN_EXPIRED")
+                    if not tok or not hmac.compare_digest(tok, self.local_session_token):
+                        raise HttpError(401, "Invalid local session token", "LOCAL_TOKEN_REQUIRED")
+                proto = (norm_headers.get("x-forwarded-proto") or "").strip().lower()
+                sec = "; Secure" if proto == "https" else ""
+                cookie = f"vuz_local_token={urllib.parse.quote(tok, safe='')}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400{sec}"
+                return self._json_resp(200, {"ok": True}, extra_headers={"Set-Cookie": cookie})
 
             if path.startswith("/api/termux/"):
                 self._require_local_bridge_security(norm_headers, method.upper(), path, body, client_ip)
@@ -396,20 +457,21 @@ class VuzBackendApp:
             "/admin": "admin.html",
             "/admin/": "admin.html",
         }
+        web_root = self.web_dir.resolve()
         if path in route_map:
-            target = self.web_dir / route_map[path]
+            target = (web_root / route_map[path]).resolve()
         elif path.startswith("/static/"):
             rel = path[len("/static/"):].lstrip("/")
-            if ".." in rel:
+            if not rel or ".." in rel or "\\" in rel:
                 raise HttpError(403, "Path traversal blocked", "FORBIDDEN")
-            target = (self.web_dir / rel).resolve()
-            if not str(target).startswith(str(self.web_dir.resolve())):
+            target = (web_root / rel).resolve()
+            if not target.is_relative_to(web_root):
                 raise HttpError(403, "Path traversal blocked", "FORBIDDEN")
         else:
             raise HttpError(404, "Web route not found", "NOT_FOUND")
 
         if not target.exists() or not target.is_file():
-            return self._json_resp(404, {"ok": False, "error": "Web portal asset not built yet"})
+            return self._json_resp(404, {"ok": False, "error": "Web portal asset not found", "code": "NOT_FOUND"})
         stat = target.stat()
         cache = getattr(self, "_web_cache", None)
         if cache is None:
@@ -420,14 +482,28 @@ class VuzBackendApp:
         if cached is not None and cached[0] == stat.st_mtime_ns:
             ctype, content = cached[1], cached[2]
         else:
-            ctype, _ = mimetypes.guess_type(key)
+            ext = target.suffix.lower()
+            explicit_types = {
+                ".js": "application/javascript",
+                ".mjs": "application/javascript",
+                ".css": "text/css",
+                ".html": "text/html",
+                ".svg": "image/svg+xml",
+                ".json": "application/json",
+            }
+            ctype = explicit_types.get(ext) or (mimetypes.guess_type(key)[0] or "application/octet-stream")
             content = target.read_bytes()
             cache[key] = (stat.st_mtime_ns, ctype, content)
         headers = {
-            "Content-Type": f"{ctype or 'text/html'}; charset=utf-8",
+            "Content-Type": f"{ctype}; charset=utf-8",
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",
-            "Content-Security-Policy": "default-src 'self' 'unsafe-inline' data:; img-src 'self' data: https:; connect-src 'self';",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": (
+                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                "img-src 'self' data: https:; connect-src 'self'; "
+                "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';"
+            ),
             "Cache-Control": "public, max-age=300" if path.startswith("/static/") else "no-cache",
         }
         return 200, headers, content
@@ -451,7 +527,7 @@ class VuzBackendApp:
                 {
                     "ok": True,
                     "service": "vuz-unified-backend",
-                    "version": "2.1.0",
+                    "version": __version__,
                     "uptime_sec": round(time.time() - self.started_at, 2),
                     "super_admin_initialized": sa_exists,
                     "users_count": users_cnt,
@@ -550,8 +626,20 @@ class VuzBackendApp:
             return self._json_resp(200, {"ok": True, "policy": dict(row) if row else None})
 
         if path == "/api/plugins" and method == "GET":
+            status_f = (query.get("status", [""])[0] or "").strip().upper()
+            q_str = (query.get("q", [""])[0] or "").strip().lower()
+            clauses: List[str] = []
+            params: List[Any] = []
+            if status_f in ("PENDING", "APPROVED", "REJECTED", "REVOKED"):
+                clauses.append("status=?")
+                params.append(status_f)
+            if q_str:
+                clauses.append("(LOWER(id) LIKE ? OR LOWER(name) LIKE ? OR LOWER(author) LIKE ?)")
+                like = f"%{q_str}%"
+                params.extend([like, like, like])
+            where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
             with self.db.connect() as conn:
-                rows = [dict(r) for r in conn.execute("SELECT * FROM plugins ORDER BY created_at DESC").fetchall()]
+                rows = [dict(r) for r in conn.execute(f"SELECT * FROM plugins {where_sql} ORDER BY created_at DESC", params).fetchall()]
             return self._json_resp(200, {"ok": True, "plugins": rows})
 
         if path == "/api/plugins/catalog" and method == "GET":
@@ -559,7 +647,7 @@ class VuzBackendApp:
                 rows = [dict(r) for r in conn.execute("SELECT * FROM plugins WHERE is_trusted=1 AND is_enabled=1 AND is_revoked=0 ORDER BY created_at DESC").fetchall()]
                 revoked = [r["id"] for r in conn.execute("SELECT id FROM plugins WHERE is_revoked=1").fetchall()]
             catalog_payload = {
-                "catalog_version": 1,
+                "catalog_version": 2,
                 "issued_at": now_ms(),
                 "revoked_ids": revoked,
                 "plugins": [
@@ -575,6 +663,16 @@ class VuzBackendApp:
                         "download_url": r["download_url"],
                         "signer_cert_sha256": r["signer_cert_sha256"],
                         "manifest_json": r["manifest_json"],
+                        "trust_level": r.get("trust_level", "OFFICIAL" if r.get("is_trusted") else "UNVERIFIED"),
+                        "license_type": r.get("license_type", "MIT"),
+                        "source_url": r.get("source_url", ""),
+                        "permissions": json.loads(r.get("permissions_json") or "[]"),
+                        "entrypoint": r.get("entrypoint", ""),
+                        "signature_ed25519_b64": r.get("signature_ed25519_b64", ""),
+                        "author_public_key_hex": r.get("author_public_key_hex", ""),
+                        "install_count": int(r.get("install_count") or 0),
+                        "rating_avg": round(float(r.get("rating_sum") or 0) / int(r["rating_count"]), 2) if int(r.get("rating_count") or 0) > 0 else 0.0,
+                        "rating_count": int(r.get("rating_count") or 0),
                     }
                     for r in rows
                 ],
@@ -619,7 +717,11 @@ class VuzBackendApp:
             self._grant_license(int(uid), "FREE", device_id, "self_register")
             bundle = self._issue_session_tokens(user_row, device_id)
             bundle["recovery_codes"] = codes
-            return self._json_resp(201, {"ok": True, **bundle})
+            return self._json_resp(
+                201,
+                {"ok": True, **bundle},
+                extra_headers={"Set-Cookie": self._session_cookie_header(bundle["access_token"], headers)},
+            )
 
         if path in ("/api/auth/login", "/api/login") and method == "POST":
             if not self.limiter.allow(f"login:{client_ip}", max_requests=20, window_seconds=60):
@@ -662,7 +764,12 @@ class VuzBackendApp:
                 else:
                     conn.execute("UPDATE users SET failed_attempts=0, lockout_until=0 WHERE id=?", (user["id"],))
             self.db.audit(username, "auth.login", username, f"device={device_id}", "INFO")
-            return self._json_resp(200, {"ok": True, **self._issue_session_tokens(user, device_id)})
+            bundle = self._issue_session_tokens(user, device_id)
+            return self._json_resp(
+                200,
+                {"ok": True, **bundle},
+                extra_headers={"Set-Cookie": self._session_cookie_header(bundle["access_token"], headers)},
+            )
 
         if path == "/api/auth/refresh" and method == "POST":
             data = self._parse_json(body)
@@ -707,7 +814,11 @@ class VuzBackendApp:
                 },
                 ttl_seconds=900,
             )
-            return self._json_resp(200, {"ok": True, "access_token": access_token, "refresh_token": new_rt, "expires_in": 900})
+            return self._json_resp(
+                200,
+                {"ok": True, "access_token": access_token, "refresh_token": new_rt, "expires_in": 900},
+                extra_headers={"Set-Cookie": self._session_cookie_header(access_token, headers)},
+            )
 
         if path == "/api/auth/logout" and method == "POST":
             actor = self._require_auth(headers)
@@ -718,7 +829,11 @@ class VuzBackendApp:
                     conn.execute("UPDATE refresh_tokens SET is_revoked=1 WHERE token_hash=? AND user_id=?", (sha256_hex(rt), actor["user_id"]))
                 else:
                     conn.execute("UPDATE refresh_tokens SET is_revoked=1 WHERE user_id=? AND device_id=?", (actor["user_id"], actor["device_id"]))
-            return self._json_resp(200, {"ok": True})
+            return self._json_resp(
+                200,
+                {"ok": True},
+                extra_headers={"Set-Cookie": self._session_cookie_header("", headers, clear=True)},
+            )
 
         # ---- Bank Webhook (HMAC signed) ----
         if path == "/api/payments/webhook" and method == "POST":
@@ -900,21 +1015,106 @@ class VuzBackendApp:
             manifest = data.get("manifest_json")
             if not pid or not name or not isinstance(manifest, str):
                 raise HttpError(400, "id, name, and manifest_json string required", "BAD_REQUEST")
+            if not re.match(r"^[a-z0-9._-]{3,64}$", pid):
+                raise HttpError(400, "Invalid plugin id (3-64 chars: a-z, 0-9, ., _, -)", "INVALID_PLUGIN_ID")
+            with self.db.connect() as conn:
+                u_ban = conn.execute("SELECT is_plugin_banned FROM users WHERE id=?", (actor["user_id"],)).fetchone()
+                if u_ban and int(u_ban["is_plugin_banned"]) == 1:
+                    raise HttpError(403, "Author is banned from submitting plugins", "AUTHOR_BANNED")
+                existing = conn.execute("SELECT author FROM plugins WHERE id=?", (pid,)).fetchone()
+                if existing is not None and existing["author"] != actor["username"] and actor["role"] not in ("admin", "super_admin"):
+                    raise HttpError(409, "Plugin ID already claimed by another author", "PLUGIN_ID_CONFLICT")
             try:
                 parsed_manifest = json.loads(manifest)
-                if parsed_manifest.get("action") not in ("http_get_status", "text_hash_sha256", "termux_script"):
+                if parsed_manifest.get("action") not in ("http_get_status", "text_hash_sha256", "termux_script", "vuzpkg_bundle"):
                     raise ValueError("Unsupported declarative action")
             except Exception as exc:
                 raise HttpError(400, f"Invalid plugin manifest: {exc}", "INVALID_MANIFEST")
             digest = sha256_hex(manifest)
+            perms = data.get("permissions", parsed_manifest.get("permissions", []))
+            if not isinstance(perms, list):
+                perms = []
+            perms_clean = [str(p).strip()[:48] for p in perms if str(p).strip()][:12]
+            license_type = str(data.get("license_type", parsed_manifest.get("license", "MIT"))).strip()[:40] or "MIT"
+            source_url = str(data.get("source_url", parsed_manifest.get("source_url", ""))).strip()[:240]
+            entrypoint = str(data.get("entrypoint", parsed_manifest.get("entrypoint", ""))).strip()[:120]
+            sig_b64 = str(data.get("signature_ed25519_b64", "")).strip()[:256]
+            pub_hex = str(data.get("author_public_key_hex", "")).strip()[:128]
+            trust_level = "VERIFIED_AUTHOR" if (sig_b64 and len(pub_hex) == 64) else "UNVERIFIED"
             with self.db.connect() as conn:
                 conn.execute(
-                    """INSERT OR REPLACE INTO plugins(id, name, version, description, author, category, sha256, manifest_json, is_trusted, is_enabled, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)""",
-                    (pid, name, str(data.get("version", "1.0.0")), str(data.get("description", "")), actor["username"], str(data.get("category", "custom")), digest, manifest, now_ms()),
+                    """INSERT OR REPLACE INTO plugins(
+                        id, name, version, description, author, category, sha256, manifest_json,
+                        plugin_type, download_url, is_revoked, is_trusted, is_enabled, status, trust_level,
+                        license_type, source_url, permissions_json, entrypoint, signature_ed25519_b64, author_public_key_hex, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        pid,
+                        name[:80],
+                        str(data.get("version", "1.0.0"))[:32],
+                        str(data.get("description", ""))[:400],
+                        actor["username"],
+                        str(data.get("category", "custom"))[:32],
+                        digest,
+                        manifest,
+                        str(data.get("plugin_type", "DECLARATIVE")).upper()[:24],
+                        str(data.get("download_url", ""))[:300],
+                        trust_level,
+                        license_type,
+                        source_url,
+                        json.dumps(perms_clean),
+                        entrypoint,
+                        sig_b64,
+                        pub_hex,
+                        now_ms(),
+                    ),
                 )
-            self.db.audit(actor["username"], "plugin.submit", pid, f"sha256={digest[:16]}", "INFO")
-            return self._json_resp(201, {"ok": True, "id": pid, "sha256": digest, "is_trusted": False})
+            self.db.audit(actor["username"], "plugin.submit", pid, f"sha256={digest[:16]},trust={trust_level}", "INFO")
+            return self._json_resp(201, {"ok": True, "id": pid, "sha256": digest, "is_trusted": False, "status": "PENDING", "trust_level": trust_level})
+
+        if path.startswith("/api/plugins/") and method == "POST":
+            parts = path.strip("/").split("/")
+            if len(parts) == 4:
+                pid = parts[2]
+                sub_action = parts[3]
+                if sub_action == "report":
+                    data = self._parse_json(body)
+                    reason = str(data.get("reason", "")).strip()[:80]
+                    details = str(data.get("details", "")).strip()[:400]
+                    if not reason:
+                        raise HttpError(400, "Report reason required", "BAD_REQUEST")
+                    with self.db.connect() as conn:
+                        if conn.execute("SELECT 1 FROM plugins WHERE id=?", (pid,)).fetchone() is None:
+                            raise HttpError(404, "Plugin not found", "NOT_FOUND")
+                        cur = conn.execute(
+                            "INSERT INTO plugin_reports(plugin_id, reporter_username, reason, details, status, created_at) VALUES (?, ?, ?, ?, 'OPEN', ?)",
+                            (pid, actor["username"], reason, details, now_ms()),
+                        )
+                        rid = int(cur.lastrowid)
+                    self.db.audit(actor["username"], "plugin.report", pid, f"reason={reason}", "WARN")
+                    return self._json_resp(201, {"ok": True, "report_id": rid, "status": "OPEN"})
+                if sub_action == "rate":
+                    data = self._parse_json(body)
+                    rating = int(data.get("rating", 0))
+                    if rating < 1 or rating > 5:
+                        raise HttpError(400, "Rating must be between 1 and 5", "INVALID_RATING")
+                    comment = str(data.get("comment", "")).strip()[:300]
+                    with self.db.connect() as conn:
+                        if conn.execute("SELECT 1 FROM plugins WHERE id=?", (pid,)).fetchone() is None:
+                            raise HttpError(404, "Plugin not found", "NOT_FOUND")
+                        conn.execute(
+                            "INSERT OR REPLACE INTO plugin_reviews(plugin_id, username, rating, comment, created_at) VALUES (?, ?, ?, ?, ?)",
+                            (pid, actor["username"], rating, comment, now_ms()),
+                        )
+                        agg = conn.execute("SELECT COALESCE(SUM(rating),0) AS s, COUNT(*) AS c FROM plugin_reviews WHERE plugin_id=?", (pid,)).fetchone()
+                        conn.execute("UPDATE plugins SET rating_sum=?, rating_count=? WHERE id=?", (int(agg["s"]), int(agg["c"]), pid))
+                    return self._json_resp(200, {"ok": True, "rating_avg": round(float(agg["s"]) / max(1, int(agg["c"])), 2), "rating_count": int(agg["c"])})
+                if sub_action == "install-hit":
+                    with self.db.connect() as conn:
+                        res = conn.execute("UPDATE plugins SET install_count = install_count + 1 WHERE id=?", (pid,))
+                        if res.rowcount == 0:
+                            raise HttpError(404, "Plugin not found", "NOT_FOUND")
+                    return self._json_resp(200, {"ok": True})
 
         if path == "/api/telemetry/heartbeat" and method == "POST":
             data = self._parse_json(body)
@@ -946,6 +1146,8 @@ class VuzBackendApp:
                         "active_licenses": conn.execute("SELECT COUNT(*) FROM user_licenses WHERE is_revoked=0 AND plan_code!='FREE'").fetchone()[0],
                         "pending_payments": conn.execute("SELECT COUNT(*) FROM payment_requests WHERE status='PENDING'").fetchone()[0],
                         "plugins": conn.execute("SELECT COUNT(*) FROM plugins").fetchone()[0],
+                        "pending_plugins": conn.execute("SELECT COUNT(*) FROM plugins WHERE status='PENDING' AND is_revoked=0").fetchone()[0],
+                        "open_reports": conn.execute("SELECT COUNT(*) FROM plugin_reports WHERE status='OPEN'").fetchone()[0],
                         "alerts": conn.execute("SELECT COUNT(*) FROM audit_logs WHERE severity='ALERT'").fetchone()[0],
                         "telemetry_recent": [dict(r) for r in conn.execute("SELECT * FROM telemetry_events ORDER BY id DESC LIMIT 20").fetchall()],
                     }
@@ -980,9 +1182,30 @@ class VuzBackendApp:
 
             if path == "/api/admin/users" and method == "GET":
                 self._require_perm(actor, "users.manage")
+                page = max(1, int(query.get("page", ["1"])[0] or 1))
+                page_size = min(100, max(1, int(query.get("page_size", ["50"])[0] or 50)))
+                q_str = (query.get("q", [""])[0] or "").strip().lower()
+                role_f = (query.get("role", [""])[0] or "").strip().lower()
+                status_f = (query.get("status", [""])[0] or "").strip().lower()
+                sort_dir = "DESC" if (query.get("sort", ["asc"])[0] or "").strip().lower() == "desc" else "ASC"
+                clauses: List[str] = []
+                params: List[Any] = []
+                if q_str:
+                    clauses.append("LOWER(username) LIKE ?")
+                    params.append(f"%{q_str}%")
+                if role_f in ("user", "admin", "super_admin"):
+                    clauses.append("role=?")
+                    params.append(role_f)
+                if status_f == "locked":
+                    clauses.append("is_locked=1")
+                elif status_f == "active":
+                    clauses.append("is_locked=0")
+                where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
                 with self.db.connect() as conn:
+                    total = int(conn.execute(f"SELECT COUNT(*) FROM users {where_sql}", params).fetchone()[0])
+                    offset = (page - 1) * page_size
                     rows = []
-                    for r in conn.execute("SELECT * FROM users ORDER BY id ASC").fetchall():
+                    for r in conn.execute(f"SELECT * FROM users {where_sql} ORDER BY id {sort_dir} LIMIT ? OFFSET ?", (*params, page_size, offset)).fetchall():
                         lic = conn.execute(
                             "SELECT plan_code, expires_at, transfer_count FROM user_licenses WHERE user_id=? AND is_revoked=0 ORDER BY id DESC LIMIT 1",
                             (r["id"],),
@@ -1001,16 +1224,20 @@ class VuzBackendApp:
                                 "created_at": r["created_at"],
                             }
                         )
-                return self._json_resp(200, {"ok": True, "users": rows})
+                total_pages = max(1, (total + page_size - 1) // page_size)
+                return self._json_resp(200, {"ok": True, "users": rows, "pagination": {"page": page, "page_size": page_size, "total": total, "total_pages": total_pages}})
 
             if path.startswith("/api/admin/users/") and method == "POST":
                 parts = path.strip("/").split("/")
                 if len(parts) == 5:
                     target_id = int(parts[3])
                     action = parts[4]
+                    data = self._parse_json(body)
+                    idem_key, cached_resp = self._check_idempotency(headers, data, actor["username"], path)
+                    if cached_resp is not None:
+                        return cached_resp
                     if action == "lock":
                         self._require_perm(actor, "users.manage")
-                        data = self._parse_json(body)
                         locked = 1 if data.get("locked", True) else 0
                         with self.db.connect() as conn:
                             target = conn.execute("SELECT * FROM users WHERE id=?", (target_id,)).fetchone()
@@ -1024,30 +1251,60 @@ class VuzBackendApp:
                             if locked:
                                 conn.execute("UPDATE refresh_tokens SET is_revoked=1 WHERE user_id=?", (target_id,))
                         self.db.audit(actor["username"], "user.lock_toggle", target["username"], f"locked={locked}", "WARN")
-                        return self._json_resp(200, {"ok": True})
+                        out_p = {"ok": True}
+                        self._store_idempotency(idem_key, actor["username"], path, 200, out_p)
+                        return self._json_resp(200, out_p)
                     if action == "grant-plan":
                         self._require_perm(actor, "licenses.manage")
-                        data = self._parse_json(body)
                         p_code = str(data.get("plan_code", "MONTHLY")).strip().upper() or "FREE"
                         self._grant_license(target_id, p_code, str(data.get("device_id", "")), actor["username"])
-                        return self._json_resp(200, {"ok": True, "user_id": target_id, "plan_code": p_code})
+                        out_p = {"ok": True, "user_id": target_id, "plan_code": p_code}
+                        self._store_idempotency(idem_key, actor["username"], path, 200, out_p)
+                        return self._json_resp(200, out_p)
                     if action in ("reset-device", "reset-devices"):
                         self._require_perm(actor, "licenses.manage")
                         with self.db.connect() as conn:
                             conn.execute("UPDATE user_licenses SET transfer_count=0, device_id='UNBOUND', bound_device_hashes_json='[]', anomaly_flag=0 WHERE user_id=? AND is_revoked=0", (target_id,))
                         self.db.audit(actor["username"], "license.reset_device", f"user:{target_id}", "Reset 2-device binding", "INFO")
-                        return self._json_resp(200, {"ok": True})
+                        out_p = {"ok": True}
+                        self._store_idempotency(idem_key, actor["username"], path, 200, out_p)
+                        return self._json_resp(200, out_p)
 
             if path == "/api/admin/payments" and method == "GET":
                 self._require_perm(actor, "payments.confirm")
+                page = max(1, int(query.get("page", ["1"])[0] or 1))
+                page_size = min(100, max(1, int(query.get("page_size", ["50"])[0] or 50)))
+                method_f = (query.get("method", [""])[0] or "").strip().upper()
+                status_f = (query.get("status", [""])[0] or "").strip().upper()
+                q_str = (query.get("q", [""])[0] or "").strip().lower()
+                clauses: List[str] = []
+                params: List[Any] = []
+                if method_f and method_f != "ALL":
+                    clauses.append("method=?")
+                    params.append(method_f)
+                if status_f and status_f != "ALL":
+                    clauses.append("status=?")
+                    params.append(status_f)
+                if q_str:
+                    clauses.append("(LOWER(username) LIKE ? OR LOWER(transfer_ref) LIKE ?)")
+                    like = f"%{q_str}%"
+                    params.extend([like, like])
+                where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
                 with self.db.connect() as conn:
-                    rows = [dict(r) for r in conn.execute("SELECT * FROM payment_requests ORDER BY id DESC LIMIT 100").fetchall()]
-                return self._json_resp(200, {"ok": True, "payments": rows})
+                    total = int(conn.execute(f"SELECT COUNT(*) FROM payment_requests {where_sql}", params).fetchone()[0])
+                    offset = (page - 1) * page_size
+                    rows = [dict(r) for r in conn.execute(f"SELECT * FROM payment_requests {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?", (*params, page_size, offset)).fetchall()]
+                total_pages = max(1, (total + page_size - 1) // page_size)
+                return self._json_resp(200, {"ok": True, "payments": rows, "pagination": {"page": page, "page_size": page_size, "total": total, "total_pages": total_pages}})
 
             if path.startswith("/api/admin/payments/") and path.endswith("/resolve") and method == "POST":
                 self._require_perm(actor, "payments.confirm")
                 pid = int(path.strip("/").split("/")[3])
-                approve = bool(self._parse_json(body).get("approve", True))
+                data = self._parse_json(body)
+                idem_key, cached_resp = self._check_idempotency(headers, data, actor["username"], path)
+                if cached_resp is not None:
+                    return cached_resp
+                approve = bool(data.get("approve", True))
                 with self.db.connect() as conn:
                     req = conn.execute("SELECT * FROM payment_requests WHERE id=?", (pid,)).fetchone()
                     if req is None:
@@ -1063,7 +1320,9 @@ class VuzBackendApp:
                 if approve:
                     self._grant_license(uid, pcode, "", f"admin:{actor['username']}")
                 self.db.audit(actor["username"], "payment.resolve", req["transfer_ref"], f"approve={approve}", "INFO")
-                return self._json_resp(200, {"ok": True})
+                out_p = {"ok": True, "status": "APPROVED" if approve else "REJECTED"}
+                self._store_idempotency(idem_key, actor["username"], path, 200, out_p)
+                return self._json_resp(200, out_p)
 
             if path == "/api/admin/codes/generate" and method == "POST":
                 self._require_perm(actor, "codes.manage")
@@ -1115,6 +1374,25 @@ class VuzBackendApp:
                     self.db.audit(actor["username"], "plan.update", code, f"price={price_vnd},days={duration_days},grace={grace_h}", "INFO")
                     return self._json_resp(200, {"ok": True})
 
+            if path == "/api/admin/plugins/queue" and method == "GET":
+                self._require_perm(actor, "plugins.manage")
+                status_f = (query.get("status", ["ALL"])[0] or "ALL").strip().upper()
+                q_str = (query.get("q", [""])[0] or "").strip().lower()
+                clauses: List[str] = []
+                params: List[Any] = []
+                if status_f in ("PENDING", "APPROVED", "REJECTED", "REVOKED"):
+                    clauses.append("status=?")
+                    params.append(status_f)
+                if q_str:
+                    clauses.append("(LOWER(id) LIKE ? OR LOWER(name) LIKE ? OR LOWER(author) LIKE ?)")
+                    like = f"%{q_str}%"
+                    params.extend([like, like, like])
+                where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+                with self.db.connect() as conn:
+                    plugins_rows = [dict(r) for r in conn.execute(f"SELECT * FROM plugins {where_sql} ORDER BY created_at DESC LIMIT 100", params).fetchall()]
+                    reports_rows = [dict(r) for r in conn.execute("SELECT * FROM plugin_reports ORDER BY CASE WHEN status='OPEN' THEN 0 ELSE 1 END, id DESC LIMIT 100").fetchall()]
+                return self._json_resp(200, {"ok": True, "plugins": plugins_rows, "reports": reports_rows})
+
             if path == "/api/admin/plugins/publish" and method == "POST":
                 self._require_perm(actor, "plugins.manage")
                 data = self._parse_json(body)
@@ -1124,12 +1402,16 @@ class VuzBackendApp:
                     raise HttpError(400, "id and name required", "BAD_REQUEST")
                 manifest = str(data.get("manifest_json", "{}"))
                 digest = str(data.get("sha256", "")).strip() or sha256_hex(manifest)
+                trust_level = str(data.get("trust_level", "OFFICIAL")).strip().upper()
+                if trust_level not in ("OFFICIAL", "VERIFIED_AUTHOR", "UNVERIFIED"):
+                    trust_level = "OFFICIAL"
                 with self.db.connect() as conn:
                     conn.execute(
                         """INSERT OR REPLACE INTO plugins(
                             id, name, version, description, author, category, sha256, manifest_json,
-                            plugin_type, download_url, signer_cert_sha256, is_revoked, is_trusted, is_enabled, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, 1, ?)""",
+                            plugin_type, download_url, signer_cert_sha256, is_revoked, is_trusted, is_enabled,
+                            status, trust_level, license_type, source_url, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, 1, 'APPROVED', ?, ?, ?, ?)""",
                         (
                             pid,
                             name,
@@ -1142,11 +1424,79 @@ class VuzBackendApp:
                             str(data.get("plugin_type", "DECLARATIVE")).upper(),
                             str(data.get("download_url", "")),
                             str(data.get("signer_cert_sha256", "")),
+                            trust_level,
+                            str(data.get("license_type", "MIT"))[:40],
+                            str(data.get("source_url", ""))[:240],
                             now_ms(),
                         ),
                     )
                 self.db.audit(actor["username"], "plugin.publish", pid, f"type={data.get('plugin_type')}", "INFO")
                 return self._json_resp(201, {"ok": True, "id": pid, "sha256": digest})
+
+            if path.startswith("/api/admin/plugins/") and path.endswith("/review") and method == "POST":
+                self._require_perm(actor, "plugins.manage")
+                pid = path.strip("/").split("/")[3]
+                data = self._parse_json(body)
+                idem_key, cached_resp = self._check_idempotency(headers, data, actor["username"], path)
+                if cached_resp is not None:
+                    return cached_resp
+                approve = bool(data.get("approve", True))
+                reason = str(data.get("reason", "")).strip()[:240]
+                trust_level = str(data.get("trust_level", "")).strip().upper()
+                with self.db.connect() as conn:
+                    pl = conn.execute("SELECT * FROM plugins WHERE id=?", (pid,)).fetchone()
+                    if pl is None:
+                        raise HttpError(404, "Plugin not found", "NOT_FOUND")
+                    if sha256_hex(pl["manifest_json"]) != pl["sha256"]:
+                        raise HttpError(409, "Plugin SHA-256 integrity mismatch", "HASH_MISMATCH")
+                    if approve:
+                        final_trust = trust_level if trust_level in ("OFFICIAL", "VERIFIED_AUTHOR", "UNVERIFIED") else (pl["trust_level"] or "VERIFIED_AUTHOR")
+                        conn.execute(
+                            "UPDATE plugins SET status='APPROVED', is_trusted=1, is_enabled=1, is_revoked=0, rejection_reason='', trust_level=? WHERE id=?",
+                            (final_trust, pid),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE plugins SET status='REJECTED', is_trusted=0, is_enabled=0, rejection_reason=? WHERE id=?",
+                            (reason or "Rejected by moderator", pid),
+                        )
+                self.db.audit(actor["username"], "plugin.review", pid, f"approve={approve},reason={reason}", "INFO" if approve else "WARN")
+                out_p = {"ok": True, "id": pid, "status": "APPROVED" if approve else "REJECTED"}
+                self._store_idempotency(idem_key, actor["username"], path, 200, out_p)
+                return self._json_resp(200, out_p)
+
+            if path.startswith("/api/admin/reports/") and path.endswith("/resolve") and method == "POST":
+                self._require_perm(actor, "plugins.manage")
+                rid = int(path.strip("/").split("/")[3])
+                data = self._parse_json(body)
+                idem_key, cached_resp = self._check_idempotency(headers, data, actor["username"], path)
+                if cached_resp is not None:
+                    return cached_resp
+                act = str(data.get("action", "dismiss")).strip().lower()
+                if act not in ("takedown", "takedown_ban_author", "dismiss"):
+                    raise HttpError(400, "action must be takedown, takedown_ban_author, or dismiss", "BAD_REQUEST")
+                with self.db.connect() as conn:
+                    rep = conn.execute("SELECT * FROM plugin_reports WHERE id=?", (rid,)).fetchone()
+                    if rep is None:
+                        raise HttpError(404, "Report not found", "NOT_FOUND")
+                    new_status = "DISMISSED" if act == "dismiss" else "TAKEDOWN"
+                    conn.execute(
+                        "UPDATE plugin_reports SET status=?, resolved_by=?, resolved_at=? WHERE id=?",
+                        (new_status, actor["username"], now_ms(), rid),
+                    )
+                    if act in ("takedown", "takedown_ban_author"):
+                        conn.execute(
+                            "UPDATE plugins SET is_revoked=1, is_enabled=0, is_trusted=0, status='REVOKED', rejection_reason=? WHERE id=?",
+                            (f"Takedown via report #{rid}", rep["plugin_id"]),
+                        )
+                        if act == "takedown_ban_author":
+                            pl = conn.execute("SELECT author FROM plugins WHERE id=?", (rep["plugin_id"],)).fetchone()
+                            if pl:
+                                conn.execute("UPDATE users SET is_plugin_banned=1 WHERE username=?", (pl["author"],))
+                self.db.audit(actor["username"], "plugin.report_resolve", f"report:{rid}", f"action={act},plugin={rep['plugin_id']}", "ALERT" if act != "dismiss" else "INFO")
+                out_p = {"ok": True, "report_id": rid, "status": new_status}
+                self._store_idempotency(idem_key, actor["username"], path, 200, out_p)
+                return self._json_resp(200, out_p)
 
             if path.startswith("/api/admin/plugins/") and path.endswith("/trust") and method == "POST":
                 self._require_perm(actor, "plugins.manage")
@@ -1159,21 +1509,33 @@ class VuzBackendApp:
                     if sha256_hex(pl["manifest_json"]) != pl["sha256"]:
                         self.db.audit(actor["username"], "plugin.sha_mismatch", pid, "Integrity check failed", "ALERT")
                         raise HttpError(409, "Plugin SHA-256 integrity mismatch", "HASH_MISMATCH")
-                    conn.execute("UPDATE plugins SET is_trusted=?, is_enabled=?, is_revoked=0 WHERE id=?", (trust, trust, pid))
+                    conn.execute(
+                        "UPDATE plugins SET is_trusted=?, is_enabled=?, is_revoked=0, status=? WHERE id=?",
+                        (trust, trust, "APPROVED" if trust else "PENDING", pid),
+                    )
                 self.db.audit(actor["username"], "plugin.trust", pid, f"trust={trust}", "INFO")
                 return self._json_resp(200, {"ok": True})
 
             if path.startswith("/api/admin/plugins/") and path.endswith("/revoke") and method == "POST":
                 self._require_perm(actor, "plugins.manage")
                 pid = path.strip("/").split("/")[3]
-                revoked = 1 if self._parse_json(body).get("revoked", True) else 0
+                data = self._parse_json(body)
+                idem_key, cached_resp = self._check_idempotency(headers, data, actor["username"], path)
+                if cached_resp is not None:
+                    return cached_resp
+                revoked = 1 if data.get("revoked", True) else 0
                 with self.db.connect() as conn:
                     pl = conn.execute("SELECT * FROM plugins WHERE id=?", (pid,)).fetchone()
                     if pl is None:
                         raise HttpError(404, "Plugin not found", "NOT_FOUND")
-                    conn.execute("UPDATE plugins SET is_revoked=?, is_enabled=? WHERE id=?", (revoked, 0 if revoked else 1, pid))
+                    conn.execute(
+                        "UPDATE plugins SET is_revoked=?, is_enabled=?, status=? WHERE id=?",
+                        (revoked, 0 if revoked else 1, "REVOKED" if revoked else "APPROVED", pid),
+                    )
                 self.db.audit(actor["username"], "plugin.revoke", pid, f"revoked={revoked}", "WARN" if revoked else "INFO")
-                return self._json_resp(200, {"ok": True})
+                out_p = {"ok": True}
+                self._store_idempotency(idem_key, actor["username"], path, 200, out_p)
+                return self._json_resp(200, out_p)
 
             if path == "/api/admin/ota/publish" and method == "POST":
                 self._require_perm(actor, "ota.manage")
@@ -1194,12 +1556,12 @@ class VuzBackendApp:
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         (
                             ch,
-                            str(data.get("version", "1.0.0")),
+                            str(data.get("version", __version__)),
                             ver_code,
                             min_vc,
                             str(data.get("apk_url", "https://github.com/vu451/VuzTool-v2.1/releases/latest/download/kim-vu-universal.apk")),
                             str(data.get("apk_sha256", "")),
-                            str(data.get("termux_version", "1.0.0")),
+                            str(data.get("termux_version", __version__)),
                             str(data.get("release_notes", "")),
                             is_paused,
                             rollout_pct,
@@ -1435,9 +1797,31 @@ class VuzBackendApp:
 
             if path == "/api/admin/audit" and method == "GET":
                 self._require_perm(actor, "audit.view")
+                page = max(1, int(query.get("page", ["1"])[0] or 1))
+                page_size = min(100, max(1, int(query.get("page_size", ["50"])[0] or 50)))
+                sev_f = (query.get("severity", [""])[0] or "").strip().upper()
+                q_str = (query.get("q", [""])[0] or "").strip().lower()
+                clauses: List[str] = []
+                params: List[Any] = []
+                if sev_f in ("INFO", "WARN", "ALERT"):
+                    clauses.append("severity=?")
+                    params.append(sev_f)
+                if q_str:
+                    clauses.append("(LOWER(actor) LIKE ? OR LOWER(action) LIKE ? OR LOWER(target) LIKE ? OR LOWER(details) LIKE ?)")
+                    like = f"%{q_str}%"
+                    params.extend([like, like, like, like])
+                where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
                 with self.db.connect() as conn:
-                    rows = [dict(r) for r in conn.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT 100").fetchall()]
-                return self._json_resp(200, {"ok": True, "logs": rows})
+                    total = int(conn.execute(f"SELECT COUNT(*) FROM audit_logs {where_sql}", params).fetchone()[0])
+                    offset = (page - 1) * page_size
+                    rows = [dict(r) for r in conn.execute(f"SELECT * FROM audit_logs {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?", (*params, page_size, offset)).fetchall()]
+                total_pages = max(1, (total + page_size - 1) // page_size)
+                return self._json_resp(200, {"ok": True, "logs": rows, "pagination": {"page": page, "page_size": page_size, "total": total, "total_pages": total_pages}})
+
+            if path == "/api/admin/audit/verify" and method == "GET":
+                self._require_perm(actor, "audit.view")
+                result = self.db.verify_audit_chain()
+                return self._json_resp(200, {"ok": True, **result})
 
             if path == "/api/admin/audit/export" and method == "GET":
                 self._require_perm(actor, "audit.view")

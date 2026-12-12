@@ -26,6 +26,9 @@ T1_ALLOWLIST = {"mkdir", "touch", "cp", "mv", "tee"}
 T2_ALLOWLIST = {
     "pkg", "apt", "pip", "pip3", "python", "python3", "git", "curl", "wget",
     "nmap", "openssl", "tar", "unzip", "zip", "chmod", "chown",
+    "termux-x11", "termux-reload-settings", "startxfce4", "xfce4-session",
+    "startlxqt", "vncserver", "code-server", "dbus-launch",
+    "node", "npm", "clang",
 }
 ALLOWED_COMMANDS = T0_ALLOWLIST | T1_ALLOWLIST | T2_ALLOWLIST
 FORBIDDEN_MARKERS = ("..", "/.ssh", "~/.ssh", "/.gnupg", "~/.gnupg", "termux.properties", "session.token", "/etc/shadow")

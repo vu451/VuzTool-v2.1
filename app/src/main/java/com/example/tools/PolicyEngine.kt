@@ -48,6 +48,9 @@ object PolicyEngine {
   private val t2ApprovalAllowlist = setOf(
     "pkg", "apt", "pip", "pip3", "python", "python3", "git", "curl", "wget",
     "nmap", "openssl", "tar", "unzip", "zip", "chmod", "chown",
+    "termux-x11", "termux-reload-settings", "startxfce4", "xfce4-session",
+    "startlxqt", "vncserver", "code-server", "dbus-launch",
+    "node", "npm", "clang",
   )
 
   private val t3ForbiddenCommands = setOf(
@@ -316,6 +319,19 @@ object PolicyEngine {
         "Bị chặn (T3): Không cho phép flood ping (-f).",
         "Blocked (T3): Flood ping (-f) is not permitted.",
         tokens,
+      )
+    }
+
+    if (cmd == "vuz" && tokens.drop(1).any { it in setOf("--x11-enable-external", "--x11-stop") }) {
+      return PolicyDecision(
+        tier = PolicyTier.T2_APPROVAL_REQUIRED,
+        allowed = true,
+        blocked = false,
+        requiresApproval = true,
+        requiresStrongConfirm = false,
+        normalizedTokens = tokens,
+        reasonVi = "T2: Thao tác cấu hình/dừng phiên Termux:X11 cần người dùng xác nhận.",
+        reasonEn = "T2: Termux:X11 setup or stop action requires user confirmation.",
       )
     }
 

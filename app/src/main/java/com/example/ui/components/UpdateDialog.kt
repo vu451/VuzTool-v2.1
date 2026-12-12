@@ -217,6 +217,20 @@ fun AppUpdateDialog(
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurface,
                 )
+                if (otaUiState.errorCode == "INSTALL_PERMISSION" && com.example.security.DistributionPolicy.allowSelfOtaUpdates) {
+                  Button(
+                    onClick = {
+                      runCatching {
+                        context.startActivity(com.example.tools.ApkInstallManager.openUnknownAppSourcesSettingsIntent(context))
+                      }.onFailure { err ->
+                        com.example.security.VuzLogger.w("UpdateDialog", "Failed to open install unknown apps settings", err)
+                      }
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ota_open_install_settings_button"),
+                  ) {
+                    Text(androidx.compose.ui.res.stringResource(com.example.R.string.perm_open_settings))
+                  }
+                }
                 TextButton(
                   onClick = {
                     onDismissFailure()

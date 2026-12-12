@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
@@ -23,6 +24,7 @@ import com.example.security.DistributionPolicy
 import com.example.ui.theme.VuzStrings
 import com.example.tools.AndroidWorkflowApprovalNotifier
 import com.example.tools.ApkInstallManager
+import com.example.tools.ModBackupRecord
 import com.example.tools.OtaDownloadWorker
 import com.example.tools.PluginCapability
 import com.example.tools.PluginDownloadWorker
@@ -30,6 +32,7 @@ import com.example.tools.PluginSandboxEnforcer
 import com.example.tools.SignedCatalogPlugin
 import com.example.tools.SignedPluginManager
 import com.example.tools.VerifiedPluginCatalog
+import com.example.tools.VuzPkgInspectResult
 import com.example.tools.VuzPluginType
 import com.example.tools.WorkflowCodec
 import com.example.tools.WorkflowEngine
@@ -110,6 +113,15 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _catalogSyncing = MutableStateFlow(false)
   val catalogSyncing: StateFlow<Boolean> = _catalogSyncing.asStateFlow()
+
+  private val _catalogError = MutableStateFlow<String?>(null)
+  val catalogError: StateFlow<String?> = _catalogError.asStateFlow()
+
+  private val _pendingVuzPkgInspect = MutableStateFlow<VuzPkgInspectResult?>(null)
+  val pendingVuzPkgInspect: StateFlow<VuzPkgInspectResult?> = _pendingVuzPkgInspect.asStateFlow()
+
+  private val _modBackups = MutableStateFlow<Map<String, ModBackupRecord>>(repo.listModBackups())
+  val modBackups: StateFlow<Map<String, ModBackupRecord>> = _modBackups.asStateFlow()
 
   private val _activeDownloadWorkId = MutableStateFlow<UUID?>(null)
   private val _activeDownloadPluginId = MutableStateFlow<String?>(null)
@@ -1260,6 +1272,7 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     if (_catalogSyncing.value) return
     viewModelScope.launch {
       _catalogSyncing.value = true
+      _catalogError.value = null
       val backendUrl = settings.value.backendUrl.trimEnd('/')
       val candidateUrl = remoteUrlOverride?.trim()?.takeIf { it.isNotBlank() }
         ?: "$backendUrl/api/plugins/catalog"
@@ -1276,6 +1289,7 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
             _statusBanner.value = "Đã xác minh chữ ký Ed25519 (${verified.plugins.size} gói)."
           },
           onFailure = {
+            _catalogError.value = it.message ?: "Chữ ký danh mục không hợp lệ."
             _statusBanner.value = "Chữ ký danh mục từ xa không hợp lệ — giữ danh mục đã ký cục bộ."
           },
         )
@@ -1285,6 +1299,126 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
         _statusBanner.value = "Đang dùng danh mục Ed25519 ngoại tuyến (${local.plugins.size} gói)."
       }
       _catalogSyncing.value = false
+    }
+  }
+
+  fun inspectVuzPkgUri(uri: Uri) {
+    viewModelScope.launch {
+      repo.inspectVuzPkgUri(uri).fold(
+        onSuccess = { _pendingVuzPkgInspect.value = it },
+        onFailure = { _statusBanner.value = it.message ?: "Gói .vuzpkg không hợp lệ." },
+      )
+    }
+  }
+
+  fun dismissPendingVuzPkg() {
+    _pendingVuzPkgInspect.value = null
+  }
+
+  fun confirmInstallPendingVuzPkg(userConfirmedUnverified: Boolean) {
+    val inspect = _pendingVuzPkgInspect.value ?: return
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.installInspectedVuzPkg(cur, inspect, userConfirmedUnverified).fold(
+        onSuccess = { installed ->
+          _pendingVuzPkgInspect.value = null
+          _statusBanner.value = if (installed.isTrusted) {
+            "Đã cài .vuzpkg '${installed.name}' v${installed.version} (${inspect.trustTier.labelVi})."
+          } else {
+            "Đã cài .vuzpkg '${installed.name}' ở trạng thái bị khóa an toàn. Hãy duyệt quyền Sandbox trước khi chạy."
+          }
+        },
+        onFailure = { err ->
+          _pendingVuzPkgInspect.value = null
+          _statusBanner.value = err.message ?: "Không thể cài .vuzpkg."
+        },
+      )
+    }
+  }
+
+  fun submitCommunityPlugin(
+    id: String,
+    name: String,
+    version: String,
+    description: String,
+    category: String,
+    pluginType: String,
+    licenseType: String,
+    sourceUrl: String,
+    manifestJson: String,
+    permissions: List<String>,
+  ) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.submitCommunityPlugin(
+        cur, id, name, version, description, category, pluginType, licenseType, sourceUrl, manifestJson, permissions
+      ).fold(
+        onSuccess = {
+          _statusBanner.value = "Đã gửi gói '$name' vào hàng đợi kiểm duyệt Web Admin (PENDING)."
+        },
+        onFailure = { _statusBanner.value = it.message ?: "Gửi plugin thất bại." },
+      )
+    }
+  }
+
+  fun rateCatalogPlugin(pluginId: String, rating: Int, comment: String) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.rateCatalogPlugin(cur, pluginId, rating, comment).fold(
+        onSuccess = { json ->
+          val avg = json.optDouble("rating_avg", rating.toDouble())
+          val cnt = json.optInt("rating_count", 1)
+          _statusBanner.value = "Đã gửi đánh giá $rating★ (TB $avg★ / $cnt lượt)."
+          syncSignedPluginCatalog()
+        },
+        onFailure = { _statusBanner.value = it.message ?: "Không thể gửi đánh giá." },
+      )
+    }
+  }
+
+  fun reportCatalogPlugin(pluginId: String, reason: String, details: String) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.reportCatalogPlugin(cur, pluginId, reason, details).fold(
+        onSuccess = { json ->
+          val rid = json.optInt("report_id", 0)
+          _statusBanner.value = "Đã gửi báo cáo #$rid tới Admin để xử lý."
+        },
+        onFailure = { _statusBanner.value = it.message ?: "Không thể gửi báo cáo." },
+      )
+    }
+  }
+
+  fun backupAndApplyModConfig(
+    modId: String,
+    displayName: String,
+    targetUri: Uri,
+    configContent: String,
+    license: String,
+    sourceUrl: String,
+  ) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.backupAndApplyModConfig(cur, modId, displayName, targetUri, configContent, license, sourceUrl).fold(
+        onSuccess = { rec ->
+          _modBackups.value = repo.listModBackups()
+          _statusBanner.value = "Đã sao lưu gốc (${rec.originalSha256.take(10)}…) & áp dụng '$displayName'."
+        },
+        onFailure = { _statusBanner.value = it.message ?: "Áp dụng gói Mod thất bại." },
+      )
+    }
+  }
+
+  fun restoreModOriginal(modId: String, overrideUri: Uri? = null) {
+    val cur = effectiveWorkspaceSession()
+    viewModelScope.launch {
+      repo.restoreModOriginal(cur, modId, overrideUri).fold(
+        onSuccess = { rec ->
+          _modBackups.value = repo.listModBackups()
+          _statusBanner.value = "Đã khôi phục nguyên bản '${rec.displayName}' (SHA-256 đã xác thực)."
+        },
+        onFailure = { _statusBanner.value = it.message ?: "Khôi phục bản gốc thất bại." },
+      )
     }
   }
 

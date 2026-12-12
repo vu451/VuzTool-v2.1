@@ -105,9 +105,10 @@ def main() -> None:
     args = parser.parse_args()
 
     _validate_loopback_host(args.host)
+    from vuz_backend import __version__
     app = VuzBackendApp(Path(args.data_dir), require_local_token=not args.no_local_token)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(app))
-    print(f"Vuz Unified Backend v2.1.0 listening on http://{args.host}:{args.port}")
+    print(f"Vuz Unified Backend v{__version__} listening on http://{args.host}:{args.port}")
     print(f"Web User Portal : http://{args.host}:{args.port}/portal")
     print(f"Web Admin Center: http://{args.host}:{args.port}/admin")
     print(f"Ed25519 PubKey  : {app.keyring.ed25519_public_hex}")

@@ -40,6 +40,7 @@ object CommandPaletteActions {
   const val NEW_TODO = "new_todo"
   const val POMODORO = "pomodoro"
   const val NETWORK_DOCTOR = "network_doctor"
+  const val OPEN_STORE = "open_store"
 }
 
 object CommandPaletteEngine {
@@ -111,6 +112,14 @@ object CommandPaletteEngine {
         subtitle = VuzStrings.t(language, "Kiểm tra DNS, độ trễ & kết nối", "Check DNS, latency & connectivity"),
         keywords = "network doctor dns ping speed internet",
         target = CommandPaletteTarget.QuickAction(CommandPaletteActions.NETWORK_DOCTOR),
+      ),
+      CommandPaletteItem(
+        id = "act_${CommandPaletteActions.OPEN_STORE}",
+        kind = CommandPaletteKind.ACTION,
+        title = VuzStrings.t(language, "Kho gói & Plugin (.vuzpkg)", "Package Store & Mod Hub"),
+        subtitle = VuzStrings.t(language, "Cài plugin Ed25519, .vuzpkg, theme & Mod Hub", "Install Ed25519 plugins, .vuzpkg, themes & Mod Hub"),
+        keywords = "store kho goi vuzpkg plugin mod hub theme",
+        target = CommandPaletteTarget.QuickAction(CommandPaletteActions.OPEN_STORE),
       ),
     )
 

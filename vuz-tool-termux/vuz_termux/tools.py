@@ -265,3 +265,61 @@ def emit_android_bridge_payload(action: str, data: Dict[str, Any]) -> Dict[str, 
         except Exception:
             launched = False
     return {"ok": True, "bridge_file": str(out_file), "deep_link": deep_link, "android_intent_sent": launched}
+
+
+def inspect_x11_desktop_status() -> Dict[str, Any]:
+    props_path = Path.home() / ".termux" / "termux.properties"
+    allow_external = False
+    if props_path.exists():
+        for line in props_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            stripped = line.strip()
+            if not stripped.startswith("#") and stripped.replace(" ", "") == "allow-external-apps=true":
+                allow_external = True
+                break
+    disk = shutil.disk_usage(str(Path.home()))
+    bins = ("termux-x11", "xfce4-session", "startxfce4", "startlxqt", "vncserver", "code-server", "node", "clang")
+    available = {b: (shutil.which(b) is not None) for b in bins}
+    return {
+        "ok": True,
+        "arch": platform.machine(),
+        "allow_external_apps": allow_external,
+        "disk_free_mb": round(disk.free / (1024 * 1024), 1),
+        "binaries": available,
+    }
+
+
+def enable_allow_external_apps() -> Dict[str, Any]:
+    termux_dir = Path.home() / ".termux"
+    termux_dir.mkdir(parents=True, exist_ok=True)
+    props_path = termux_dir / "termux.properties"
+    lines: List[str] = []
+    if props_path.exists():
+        lines = props_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    already = any((not l.strip().startswith("#")) and l.strip().replace(" ", "") == "allow-external-apps=true" for l in lines)
+    if not already:
+        lines.append("allow-external-apps=true")
+        props_path.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
+    reloaded = False
+    if shutil.which("termux-reload-settings"):
+        try:
+            subprocess.run(["termux-reload-settings"], timeout=3, check=False)
+            reloaded = True
+        except Exception:
+            reloaded = False
+    return {"ok": True, "allow_external_apps": True, "already_present": already, "reloaded": reloaded}
+
+
+def stop_x11_desktop() -> Dict[str, Any]:
+    """Stops only allowlisted X11/DE/VNC user processes cleanly."""
+    targets = ("termux-x11", "xfce4-session", "startxfce4", "startlxqt", "Xtigervnc", "code-server")
+    stopped: List[str] = []
+    if shutil.which("pkill"):
+        for proc_name in targets:
+            try:
+                res = subprocess.run(["pkill", "-x", proc_name], timeout=2, check=False)
+                if res.returncode == 0:
+                    stopped.append(proc_name)
+            except Exception:
+                pass
+    return {"ok": True, "stopped_processes": stopped}
+

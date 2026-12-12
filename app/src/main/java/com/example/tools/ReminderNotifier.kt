@@ -68,8 +68,8 @@ object ReminderNotifier {
       .build()
     try {
       NotificationManagerCompat.from(context).notify(id, notif)
-    } catch (_: SecurityException) {
-      // Ignore if notification permission is revoked concurrently
+    } catch (e: SecurityException) {
+      com.example.security.VuzLogger.w("ReminderNotifier", "POST_NOTIFICATIONS missing or revoked when posting alert", e)
     }
   }
 

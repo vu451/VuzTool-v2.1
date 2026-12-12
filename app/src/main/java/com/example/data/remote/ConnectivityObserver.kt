@@ -42,7 +42,9 @@ class ConnectivityObserver(context: Context) {
     }
     try {
       cm.registerDefaultNetworkCallback(callback)
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+      if (e is kotlinx.coroutines.CancellationException) throw e
+      com.example.security.VuzLogger.w("ConnectivityObserver", "Failed to register default network callback", e)
       trySend(currentStatus())
     }
     awaitClose {

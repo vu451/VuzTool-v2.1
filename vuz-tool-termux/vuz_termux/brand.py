@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import sys
 
+from . import __version__
+
 USE_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR", "") == ""
 
 CYAN = "\033[96m" if USE_COLOR else ""
@@ -23,7 +25,7 @@ GEAR_V_ASCII = r"""
   |   /    \/    \   |       \ V /| |_| |/ /    | | (_) | (_) | |
   |  |  \      /  |  |        \_/  \__,_/___|   |_|\___/ \___/|_|
    \  '. \    / .'  /
-    '-.  '----'  .-'        [ TERMUX EDITION • v2.1.0 • ECOSYSTEM ]
+    '-.  '----'  .-'        [ TERMUX EDITION • v""" + __version__ + r""" • ECOSYSTEM ]
        '-.____.-'
 """.strip("\n")
 

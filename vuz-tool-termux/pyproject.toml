@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vuz-tool-termux"
-version = "2.1.0"
+version = "3.0.0"
 description = "Vuz Tool Termux Edition — Pure Python CLI/TUI system, network, security, AI & Android Bridge suite"
 readme = "README.md"
 requires-python = ">=3.11"

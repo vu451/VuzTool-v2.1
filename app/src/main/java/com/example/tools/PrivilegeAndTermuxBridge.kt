@@ -685,10 +685,15 @@ object PrivilegeAndTermuxBridge {
             }
           }
         }
-      } catch (_: Exception) {
+      } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
         if (stopRequested.get()) {
           stderrBuf.append("\n[Stopped by user]")
           exitCode = 130
+        } else {
+          com.example.security.VuzLogger.w("TermuxBridge", "Local SSE stream interrupted", e)
+          stderrBuf.append("\n[SSE interrupted: ${com.example.security.VuzLogger.redact(e.message ?: e.javaClass.simpleName)}]")
+          if (exitCode == null) exitCode = 1
         }
       } finally {
         activeHttpCall = null

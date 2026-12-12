@@ -87,21 +87,26 @@ fun PulsingStatusDot(
   modifier: Modifier = Modifier,
 ) {
   val vuzColors = LocalVuzColors.current
+  val reduceMotion = rememberReduceMotion()
   val color = if (online) vuzColors.success else vuzColors.warning
-  val transition = rememberInfiniteTransition(label = "status_pulse")
-  val pulseAlpha by transition.animateFloat(
-    initialValue = 0.45f,
-    targetValue = 1f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(1100, easing = FastOutSlowInEasing),
-      repeatMode = RepeatMode.Reverse,
-    ),
-    label = "dot_alpha",
-  )
+  val pulseAlpha = if (online && !reduceMotion) {
+    val transition = rememberInfiniteTransition(label = "status_pulse")
+    transition.animateFloat(
+      initialValue = 0.45f,
+      targetValue = 1f,
+      animationSpec = infiniteRepeatable(
+        animation = tween(1100, easing = FastOutSlowInEasing),
+        repeatMode = RepeatMode.Reverse,
+      ),
+      label = "dot_alpha",
+    ).value
+  } else {
+    0.95f
+  }
   Box(
     modifier = modifier
       .size(8.dp)
-      .alpha(if (online) pulseAlpha else 0.9f)
+      .alpha(pulseAlpha)
       .clip(CircleShape)
       .background(color),
   )
@@ -506,13 +511,18 @@ fun TerminalOutputBox(
 
 @Composable
 fun GearVAnimatedEmblem(modifier: Modifier = Modifier) {
-  val inf = rememberInfiniteTransition(label = "gear_v_pulse")
-  val glowAlpha by inf.animateFloat(
-    initialValue = 0.35f,
-    targetValue = 0.85f,
-    animationSpec = infiniteRepeatable(tween(1500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-    label = "glow_alpha",
-  )
+  val reduceMotion = rememberReduceMotion()
+  val glowAlpha = if (reduceMotion) {
+    0.7f
+  } else {
+    val inf = rememberInfiniteTransition(label = "gear_v_pulse")
+    inf.animateFloat(
+      initialValue = 0.35f,
+      targetValue = 0.85f,
+      animationSpec = infiniteRepeatable(tween(1500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+      label = "glow_alpha",
+    ).value
+  }
   Box(
     modifier = modifier
       .size(88.dp)

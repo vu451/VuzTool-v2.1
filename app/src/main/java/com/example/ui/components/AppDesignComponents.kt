@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import android.content.Context
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -16,11 +19,13 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -385,6 +390,99 @@ fun ErrorState(
         Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
         Text(retryLabel)
+      }
+    }
+  }
+}
+
+@Composable
+fun rememberReduceMotion(): Boolean {
+  val context = LocalContext.current
+  return remember(context) {
+    runCatching {
+      val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+      val powerSave = pm?.isPowerSaveMode == true
+      val animScale = Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+      powerSave || animScale == 0f
+    }.getOrDefault(false)
+  }
+}
+
+@Composable
+fun SkeletonCardList(
+  count: Int = 3,
+  modifier: Modifier = Modifier,
+) {
+  Column(
+    modifier = modifier.fillMaxWidth().testTag("loading_skeleton"),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    repeat(count.coerceIn(1, 6)) {
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth(0.45f)
+              .height(14.dp)
+              .clip(RoundedCornerShape(6.dp))
+              .background(MaterialTheme.colorScheme.surfaceVariant),
+          )
+          Box(
+            modifier = Modifier
+              .fillMaxWidth(0.9f)
+              .height(12.dp)
+              .clip(RoundedCornerShape(6.dp))
+              .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun OfflineCachedBanner(
+  language: AppLanguage,
+  modifier: Modifier = Modifier,
+  onRetry: (() -> Unit)? = null,
+) {
+  val colors = LocalVuzColors.current
+  Surface(
+    modifier = modifier.fillMaxWidth().testTag("offline_cached_banner"),
+    shape = RoundedCornerShape(14.dp),
+    color = colors.warning.copy(alpha = 0.14f),
+    border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.5f)),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Row(
+        modifier = Modifier.weight(1f),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Icon(Icons.Filled.CloudOff, contentDescription = null, tint = colors.warning, modifier = Modifier.size(18.dp))
+        Text(
+          text = VuzStrings.t(
+            language,
+            "Đang ngoại tuyến — hiển thị dữ liệu đã lưu cục bộ",
+            "Offline mode — showing cached local data",
+          ),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+      if (onRetry != null) {
+        TextButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) {
+          Text(VuzStrings.t(language, "Thử lại", "Retry"))
+        }
       }
     }
   }

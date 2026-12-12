@@ -37,6 +37,15 @@ data class SignedCatalogPlugin(
   val permissions: List<String>,
   val accentHex: String,
   val manifestJson: String,
+  val trustLevel: String = "OFFICIAL",
+  val licenseType: String = "MIT",
+  val sourceUrl: String = "",
+  val entrypoint: String = "",
+  val signatureEd25519B64: String = "",
+  val authorPublicKeyHex: String = "",
+  val installCount: Int = 0,
+  val ratingAvg: Double = 0.0,
+  val ratingCount: Int = 0,
 ) {
   val packageName: String
     get() = runCatching { JSONObject(manifestJson).optString("package_name", "") }.getOrDefault("")
@@ -133,6 +142,15 @@ object SignedPluginManager {
               permissions = perms,
               accentHex = p.optString("accent_hex", "#00F0FF"),
               manifestJson = manifest,
+              trustLevel = p.optString("trust_level", "OFFICIAL").ifBlank { "OFFICIAL" },
+              licenseType = p.optString("license_type", "MIT").ifBlank { "MIT" },
+              sourceUrl = p.optString("source_url", ""),
+              entrypoint = p.optString("entrypoint", ""),
+              signatureEd25519B64 = p.optString("signature_ed25519_b64", ""),
+              authorPublicKeyHex = p.optString("author_public_key_hex", ""),
+              installCount = p.optInt("install_count", 0),
+              ratingAvg = p.optDouble("rating_avg", 0.0),
+              ratingCount = p.optInt("rating_count", 0),
             )
           )
         }

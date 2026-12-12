@@ -16,6 +16,7 @@
     <string name="nav_licenses">Giấy phép</string>
     <string name="nav_admin">Quản trị</string>
     <string name="nav_settings">Cài đặt</string>
+    <string name="nav_store">Kho gói</string>
 
     <!-- Auth -->
     <string name="auth_setup_superadmin_title">Khởi tạo Super Admin Duy nhất</string>
@@ -118,4 +119,22 @@
     <string name="widget_network_bridge_down">Termux Bridge: Chưa chạy server cục bộ</string>
     <string name="widget_network_termux_missing">Termux: Chưa cài đặt</string>
     <string name="widget_network_refresh">Làm mới</string>
+
+    <!-- Permission Rationales & Channel Gating -->
+    <string name="perm_install_apk_title">Cấp quyền cài đặt APK (Direct)</string>
+    <string name="perm_install_apk_body">Kim Vũ cần quyền \'Cài đặt ứng dụng không xác định\' để cài gói tiện ích đã xác minh chữ ký hoặc cập nhật OTA trực tiếp. Bạn có thể tắt lại bất kỳ lúc nào trong Cài đặt.</string>
+    <string name="perm_install_apk_denied">Bạn chưa cấp quyền cài đặt APK ngoài. Tính năng này vẫn bị tắt an toàn.</string>
+    <string name="perm_overlay_title">Quyền hiển thị trên ứng dụng khác</string>
+    <string name="perm_overlay_body">Floating Telemetry HUD dùng quyền SYSTEM_ALERT_WINDOW chỉ để ghim thông số CPU/RAM/Pin theo nhu cầu của bạn, không đọc nội dung màn hình khác.</string>
+    <string name="perm_overlay_denied">Quyền lớp phủ HUD chưa được cấp. Các tính năng còn lại vẫn hoạt động bình thường.</string>
+    <string name="perm_termux_title">Cấp quyền Termux Bridge (RUN_COMMAND)</string>
+    <string name="perm_termux_body">Kim Vũ dùng quyền RUN_COMMAND để gửi lệnh đã qua kiểm duyệt Policy Engine tới Termux của bạn. Mọi lệnh nguy hiểm đều bị chặn mặc định.</string>
+    <string name="perm_termux_denied">Quyền Termux RUN_COMMAND bị từ chối. Bạn vẫn có thể dùng Local Server hoặc sao chép lệnh thủ công.</string>
+    <string name="perm_vpn_title">Giải thích quyền Local DNS VPN</string>
+    <string name="perm_vpn_body">Vuz Tool tạo VpnService hoàn toàn cục bộ trên thiết bị để định tuyến truy vấn DNS tới %1$s. Không có lưu lượng nào bị gửi ra máy chủ VPN bên thứ ba.</string>
+    <string name="perm_vpn_denied">Người dùng đã từ chối quyền VPN. Kết nối DNS vẫn giữ nguyên mặc định của hệ thống.</string>
+    <string name="perm_open_settings">Mở Cài đặt quyền</string>
+    <string name="perm_continue">Tiếp tục</string>
+    <string name="perm_cancel">Hủy</string>
+    <string name="channel_store_restricted">Tính năng này bị ẩn trên bản Store để tuân thủ chính sách quyền tối thiểu. Hãy dùng bản phát hành Direct nếu cần.</string>
 </resources>

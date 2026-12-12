@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -90,6 +91,7 @@ private enum class MainDestination(val route: String, val icon: ImageVector, val
   PERSONAL("personal", Icons.Filled.Widgets, false),
   TOOLS("tools", Icons.Filled.Build, true),
   AI("ai_hub", Icons.Filled.AutoAwesome, true),
+  STORE("store", Icons.Filled.Storefront, true),
   PROFILE("profile", Icons.Filled.AccountCircle, true),
   DEV_STUDIO("dev_studio", Icons.Filled.Terminal, false),
   CATEGORIES("categories", Icons.Filled.Category, false),
@@ -224,6 +226,9 @@ fun VuzToolApp(
   val vaultEntries by vm.vaultEntries.collectAsStateWithLifecycle()
   val signedCatalog by vm.signedCatalog.collectAsStateWithLifecycle()
   val catalogSyncing by vm.catalogSyncing.collectAsStateWithLifecycle()
+  val catalogError by vm.catalogError.collectAsStateWithLifecycle()
+  val pendingVuzPkgInspect by vm.pendingVuzPkgInspect.collectAsStateWithLifecycle()
+  val modBackups by vm.modBackups.collectAsStateWithLifecycle()
   val activeDownloadPluginId by vm.activeDownloadPluginId.collectAsStateWithLifecycle()
   val activeDownloadProgress by vm.activeDownloadProgress.collectAsStateWithLifecycle()
   val otaUiState by vm.otaUiState.collectAsStateWithLifecycle()
@@ -426,9 +431,9 @@ fun VuzToolApp(
 
     val barDestinations = remember(appMode) {
       if (appMode == AppMode.DEVELOPER) {
-        listOf(MainDestination.HOME, MainDestination.TOOLS, MainDestination.AI, MainDestination.DEV_STUDIO, MainDestination.PROFILE)
+        listOf(MainDestination.HOME, MainDestination.TOOLS, MainDestination.DEV_STUDIO, MainDestination.STORE, MainDestination.PROFILE)
       } else {
-        MainDestination.entries.filter { it.showInBar }
+        listOf(MainDestination.HOME, MainDestination.TOOLS, MainDestination.AI, MainDestination.STORE, MainDestination.PROFILE)
       }
     }
     val drawerDestinations = remember(session?.username, appMode) {
@@ -441,6 +446,7 @@ fun VuzToolApp(
           add(MainDestination.CATEGORIES)
         }
         add(MainDestination.TOOLS)
+        add(MainDestination.STORE)
         add(MainDestination.AI)
         add(MainDestination.PROFILE)
         if (session != null) {
@@ -455,6 +461,7 @@ fun VuzToolApp(
       MainDestination.PERSONAL -> VuzStrings.navDaily(language)
       MainDestination.TOOLS -> VuzStrings.navTools(language)
       MainDestination.AI -> VuzStrings.navAi(language)
+      MainDestination.STORE -> VuzStrings.navStore(language)
       MainDestination.PROFILE -> VuzStrings.navProfile(language)
       MainDestination.DEV_STUDIO -> VuzStrings.navDevStudio(language)
       MainDestination.CATEGORIES -> VuzStrings.navCategories(language)
@@ -705,6 +712,7 @@ fun VuzToolApp(
                   selectedThemePackId = settings.selectedThemePackId,
                   signedCatalog = signedCatalog,
                   catalogSyncing = catalogSyncing,
+                  isOnline = networkStatus.isOnline,
                   activeDownloadPluginId = activeDownloadPluginId,
                   activeDownloadProgress = activeDownloadProgress,
                   onConsumeInitialCategory = { pendingToolCategory = null },
@@ -735,6 +743,48 @@ fun VuzToolApp(
                   onNavigateLicenses = { currentDest = MainDestination.LICENSES },
                   onShowBanner = vm::postBanner,
                 )
+
+                MainDestination.STORE -> Box(
+                  modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+                    .padding(horizontal = 16.dp),
+                ) {
+                  PluginStoreScreen(
+                    language = language,
+                    plugins = plugins,
+                    runState = toolRunState,
+                    selectedThemePackId = settings.selectedThemePackId,
+                    signedCatalog = signedCatalog,
+                    catalogSyncing = catalogSyncing,
+                    isOnline = networkStatus.isOnline,
+                    catalogError = catalogError,
+                    activeDownloadPluginId = activeDownloadPluginId,
+                    activeDownloadProgress = activeDownloadProgress,
+                    onInstallPlugin = vm::installPlugin,
+                    onInstallPack = vm::installPluginPack,
+                    onToggleTrust = vm::togglePluginTrust,
+                    onRunPlugin = vm::runPlugin,
+                    onDeletePlugin = vm::deletePlugin,
+                    onSyncCatalog = vm::syncSignedPluginCatalog,
+                    onInstallSignedPlugin = vm::installSignedCatalogPlugin,
+                    onCancelPluginDownload = vm::cancelActivePluginDownload,
+                    onApplyThemePack = vm::setSelectedThemePack,
+                    onRollbackPlugin = vm::rollbackPlugin,
+                    onApproveCapabilities = vm::approvePluginCapabilitiesAndEnable,
+                    onShowBanner = vm::postBanner,
+                    pendingVuzPkgInspect = pendingVuzPkgInspect,
+                    modBackups = modBackups,
+                    onPickVuzPkgUri = vm::inspectVuzPkgUri,
+                    onConfirmInstallVuzPkg = vm::confirmInstallPendingVuzPkg,
+                    onDismissPendingVuzPkg = vm::dismissPendingVuzPkg,
+                    onSubmitCommunityPlugin = vm::submitCommunityPlugin,
+                    onRatePlugin = vm::rateCatalogPlugin,
+                    onReportPlugin = vm::reportCatalogPlugin,
+                    onBackupAndApplyMod = vm::backupAndApplyModConfig,
+                    onRestoreModOriginal = vm::restoreModOriginal,
+                  )
+                }
 
                 MainDestination.AI -> AiAssistantScreen(
                   language = language,
@@ -945,6 +995,7 @@ fun VuzToolApp(
                           text = destLabel(d),
                           maxLines = 1,
                           softWrap = false,
+                          overflow = TextOverflow.Ellipsis,
                           style = MaterialTheme.typography.labelMedium,
                         )
                       },
@@ -1132,6 +1183,9 @@ fun VuzToolApp(
                 pendingToolOpen = ToolDefinitions.find("net_connectivity_state")
                 currentDest = MainDestination.TOOLS
               }
+            }
+            CommandPaletteActions.OPEN_STORE -> {
+              currentDest = MainDestination.STORE
             }
           }
         }

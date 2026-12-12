@@ -27,10 +27,22 @@ object DistributionPolicy {
   val allowThirdPartyApkInstallers: Boolean
     get() = !isStoreBuild
 
+  /** Floating overlay HUD (SYSTEM_ALERT_WINDOW) is restricted to direct builds. */
+  val allowOverlayHud: Boolean
+    get() = !isStoreBuild
+
+  /** Direct Termux Bridge execution (RUN_COMMAND) is restricted to direct builds. */
+  val allowTermuxBridge: Boolean
+    get() = !isStoreBuild
+
   fun resolveChannel(raw: String): DistributionChannel =
     if (raw.trim().equals("store", ignoreCase = true)) DistributionChannel.STORE else DistributionChannel.DIRECT
 
   fun allowSelfOtaUpdatesFor(target: DistributionChannel): Boolean = target != DistributionChannel.STORE
 
   fun allowThirdPartyApkInstallersFor(target: DistributionChannel): Boolean = target != DistributionChannel.STORE
+
+  fun allowOverlayHudFor(target: DistributionChannel): Boolean = target != DistributionChannel.STORE
+
+  fun allowTermuxBridgeFor(target: DistributionChannel): Boolean = target != DistributionChannel.STORE
 }

@@ -3,61 +3,92 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Vuz Tool — Unified Ecosystem Hub</title>
+  <title>Vuz Tool — Unified Ecosystem &amp; Direct APK Hub</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span id="brandLogo"></span>
+      <span id="brandLogo" class="brand-logo"></span>
       <span>VUZ TOOL</span>
-      <span class="badge">v2.1 ECOSYSTEM</span>
+      <span id="versionBadge" class="badge">v3.0.0 ECOSYSTEM</span>
     </div>
     <nav class="nav">
-      <a href="/portal">User Portal</a>
-      <a href="/admin" class="btn-violet">Admin Center</a>
+      <a class="nav-link" href="/portal">User Portal</a>
+      <a class="nav-link btn-violet" href="/admin">Admin Center</a>
+      <button id="btnTheme" type="button" class="btn btn-sm">Sáng</button>
     </nav>
   </header>
-  <main class="container">
-    <div class="card" style="margin-bottom:18px; border-color: rgba(0,229,255,0.4);">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+
+  <main class="container stack-md">
+    <section id="localUnlockCard" class="card banner-warn stack-sm hidden">
+      <h2 class="section-title">Mở khóa Local Server (127.0.0.1)</h2>
+      <p class="muted small-text">vuz_server.py yêu cầu X-Vuz-Session-Token hiển thị trên terminal.</p>
+      <div class="row-wrap">
+        <input id="inLocalToken" type="password" class="inline-input" autocomplete="off" placeholder="X-Vuz-Session-Token" />
+        <button id="btnUnlockLocal" type="button" class="btn btn-primary">Mở khóa</button>
+      </div>
+    </section>
+
+    <section class="card card-accent">
+      <div class="row-between">
         <div>
-          <h1 style="margin:0 0 6px;">Vuz Tool Unified Control Hub</h1>
-          <p class="muted" style="margin:0;">Native Android APK • Termux Python CLI/TUI • Ed25519 Offline Licensing • RBAC Security</p>
+          <h1 class="hero-title">Vuz Tool Unified Control &amp; Direct APK Hub</h1>
+          <p class="muted">Native Android APK • Termux + Termux:X11 Desktop • Ed25519 Offline Licensing • .vuzpkg Store</p>
         </div>
-        <div style="display:flex; gap:10px;">
+        <div class="row-wrap">
           <a href="/portal" class="btn btn-primary">Mở User Portal</a>
-          <a href="/admin" class="btn btn-violet">Mở Super Admin Center</a>
+          <a href="/admin" class="btn btn-violet">Mở Web Admin</a>
         </div>
       </div>
-    </div>
-    <div class="grid" id="healthCards">
-      <div class="card"><div class="muted">Server Status</div><div class="stat-num" id="stStatus">...</div><div class="mono" id="stUptime">Checking /api/health</div></div>
-      <div class="card"><div class="muted">Ed25519 License Key</div><div class="badge badge-ok">ACTIVE</div><div class="mono" id="stPubKey" style="margin-top:8px;">...</div></div>
-      <div class="card"><div class="muted">Registered Accounts</div><div class="stat-num" id="stUsers">0</div><div class="muted" id="stSa">Super Admin check...</div></div>
-    </div>
-    <div class="card" style="margin-top:18px;">
-      <h3>OTA Channels & Artifacts</h3>
-      <div id="otaBox" class="mono muted">Loading releases...</div>
-    </div>
+    </section>
+
+    <section class="grid" id="healthCards">
+      <div class="card">
+        <div class="muted">Server Status</div>
+        <div class="stat-num" id="stStatus">...</div>
+        <div class="mono muted" id="stUptime">Checking /api/health</div>
+      </div>
+      <div class="card">
+        <div class="muted">Ed25519 License Key</div>
+        <span class="badge badge-ok">ACTIVE</span>
+        <div class="mono small-text" id="stPubKey">...</div>
+      </div>
+      <div class="card">
+        <div class="muted">Registered Accounts</div>
+        <div class="stat-num" id="stUsers">0</div>
+        <div class="muted small-text" id="stSa">Super Admin check...</div>
+      </div>
+    </section>
+
+    <section class="card stack-sm">
+      <h2 class="section-title">Kênh Tải APK Trực Tiếp (Direct Distribution &amp; OTA)</h2>
+      <p class="muted small-text">Luôn đối chiếu mã băm SHA-256 trước khi cài APK ngoài Play Store.</p>
+      <div id="otaGrid" class="grid"></div>
+    </section>
+
+    <section class="grid">
+      <div class="card stack-sm">
+        <h3 class="section-title">Hướng dẫn Cài đặt từ Nguồn không xác định</h3>
+        <ol class="step-list small-text">
+          <li>Tải file APK từ kênh Stable phía trên (hoặc GitHub Releases chính thức).</li>
+          <li>Kiểm tra toàn vẹn SHA-256 khớp với <code>SHA256SUMS.txt</code> phát hành kèm theo.</li>
+          <li>Mở tệp APK → Android yêu cầu bật <strong>Cài đặt ứng dụng không xác định</strong> cho trình duyệt hoặc Trình quản lý tệp → Nhấn Cài đặt.</li>
+          <li>Đối với Termux &amp; Termux:X11 Desktop, tải bộ Termux từ F-Droid / GitHub (không dùng bản Play Store cũ).</li>
+        </ol>
+      </div>
+      <div class="card stack-sm">
+        <h3 class="section-title">Lệnh Kiểm tra SHA-256 trước khi cài</h3>
+        <pre class="pre-box mono small-text"># Linux / Termux / macOS:
+sha256sum vuztool-direct-release.apk
+shasum -a 256 vuztool-direct-release.apk
+
+# Windows PowerShell:
+Get-FileHash .\vuztool-direct-release.apk -Algorithm SHA256</pre>
+      </div>
+    </section>
   </main>
-  <script src="/static/vuz-ui.js"></script>
-  <script>
-    document.getElementById("brandLogo").innerHTML = VuzWeb.logoSvg;
-    (async () => {
-      try {
-        const h = await VuzWeb.api("/api/health");
-        document.getElementById("stStatus").textContent = h.ok ? "ONLINE" : "ERR";
-        document.getElementById("stUptime").textContent = `v${h.version} • uptime ${h.uptime_sec}s`;
-        document.getElementById("stPubKey").textContent = h.ed25519_public_key_hex;
-        document.getElementById("stUsers").textContent = h.users_count;
-        document.getElementById("stSa").textContent = h.super_admin_initialized ? "Single Super Admin Active" : "Run CLI init-super-admin on server";
-        const ota = await VuzWeb.api("/api/ota/latest?channel=Stable");
-        if (ota.release) {
-          document.getElementById("otaBox").innerHTML = `Channel: <b>${VuzWeb.esc(ota.release.channel)}</b> | Android APK: <b>v${VuzWeb.esc(ota.release.version)}</b> | Termux CLI: <b>v${VuzWeb.esc(ota.release.termux_version)}</b><br/>Notes: ${VuzWeb.esc(ota.release.release_notes)}`;
-        }
-      } catch (e) { document.getElementById("stStatus").textContent = "OFFLINE"; }
-    })();
-  </script>
+
+  <script type="module" src="/static/index.js"></script>
 </body>
 </html>

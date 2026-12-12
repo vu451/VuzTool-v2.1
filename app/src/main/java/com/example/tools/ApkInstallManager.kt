@@ -299,16 +299,26 @@ object ApkInstallManager {
     return installApkViaPackageInstaller(context, outFile)
   }
 
+  fun canInstallUnknownApps(context: Context): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      context.packageManager.canRequestPackageInstalls()
+    } else true
+  }
+
+  fun openUnknownAppSourcesSettingsIntent(context: Context): Intent =
+    Intent(
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES
+      else Settings.ACTION_SECURITY_SETTINGS,
+      Uri.parse("package:${context.packageName}"),
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
   fun installApkViaPackageInstaller(context: Context, apkFile: File): Pair<Boolean, String> {
+    if (!com.example.security.DistributionPolicy.allowThirdPartyApkInstallers) {
+      return false to "Kênh phân phối Store không hỗ trợ cài đặt APK ngoài."
+    }
     if (!apkFile.exists()) return false to "Tệp APK không tồn tại."
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-      runCatching {
-        context.startActivity(
-          Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-      }
-      return false to "Hãy bật 'Cho phép từ nguồn này' cho Kim Vũ trong Cài đặt, rồi nhấn Cài đặt lại."
+    if (!canInstallUnknownApps(context)) {
+      return false to "Cần cấp quyền 'Cài đặt ứng dụng không xác định' trước khi cài APK."
     }
 
     return runCatching {

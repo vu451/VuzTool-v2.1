@@ -44,6 +44,37 @@ class VuzRepository(private val context: Context) {
   val deviceId: String by lazy { CryptoVault.computeDeviceId(context) }
   val deviceHash: String by lazy { CryptoVault.sha256Hex(deviceId) }
 
+  val pluginOtaHelper: RepositoryPluginOtaHelper by lazy {
+    RepositoryPluginOtaHelper(
+      context = context,
+      db = db,
+      prefs = prefs,
+      byokStore = byokStore,
+      serverClient = serverClient,
+      deviceId = deviceId,
+      auditFn = { actor, action, target, details, severity ->
+        audit(actor, action, target, details, severity)
+      },
+      withAutoRefreshFn = { baseUrl, initialAccess, deviceSecret, call ->
+        withBackendAutoRefresh(baseUrl, initialAccess, deviceSecret, call)
+      },
+    )
+  }
+
+  val agentHelper: RepositoryAgentHelper by lazy {
+    RepositoryAgentHelper(
+      context = context,
+      db = db,
+      prefs = prefs,
+      auditFn = { actor, action, target, details, severity ->
+        audit(actor, action, target, details, severity)
+      },
+      exportMarkdownFn = { conversationId ->
+        exportAiConversationMarkdown(conversationId)
+      },
+    )
+  }
+
   @Volatile private var proEntitlementCache: Triple<Long, Boolean, Long>? = null // (userId, isPro, cachedAtMs)
   @Volatile private var proCacheFingerprint: String = ""
 
@@ -1028,109 +1059,79 @@ class VuzRepository(private val context: Context) {
     return Result.success(Unit)
   }
 
-  suspend fun installPlugin(actor: AuthSessionState, id: String, name: String, desc: String, workflowJson: String): Result<Unit> {
-    val cleanId = id.trim().lowercase().replace(Regex("[^a-z0-9_]"), "_")
-    require(cleanId.isNotBlank() && name.isNotBlank()) { "Plugin ID and name required" }
-    val sha = CryptoVault.sha256Hex(workflowJson)
-    db.systemDao().upsertPlugin(
-      PluginEntity(
-        id = cleanId,
-        name = name.trim(),
-        version = "1.0.0",
-        description = desc.trim(),
-        author = actor.username,
-        category = "custom",
-        sha256 = sha,
-        workflowJson = workflowJson,
-        isTrusted = false,
-        isEnabled = false,
-      )
-    )
-    audit(actor.username, "plugin.install", cleanId, "SHA256=${sha.take(12)} (untrusted)", "INFO")
-    return Result.success(Unit)
-  }
+  suspend fun installPlugin(actor: AuthSessionState, id: String, name: String, desc: String, workflowJson: String): Result<Unit> =
+    pluginOtaHelper.installPlugin(actor, id, name, desc, workflowJson)
 
-  suspend fun setPluginTrust(actor: AuthSessionState, plugin: PluginEntity, trust: Boolean): Result<Unit> {
-    val actualHash = CryptoVault.sha256Hex(plugin.workflowJson)
-    if (actualHash != plugin.sha256) {
-      audit(actor.username, "plugin.hash_mismatch", plugin.id, "Integrity mismatch!", "ALERT")
-      return Result.failure(SecurityException("Plugin đã bị sửa đổi (SHA-256 mismatch)."))
-    }
-    db.systemDao().upsertPlugin(plugin.copy(isTrusted = trust, isEnabled = trust))
-    audit(actor.username, if (trust) "plugin.trust" else "plugin.untrust", plugin.id, "SHA256 verified", "INFO")
-    return Result.success(Unit)
-  }
+  suspend fun setPluginTrust(actor: AuthSessionState, plugin: PluginEntity, trust: Boolean): Result<Unit> =
+    pluginOtaHelper.setPluginTrust(actor, plugin, trust)
 
-  suspend fun installPluginStorePack(actor: AuthSessionState, pack: com.example.tools.PluginStorePack): Result<Unit> {
-    val sha = CryptoVault.sha256Hex(pack.workflowJson)
-    db.systemDao().upsertPlugin(
-      PluginEntity(
-        id = pack.id,
-        name = pack.nameVi,
-        version = pack.version,
-        description = pack.descriptionVi,
-        author = pack.author,
-        category = pack.category,
-        sha256 = sha,
-        workflowJson = pack.workflowJson,
-        isTrusted = true,
-        isEnabled = true,
-      )
-    )
-    audit(actor.username, "plugin.store_install", pack.id, "SHA256=${sha.take(12)}", "INFO")
-    return Result.success(Unit)
-  }
+  suspend fun installPluginStorePack(actor: AuthSessionState, pack: com.example.tools.PluginStorePack): Result<Unit> =
+    pluginOtaHelper.installPluginStorePack(actor, pack)
 
   suspend fun installSignedCatalogPlugin(
     actor: AuthSessionState,
     item: com.example.tools.SignedCatalogPlugin,
-  ): Result<PluginEntity> {
-    if (item.id.isBlank()) return Result.failure(IllegalArgumentException("Plugin ID không hợp lệ."))
-    val existing = db.systemDao().findPlugin(item.id)
-    val entity = com.example.tools.SignedPluginManager.toPluginEntity(item, existing)
-    db.systemDao().upsertPlugin(entity)
-    if (item.pluginType == com.example.tools.VuzPluginType.THEME) {
-      prefs.setSelectedThemePackId(item.themePackId)
-    }
-    audit(actor.username, "plugin.signed_install", item.id, "Type=${item.pluginType.code}, v=${item.version}", "INFO")
-    return Result.success(entity)
-  }
+  ): Result<PluginEntity> =
+    pluginOtaHelper.installSignedCatalogPlugin(actor, item)
 
-  suspend fun rollbackPlugin(actor: AuthSessionState, plugin: PluginEntity): Result<Unit> {
-    if (plugin.previousVersion.isBlank() || plugin.previousWorkflowJson.isBlank()) {
-      return Result.failure(IllegalStateException("Chưa có phiên bản trước đó để khôi phục (rollback)."))
-    }
-    val restoredSha = CryptoVault.sha256Hex(plugin.previousWorkflowJson)
-    db.systemDao().upsertPlugin(
-      plugin.copy(
-        version = plugin.previousVersion,
-        workflowJson = plugin.previousWorkflowJson,
-        sha256 = restoredSha,
-        previousVersion = "",
-        previousWorkflowJson = "",
-        status = "ROLLED_BACK",
-        isRevoked = false,
-      )
+  fun inspectVuzPkgUri(uri: android.net.Uri): Result<com.example.tools.VuzPkgInspectResult> =
+    pluginOtaHelper.inspectVuzPkgUri(uri)
+
+  suspend fun installInspectedVuzPkg(
+    actor: AuthSessionState,
+    inspect: com.example.tools.VuzPkgInspectResult,
+    userConfirmedUnverified: Boolean,
+  ): Result<PluginEntity> =
+    pluginOtaHelper.installInspectedVuzPkg(actor, inspect, userConfirmedUnverified)
+
+  suspend fun submitCommunityPlugin(
+    actor: AuthSessionState,
+    id: String,
+    name: String,
+    version: String,
+    description: String,
+    category: String,
+    pluginType: String,
+    licenseType: String,
+    sourceUrl: String,
+    manifestJson: String,
+    permissions: List<String>,
+  ): Result<JSONObject> =
+    pluginOtaHelper.submitCommunityPlugin(
+      actor, id, name, version, description, category, pluginType, licenseType, sourceUrl, manifestJson, permissions
     )
-    audit(actor.username, "plugin.rollback", plugin.id, "Restored v${plugin.previousVersion}", "INFO")
-    return Result.success(Unit)
-  }
 
-  suspend fun applyPluginKillSwitch(revokedIds: Set<String>) {
-    if (revokedIds.isEmpty()) return
-    val current = db.systemDao().observePlugins().first()
-    current.filter { it.id in revokedIds && !it.isRevoked }.forEach { p ->
-      db.systemDao().upsertPlugin(
-        p.copy(isRevoked = true, isEnabled = false, isTrusted = false, status = "REVOKED")
-      )
-      audit("system", "plugin.kill_switch", p.id, "Revoked by signed catalog", "ALERT")
-    }
-  }
+  suspend fun rateCatalogPlugin(actor: AuthSessionState, pluginId: String, rating: Int, comment: String): Result<JSONObject> =
+    pluginOtaHelper.rateCatalogPlugin(actor, pluginId, rating, comment)
 
-  suspend fun deletePlugin(actor: AuthSessionState, pluginId: String) {
-    db.systemDao().deletePlugin(pluginId)
-    audit(actor.username, "plugin.delete", pluginId, "Removed plugin", "INFO")
-  }
+  suspend fun reportCatalogPlugin(actor: AuthSessionState, pluginId: String, reason: String, details: String): Result<JSONObject> =
+    pluginOtaHelper.reportCatalogPlugin(actor, pluginId, reason, details)
+
+  suspend fun backupAndApplyModConfig(
+    actor: AuthSessionState,
+    modId: String,
+    displayName: String,
+    targetUri: android.net.Uri,
+    configContent: String,
+    license: String,
+    sourceUrl: String,
+  ): Result<com.example.tools.ModBackupRecord> =
+    pluginOtaHelper.backupAndApplyModConfig(actor, modId, displayName, targetUri, configContent, license, sourceUrl)
+
+  suspend fun restoreModOriginal(actor: AuthSessionState, modId: String, overrideUri: android.net.Uri? = null): Result<com.example.tools.ModBackupRecord> =
+    pluginOtaHelper.restoreModOriginal(actor, modId, overrideUri)
+
+  fun listModBackups(): Map<String, com.example.tools.ModBackupRecord> =
+    pluginOtaHelper.listModBackups()
+
+  suspend fun rollbackPlugin(actor: AuthSessionState, plugin: PluginEntity): Result<Unit> =
+    pluginOtaHelper.rollbackPlugin(actor, plugin)
+
+  suspend fun applyPluginKillSwitch(revokedIds: Set<String>) =
+    pluginOtaHelper.applyPluginKillSwitch(revokedIds)
+
+  suspend fun deletePlugin(actor: AuthSessionState, pluginId: String) =
+    pluginOtaHelper.deletePlugin(actor, pluginId)
 
   // ==================== AI ASSISTANT & BYOK ====================
   private suspend fun hydrateSecret(cfg: AiKeyConfigEntity): AiKeyConfigEntity {
@@ -1647,302 +1648,14 @@ class VuzRepository(private val context: Context) {
     stepId: String,
     userConfirmed: Boolean = false,
     strongConfirmed: Boolean = false,
-  ): com.example.tools.AgentPlan? {
-    val rawParams = message.proposedParamsJson ?: return null
-    val planJson = runCatching { JSONObject(rawParams).optString("plan_json").ifBlank { rawParams } }
-      .getOrDefault(rawParams)
-    var plan = com.example.tools.AgentModeEngine.deserializePlan(planJson) ?: return null
-    if (plan.aborted) return plan
+  ): com.example.tools.AgentPlan? =
+    agentHelper.executeAgentPlanStep(session, message, stepId, userConfirmed, strongConfirmed)
 
-    val stepIdx = plan.steps.indexOfFirst { it.id == stepId }
-    if (stepIdx < 0) return plan
-    val step = plan.steps[stepIdx]
-    val spec = com.example.tools.AgentToolRegistry.findTool(step.tool) ?: return plan
+  suspend fun abortAgentPlan(session: AuthSessionState, message: AiMessageEntity): com.example.tools.AgentPlan? =
+    agentHelper.abortAgentPlan(session, message)
 
-    val decision = com.example.tools.AgentModeEngine.evaluateStepPolicy(
-      spec = spec,
-      params = step.params,
-      sessionTainted = plan.sessionTainted,
-    )
-    if (decision.blocked && !strongConfirmed) {
-      val updatedStep = step.copy(
-        effectiveTier = decision.tier,
-        status = com.example.tools.AgentStepStatus.BLOCKED,
-        policyReasonVi = decision.reasonVi,
-        policyReasonEn = decision.reasonEn,
-      )
-      plan = updatePlanStepAndChain(plan, stepIdx, updatedStep, session.username, "ai.agent_step_blocked", step.tool, "ALERT")
-      saveUpdatedAgentPlan(message, plan)
-      return plan
-    }
-    if (decision.requiresStrongConfirm && !strongConfirmed) return plan
-    if (decision.requiresApproval && !userConfirmed) return plan
-
-    val startedAt = System.currentTimeMillis()
-    val cfg = prefs.settingsFlow.first()
-    val workspaceDir = java.io.File(context.filesDir, "agent_workspace").apply { mkdirs() }
-    val result = runAgentToolStep(
-      step = step,
-      workspaceDir = workspaceDir,
-      localServerUrl = cfg.backendUrl,
-      localSessionToken = cfg.localServerToken,
-    )
-    val duration = System.currentTimeMillis() - startedAt
-    val (verified, verifyNote) = com.example.tools.AgentModeEngine.verifyStepOutcome(
-      step = step,
-      exitCode = result.exitCode,
-      stdout = result.stdout,
-      stderr = result.stderr,
-    )
-    val safeStdout = if (result.untrustedOutput && result.stdout.isNotBlank()) {
-      com.example.tools.AgentModeEngine.wrapUntrustedData(step.tool, result.stdout)
-    } else {
-      result.stdout
-    }
-    val updatedStep = step.copy(
-      effectiveTier = decision.tier,
-      status = if (verified && result.success) com.example.tools.AgentStepStatus.VERIFIED else com.example.tools.AgentStepStatus.FAILED,
-      stdout = safeStdout.take(2000),
-      stderr = result.stderr.take(1000),
-      exitCode = result.exitCode,
-      diffPreview = result.diffPreview,
-      verified = verified,
-      verificationNote = verifyNote,
-      durationMs = duration,
-    )
-    plan = updatePlanStepAndChain(
-      plan = plan,
-      stepIdx = stepIdx,
-      updatedStep = updatedStep,
-      actor = session.username,
-      action = "ai.agent_step_exec",
-      target = "${step.tool}:${step.id}",
-      severity = if (verified) "INFO" else "WARN",
-    )
-    if (step.producesUntrustedData || result.untrustedOutput) {
-      plan = com.example.tools.AgentModeEngine.applySessionTaint(plan)
-    }
-    saveUpdatedAgentPlan(message, plan)
-    return plan
-  }
-
-  suspend fun abortAgentPlan(session: AuthSessionState, message: AiMessageEntity): com.example.tools.AgentPlan? {
-    com.example.tools.PrivilegeAndTermuxBridge.stopActiveExecution(
-      localServerUrl = prefs.settingsFlow.first().backendUrl,
-      localSessionToken = prefs.settingsFlow.first().localServerToken,
-    )
-    val rawParams = message.proposedParamsJson ?: return null
-    val planJson = runCatching { JSONObject(rawParams).optString("plan_json").ifBlank { rawParams } }
-      .getOrDefault(rawParams)
-    var plan = com.example.tools.AgentModeEngine.deserializePlan(planJson) ?: return null
-    val updatedSteps = plan.steps.map { s ->
-      if (s.status == com.example.tools.AgentStepStatus.PENDING ||
-        s.status == com.example.tools.AgentStepStatus.AWAITING_APPROVAL ||
-        s.status == com.example.tools.AgentStepStatus.AWAITING_STRONG_CONFIRM ||
-        s.status == com.example.tools.AgentStepStatus.RUNNING
-      ) {
-        s.copy(status = com.example.tools.AgentStepStatus.SKIPPED, verificationNote = "Aborted by user")
-      } else {
-        s
-      }
-    }
-    val prevHash = plan.evidenceHeadHash
-    val ts = System.currentTimeMillis()
-    val canonical = com.example.tools.AgentModeEngine.canonicalAuditData(ts, session.username, "ai.agent_abort", plan.planId, "Aborted by user")
-    val nextHash = com.example.tools.AgentModeEngine.computeChainedHash(prevHash, canonical)
-    plan = plan.copy(aborted = true, steps = updatedSteps, evidenceHeadHash = nextHash)
-    audit(session.username, "ai.agent_abort", plan.planId, "Aborted by user [chain=$nextHash prev=$prevHash]", "WARN")
-    saveUpdatedAgentPlan(message.copy(toolExecuted = true), plan)
-    return plan
-  }
-
-  suspend fun exportAgentEvidenceMarkdown(conversationId: Long): String {
-    val baseMarkdown = exportAiConversationMarkdown(conversationId)
-    val msgs = db.aiDao().getMessagesByConversationOnce(conversationId)
-    val planMsg = msgs.lastOrNull { it.proposedToolId == "agent_plan" && !it.proposedParamsJson.isNullOrBlank() }
-      ?: return baseMarkdown
-    val rawParams = planMsg.proposedParamsJson ?: return baseMarkdown
-    val planJson = runCatching { JSONObject(rawParams).optString("plan_json").ifBlank { rawParams } }
-      .getOrDefault(rawParams)
-    val plan = com.example.tools.AgentModeEngine.deserializePlan(planJson) ?: return baseMarkdown
-    val auditLogs = db.systemDao().observeAuditLogs().first()
-      .filter { it.action.startsWith("ai.agent_") }
-      .reversed()
-    val chainRecords = mutableListOf<com.example.tools.ChainedAuditRecord>()
-    var prev = com.example.tools.AgentModeEngine.GENESIS_HASH
-    auditLogs.forEach { log ->
-      val canonical = com.example.tools.AgentModeEngine.canonicalAuditData(log.timestamp, log.actor, log.action, log.target, log.details)
-      val hash = com.example.tools.AgentModeEngine.computeChainedHash(prev, canonical)
-      chainRecords.add(
-        com.example.tools.ChainedAuditRecord(
-          timestamp = log.timestamp,
-          actor = log.actor,
-          action = log.action,
-          target = log.target,
-          details = log.details,
-          prevHash = prev,
-          hash = hash,
-        )
-      )
-      prev = hash
-    }
-    return com.example.tools.AgentModeEngine.buildEvidenceMarkdown(plan, baseMarkdown, chainRecords)
-  }
-
-  private suspend fun updatePlanStepAndChain(
-    plan: com.example.tools.AgentPlan,
-    stepIdx: Int,
-    updatedStep: com.example.tools.AgentPlanStep,
-    actor: String,
-    action: String,
-    target: String,
-    severity: String,
-  ): com.example.tools.AgentPlan {
-    val steps = plan.steps.toMutableList().apply { set(stepIdx, updatedStep) }
-    val ts = System.currentTimeMillis()
-    val details = "status=${updatedStep.status.name} exit=${updatedStep.exitCode} verified=${updatedStep.verified}"
-    val canonical = com.example.tools.AgentModeEngine.canonicalAuditData(ts, actor, action, target, details)
-    val nextHash = com.example.tools.AgentModeEngine.computeChainedHash(plan.evidenceHeadHash, canonical)
-    audit(actor, action, target, "$details [chain=$nextHash prev=${plan.evidenceHeadHash}]", severity)
-    return plan.copy(steps = steps, evidenceHeadHash = nextHash)
-  }
-
-  private suspend fun saveUpdatedAgentPlan(
-    message: AiMessageEntity,
-    plan: com.example.tools.AgentPlan,
-  ) {
-    val allFinished = plan.aborted || plan.steps.all {
-      it.status == com.example.tools.AgentStepStatus.VERIFIED ||
-        it.status == com.example.tools.AgentStepStatus.FAILED ||
-        it.status == com.example.tools.AgentStepStatus.BLOCKED ||
-        it.status == com.example.tools.AgentStepStatus.SKIPPED
-    }
-    val wrappedJson = JSONObject().put("plan_json", com.example.tools.AgentModeEngine.serializePlan(plan)).toString()
-    db.aiDao().updateMessage(
-      message.copy(
-        proposedParamsJson = wrappedJson,
-        toolExecuted = allFinished,
-      )
-    )
-  }
-
-  private suspend fun runAgentToolStep(
-    step: com.example.tools.AgentPlanStep,
-    workspaceDir: java.io.File,
-    localServerUrl: String,
-    localSessionToken: String,
-  ): com.example.tools.AgentToolResult {
-    return when (step.tool) {
-      "workspace_shell" -> {
-        val cmd = step.params["command"].orEmpty().trim()
-        val state = com.example.tools.PrivilegeAndTermuxBridge.executeTermuxCommand(
-          context = context,
-          command = cmd,
-          localServerUrl = localServerUrl,
-          localSessionToken = localSessionToken,
-        )
-        com.example.tools.AgentToolResult(
-          success = (state.exitCode ?: 1) == 0,
-          stdout = state.stdout,
-          stderr = state.stderr,
-          exitCode = state.exitCode,
-          untrustedOutput = true,
-        )
-      }
-      "network_diagnostics" -> {
-        val op = step.params["op"].orEmpty().lowercase()
-        val target = step.params["target"].orEmpty().trim()
-        val cmd = when (op) {
-          "ping" -> "ping -c 3 $target"
-          "dig" -> "dig +short $target"
-          else -> "traceroute -m 10 $target"
-        }
-        val state = com.example.tools.PrivilegeAndTermuxBridge.executeTermuxCommand(
-          context = context,
-          command = cmd,
-          localServerUrl = localServerUrl,
-          localSessionToken = localSessionToken,
-        )
-        com.example.tools.AgentToolResult(
-          success = (state.exitCode ?: 1) == 0,
-          stdout = state.stdout,
-          stderr = state.stderr,
-          exitCode = state.exitCode,
-          untrustedOutput = true,
-        )
-      }
-      "workspace_file_read" -> {
-        val relPath = step.params["path"].orEmpty().trim().trimStart('/')
-        val targetFile = java.io.File(workspaceDir, relPath).canonicalFile
-        if (!targetFile.path.startsWith(workspaceDir.canonicalPath)) {
-          com.example.tools.AgentToolResult(false, stderr = "Path traversal blocked", exitCode = 126)
-        } else if (!targetFile.exists()) {
-          com.example.tools.AgentToolResult(false, stderr = "File not found: $relPath", exitCode = 1)
-        } else {
-          com.example.tools.AgentToolResult(
-            success = true,
-            stdout = targetFile.readText().take(8000),
-            exitCode = 0,
-            untrustedOutput = true,
-          )
-        }
-      }
-      "workspace_file_write" -> {
-        val relPath = step.params["path"].orEmpty().trim().trimStart('/')
-        val content = step.params["content"].orEmpty()
-        val targetFile = java.io.File(workspaceDir, relPath).canonicalFile
-        if (!targetFile.path.startsWith(workspaceDir.canonicalPath)) {
-          com.example.tools.AgentToolResult(false, stderr = "Path traversal blocked", exitCode = 126)
-        } else {
-          val oldContent = if (targetFile.exists()) targetFile.readText() else ""
-          targetFile.parentFile?.mkdirs()
-          targetFile.writeText(content)
-          val diff = "--- a/$relPath\n+++ b/$relPath\n-${oldContent.take(300)}\n+${content.take(300)}"
-          com.example.tools.AgentToolResult(
-            success = true,
-            stdout = "Wrote ${content.length} chars to $relPath",
-            exitCode = 0,
-            diffPreview = diff,
-          )
-        }
-      }
-      "http_request" -> {
-        val url = step.params["url"].orEmpty().trim()
-        if (!com.example.tools.AgentToolRegistry.isAllowlistedHttpUrl(url)) {
-          com.example.tools.AgentToolResult(false, stderr = "Domain not allowlisted", exitCode = 126)
-        } else {
-          runCatching {
-            val client = okhttp3.OkHttpClient.Builder()
-              .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-              .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-              .build()
-            val req = okhttp3.Request.Builder().url(url).get().build()
-            client.newCall(req).execute().use { resp ->
-              com.example.tools.AgentToolResult(
-                success = resp.isSuccessful,
-                stdout = resp.body?.string().orEmpty().take(4000),
-                exitCode = if (resp.isSuccessful) 0 else resp.code,
-                untrustedOutput = true,
-              )
-            }
-          }.getOrElse { e ->
-            com.example.tools.AgentToolResult(false, stderr = e.message.orEmpty(), exitCode = 1)
-          }
-        }
-      }
-      "internal_utility" -> {
-        val op = step.params["op"].orEmpty().lowercase()
-        val input = step.params["input"].orEmpty()
-        val out = when (op) {
-          "json_format" -> runCatching { JSONObject(input).toString(2) }.getOrElse { "Invalid JSON: ${it.message}" }
-          "base64_decode" -> runCatching { String(java.util.Base64.getDecoder().decode(input)) }.getOrElse { "Invalid Base64" }
-          else -> "Utility '$op' executed (${input.length} chars)"
-        }
-        com.example.tools.AgentToolResult(success = true, stdout = out, exitCode = 0)
-      }
-      else -> com.example.tools.AgentToolResult(false, stderr = "Unsupported tool: ${step.tool}", exitCode = 1)
-    }
-  }
+  suspend fun exportAgentEvidenceMarkdown(conversationId: Long): String =
+    agentHelper.exportAgentEvidenceMarkdown(conversationId)
 
   // ==================== NOTIFICATIONS, UPDATES, BACKUP ====================
   suspend fun broadcastNotification(

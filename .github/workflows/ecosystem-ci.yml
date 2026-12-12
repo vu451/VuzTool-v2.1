@@ -21,6 +21,10 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Verify Version Sync Across Modules
+        run: |
+          python3 .github/scripts/verify_version_sync.py
+
       - name: Run Unified Backend Security & API Tests
         run: |
           python3 -m unittest discover -s vuz-backend/tests -v

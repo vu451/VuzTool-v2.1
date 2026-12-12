@@ -1,4 +1,12 @@
+import com.android.build.api.artifact.SingleArtifact
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
 
 plugins {
   alias(libs.plugins.android.application)
@@ -8,6 +16,33 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+abstract class StripStoreSensitivePermissionsTask : DefaultTask() {
+  @get:InputFile
+  @get:PathSensitive(PathSensitivity.RELATIVE)
+  abstract val mergedManifest: RegularFileProperty
+
+  @get:OutputFile
+  abstract val updatedManifest: RegularFileProperty
+
+  @TaskAction
+  fun run() {
+    var xml = mergedManifest.get().asFile.readText(Charsets.UTF_8)
+    val strippedPermissions = listOf(
+      "android.permission.REQUEST_INSTALL_PACKAGES",
+      "android.permission.SYSTEM_ALERT_WINDOW",
+      "com.termux.permission.RUN_COMMAND",
+    )
+    for (perm in strippedPermissions) {
+      val regex = Regex("""\s*<uses-permission[^>]*android:name="${Regex.escape(perm)}"[^>]*/>\s*""")
+      xml = regex.replace(xml, "\n")
+    }
+    updatedManifest.get().asFile.writeText(xml, Charsets.UTF_8)
+  }
+}
+
+val resolvedDistChannel = (project.findProperty("distributionChannel") as? String ?: "direct")
+  .trim().lowercase().let { if (it == "store") "store" else "direct" }
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -16,13 +51,12 @@ android {
     applicationId = "com.aistudio.vuztool.kxmpzq"
     minSdk = 26
     targetSdk = 36
+    val vuzBaseCode = (project.findProperty("VUZ_VERSION_CODE") as? String)?.toIntOrNull() ?: 5
     val ciBuildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
-    versionCode = (ciBuildNumber?.coerceAtLeast(4)) ?: 4
-    versionName = "1.0.0"
+    versionCode = (ciBuildNumber?.coerceAtLeast(vuzBaseCode)) ?: vuzBaseCode
+    versionName = (project.findProperty("VUZ_VERSION_NAME") as? String ?: "3.0.0").trim()
 
-    val distChannel = (project.findProperty("distributionChannel") as? String ?: "direct")
-      .trim().lowercase().let { if (it == "store") "store" else "direct" }
-    buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"$distChannel\"")
+    buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"$resolvedDistChannel\"")
 
     val supportEmail = ((project.findProperty("SUPPORT_EMAIL") as? String)
       ?: System.getenv("SUPPORT_EMAIL")
@@ -119,6 +153,21 @@ android {
     abortOnError = false
     checkReleaseBuilds = false
     disable += setOf("MissingTranslation", "ExtraTranslation")
+  }
+}
+
+if (resolvedDistChannel == "store") {
+  androidComponents {
+    onVariants { variant ->
+      val taskName = "strip${variant.name.replaceFirstChar { it.uppercase() }}StorePermissions"
+      val stripTask = tasks.register<StripStoreSensitivePermissionsTask>(taskName)
+      variant.artifacts.use(stripTask)
+        .wiredWithFiles(
+          StripStoreSensitivePermissionsTask::mergedManifest,
+          StripStoreSensitivePermissionsTask::updatedManifest,
+        )
+        .toTransform(SingleArtifact.MERGED_MANIFEST)
+    }
   }
 }
 

@@ -41,6 +41,7 @@ object VuzStrings {
   fun navLicenses(l: AppLanguage) = res(l, R.string.nav_licenses, "Giấy phép", "Licenses")
   fun navAdmin(l: AppLanguage) = res(l, R.string.nav_admin, "Quản trị", "Admin")
   fun navSettings(l: AppLanguage) = res(l, R.string.nav_settings, "Cài đặt", "Settings")
+  fun navStore(l: AppLanguage) = res(l, R.string.nav_store, "Kho gói", "Store")
 
   // Auth
   fun setupSuperAdminTitle(l: AppLanguage) =

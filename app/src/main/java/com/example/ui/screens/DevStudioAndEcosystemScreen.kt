@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -34,9 +36,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.data.model.AppLanguage
 import com.example.data.model.RiskLevel
 import com.example.security.CryptoVault
+import com.example.security.DistributionPolicy
 import com.example.tools.*
 import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonBadge
@@ -51,6 +55,7 @@ import org.json.JSONObject
 enum class StudioTab(val labelVi: String, val labelEn: String) {
   ECOSYSTEM("Hệ sinh thái", "Ecosystem"),
   TERMUX_DOCTOR("Termux", "Termux"),
+  DESKTOP_X11("Desktop (X11)", "Desktop (X11)"),
   EDITOR("Code", "Code"),
   LOGCAT_API("Log/API", "Log/API"),
   APK_PRIVACY("APK/EXIF", "APK/EXIF"),
@@ -92,16 +97,18 @@ fun DevStudioAndEcosystemScreen(
       .padding(horizontal = 16.dp),
   ) {
     Spacer(Modifier.height(8.dp))
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-      StudioTab.entries.forEachIndexed { idx, tab ->
-        SegmentedButton(
+    LazyRow(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      items(StudioTab.entries, key = { it.name }) { tab ->
+        FilterChip(
           selected = activeTab == tab,
           onClick = { activeTab = tab },
-          shape = SegmentedButtonDefaults.itemShape(index = idx, count = StudioTab.entries.size),
           label = {
             Text(
               text = if (language == AppLanguage.VI) tab.labelVi else tab.labelEn,
-              style = MaterialTheme.typography.labelSmall,
+              style = MaterialTheme.typography.labelMedium,
               maxLines = 1,
             )
           },
@@ -123,6 +130,14 @@ fun DevStudioAndEcosystemScreen(
         onAuditBridgeCommand = onAuditBridgeCommand,
       )
       StudioTab.TERMUX_DOCTOR -> TermuxDoctorPanel(
+        language = language,
+        context = context,
+        localServerUrl = localServerUrl,
+        localSessionToken = localSessionToken,
+        onShowBanner = onShowBanner,
+        onAuditBridgeCommand = onAuditBridgeCommand,
+      )
+      StudioTab.DESKTOP_X11 -> TermuxX11DesktopPanel(
         language = language,
         context = context,
         localServerUrl = localServerUrl,
@@ -184,6 +199,10 @@ private fun EcosystemPowerPanel(
   var showOverlayRationale by remember { mutableStateOf(false) }
   var pendingTermuxConfirm by remember { mutableStateOf<Pair<String, AiRiskAssessment>?>(null) }
 
+  val vpnDeniedMsg = stringResource(R.string.perm_vpn_denied)
+  val overlayDeniedMsg = stringResource(R.string.perm_overlay_denied)
+  val storeRestrictedMsg = stringResource(R.string.channel_store_restricted)
+
   val vpnConsentLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.StartActivityForResult()
   ) { res ->
@@ -198,9 +217,11 @@ private fun EcosystemPowerPanel(
       } else {
         context.startService(intent)
       }
+      onAuditBridgeCommand("dns_vpn", "VPN consent GRANTED, started upstream=$upstream", "INFO")
       onShowBanner("Local DNS VPN -> $upstream")
     } else {
-      onShowBanner(VuzStrings.t(language, "Người dùng đã từ chối quyền VPN.", "VPN consent declined."))
+      onAuditBridgeCommand("dns_vpn", "VPN consent DENIED by user", "WARN")
+      onShowBanner(vpnDeniedMsg)
     }
   }
 
@@ -343,48 +364,60 @@ private fun EcosystemPowerPanel(
       CyberCard(accentColor = SurfaceBorder) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
           Text(VuzStrings.t(language, "Cửa sổ nổi Telemetry HUD", "Floating Performance HUD"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-          NeonBadge(if (hudState.running) "ACTIVE" else "OFF", if (hudState.running) EmeraldSuccess else TextMuted)
+          if (DistributionPolicy.allowOverlayHud) {
+            NeonBadge(if (hudState.running) "ACTIVE" else "OFF", if (hudState.running) EmeraldSuccess else TextMuted)
+          } else {
+            NeonBadge("DIRECT ONLY", TextMuted)
+          }
         }
         Spacer(Modifier.height(6.dp))
-        Text("Opacity: ${(hudOpacity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-        Slider(
-          value = hudOpacity,
-          onValueChange = {
-            hudOpacity = it
-            if (hudState.running) FloatingHudService.startOrUpdate(context, it)
-          },
-          valueRange = 0.25f..1.0f,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          Button(
-            onClick = {
-              if (!isProUser) {
-                onShowBanner(VuzStrings.t(language, "Floating Telemetry HUD yêu cầu Kim Vũ Pro.", "Floating HUD requires Kim Vũ Pro."))
-                onNavigateLicenses()
-                return@Button
-              }
-              val hasOverlay = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                android.provider.Settings.canDrawOverlays(context)
-              } else true
-              if (!hasOverlay) {
-                showOverlayRationale = true
-              } else {
-                FloatingHudService.startOrUpdate(context, hudOpacity)
-              }
+        if (!DistributionPolicy.allowOverlayHud) {
+          Text(storeRestrictedMsg, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        } else {
+          Text("Opacity: ${(hudOpacity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+          Slider(
+            value = hudOpacity,
+            onValueChange = {
+              hudOpacity = it
+              if (hudState.running) FloatingHudService.startOrUpdate(context, it)
             },
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hud_start_button"),
-          ) {
-            Text(
-              if (isProUser) VuzStrings.t(language, "Bật HUD", "Show HUD")
-              else VuzStrings.t(language, "Mở khóa Pro (HUD)", "Unlock Pro (HUD)")
-            )
-          }
-          OutlinedButton(
-            onClick = { FloatingHudService.stop(context) },
-            enabled = hudState.running,
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-          ) {
-            Text(VuzStrings.t(language, "Tắt HUD", "Hide"))
+            valueRange = 0.25f..1.0f,
+          )
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+              onClick = {
+                if (!isProUser) {
+                  onShowBanner(VuzStrings.t(language, "Floating Telemetry HUD yêu cầu Kim Vũ Pro.", "Floating HUD requires Kim Vũ Pro."))
+                  onNavigateLicenses()
+                  return@Button
+                }
+                val hasOverlay = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                  android.provider.Settings.canDrawOverlays(context)
+                } else true
+                if (!hasOverlay) {
+                  showOverlayRationale = true
+                } else {
+                  FloatingHudService.startOrUpdate(context, hudOpacity)
+                  onAuditBridgeCommand("hud_overlay", "Floating Telemetry HUD started", "INFO")
+                }
+              },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hud_start_button"),
+            ) {
+              Text(
+                if (isProUser) VuzStrings.t(language, "Bật HUD", "Show HUD")
+                else VuzStrings.t(language, "Mở khóa Pro (HUD)", "Unlock Pro (HUD)")
+              )
+            }
+            OutlinedButton(
+              onClick = {
+                FloatingHudService.stop(context)
+                onAuditBridgeCommand("hud_overlay", "Floating Telemetry HUD stopped", "INFO")
+              },
+              enabled = hudState.running,
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) {
+              Text(VuzStrings.t(language, "Tắt HUD", "Hide"))
+            }
           }
         }
       }
@@ -395,41 +428,49 @@ private fun EcosystemPowerPanel(
       CyberCard(accentColor = SurfaceBorder) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
           Text("Termux Bridge (RUN_COMMAND)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-          if (!isProUser) NeonBadge("PRO", AmberWarning)
+          if (!DistributionPolicy.allowTermuxBridge) {
+            NeonBadge("DIRECT ONLY", TextMuted)
+          } else if (!isProUser) {
+            NeonBadge("PRO", AmberWarning)
+          }
         }
         Spacer(Modifier.height(6.dp))
-        OutlinedTextField(
-          value = termuxCmd,
-          onValueChange = { termuxCmd = it },
-          label = { Text(VuzStrings.t(language, "Lệnh Termux / Python CLI", "Termux / Python Command")) },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(8.dp))
-        Button(
-          onClick = {
-            if (!isProUser) {
-              onShowBanner(VuzStrings.t(language, "Termux Bridge yêu cầu Kim Vũ Pro.", "Termux Bridge requires Kim Vũ Pro."))
-              onNavigateLicenses()
-              return@Button
-            }
-            val cleanCmd = termuxCmd.trim()
-            if (cleanCmd.isNotEmpty()) {
-              val assessment = AiRiskGuard.assess(cleanCmd)
-              if (assessment.blocked) {
-                onAuditBridgeCommand("termux", "BLOCKED: ${cleanCmd.take(160)}", "ALERT")
-              }
-              pendingTermuxConfirm = cleanCmd to assessment
-            }
-          },
-          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("termux_bridge_run_button"),
-        ) {
-          Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(Modifier.width(6.dp))
-          Text(
-            if (isProUser) VuzStrings.t(language, "Chạy qua Termux Bridge", "Execute in Termux")
-            else VuzStrings.t(language, "Nâng cấp Pro để chạy Termux Bridge", "Upgrade Pro for Termux Bridge")
+        if (!DistributionPolicy.allowTermuxBridge) {
+          Text(storeRestrictedMsg, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        } else {
+          OutlinedTextField(
+            value = termuxCmd,
+            onValueChange = { termuxCmd = it },
+            label = { Text(VuzStrings.t(language, "Lệnh Termux / Python CLI", "Termux / Python Command")) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
           )
+          Spacer(Modifier.height(8.dp))
+          Button(
+            onClick = {
+              if (!isProUser) {
+                onShowBanner(VuzStrings.t(language, "Termux Bridge yêu cầu Kim Vũ Pro.", "Termux Bridge requires Kim Vũ Pro."))
+                onNavigateLicenses()
+                return@Button
+              }
+              val cleanCmd = termuxCmd.trim()
+              if (cleanCmd.isNotEmpty()) {
+                val assessment = AiRiskGuard.assess(cleanCmd)
+                if (assessment.blocked) {
+                  onAuditBridgeCommand("termux", "BLOCKED: ${cleanCmd.take(160)}", "ALERT")
+                }
+                pendingTermuxConfirm = cleanCmd to assessment
+              }
+            },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("termux_bridge_run_button"),
+          ) {
+            Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+              if (isProUser) VuzStrings.t(language, "Chạy qua Termux Bridge", "Execute in Termux")
+              else VuzStrings.t(language, "Nâng cấp Pro để chạy Termux Bridge", "Upgrade Pro for Termux Bridge")
+            )
+          }
         }
       }
     }
@@ -449,16 +490,16 @@ private fun EcosystemPowerPanel(
 
   pendingVpnConsentIntent?.let { prepIntent ->
     AlertDialog(
-      onDismissRequest = { pendingVpnConsentIntent = null },
+      onDismissRequest = {
+        pendingVpnConsentIntent = null
+        onAuditBridgeCommand("dns_vpn", "VPN rationale cancelled", "WARN")
+        onShowBanner(vpnDeniedMsg)
+      },
       containerColor = SurfaceDark,
-      title = { Text(VuzStrings.t(language, "Giải thích quyền Local VPN", "Local DNS VPN Permission"), color = NeonCyan) },
+      title = { Text(stringResource(R.string.perm_vpn_title), color = NeonCyan) },
       text = {
         Text(
-          VuzStrings.t(
-            language,
-            "Vuz Tool dùng Android VpnService hoàn toàn cục bộ trên máy để chuyển truy vấn DNS sang $selectedDns. Không gửi lưu lượng qua máy chủ VPN từ xa hay thu thập dữ liệu.",
-            "Vuz Tool creates an on-device VpnService solely to forward DNS queries to $selectedDns locally. No traffic is sent to any remote VPN server.",
-          ),
+          stringResource(R.string.perm_vpn_body, selectedDns),
           style = MaterialTheme.typography.bodySmall,
           color = TextPrimary,
         )
@@ -471,12 +512,19 @@ private fun EcosystemPowerPanel(
           },
           modifier = Modifier.heightIn(min = 48.dp),
         ) {
-          Text(VuzStrings.t(language, "Tiếp tục", "Continue"))
+          Text(stringResource(R.string.perm_continue))
         }
       },
       dismissButton = {
-        TextButton(onClick = { pendingVpnConsentIntent = null }, modifier = Modifier.heightIn(min = 48.dp)) {
-          Text(VuzStrings.t(language, "Hủy", "Cancel"))
+        TextButton(
+          onClick = {
+            pendingVpnConsentIntent = null
+            onAuditBridgeCommand("dns_vpn", "VPN rationale cancelled", "WARN")
+            onShowBanner(vpnDeniedMsg)
+          },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text(stringResource(R.string.perm_cancel))
         }
       },
     )
@@ -484,16 +532,16 @@ private fun EcosystemPowerPanel(
 
   if (showOverlayRationale) {
     AlertDialog(
-      onDismissRequest = { showOverlayRationale = false },
+      onDismissRequest = {
+        showOverlayRationale = false
+        onAuditBridgeCommand("hud_permission", "Overlay permission rationale dismissed", "WARN")
+        onShowBanner(overlayDeniedMsg)
+      },
       containerColor = SurfaceDark,
-      title = { Text(VuzStrings.t(language, "Quyền hiển thị trên ứng dụng khác", "Overlay Permission Required"), color = NeonCyan) },
+      title = { Text(stringResource(R.string.perm_overlay_title), color = NeonCyan) },
       text = {
         Text(
-          VuzStrings.t(
-            language,
-            "Floating Telemetry HUD cần quyền 'Hiển thị trên ứng dụng khác' (SYSTEM_ALERT_WINDOW) để ghim thông số CPU/RAM/Pin nhỏ gọn khi bạn chuyển sang ứng dụng khác.",
-            "Floating Telemetry HUD needs the 'Display over other apps' permission to show live CPU/RAM/battery stats while you use other apps.",
-          ),
+          stringResource(R.string.perm_overlay_body),
           style = MaterialTheme.typography.bodySmall,
           color = TextPrimary,
         )
@@ -502,17 +550,25 @@ private fun EcosystemPowerPanel(
         Button(
           onClick = {
             showOverlayRationale = false
+            onAuditBridgeCommand("hud_permission", "Opened SYSTEM_ALERT_WINDOW settings after rationale", "INFO")
             context.startActivity(PrivilegeAndTermuxBridge.openOverlaySettingsIntent(context))
             onShowBanner(VuzStrings.t(language, "Hãy cấp quyền hiển thị trên ứng dụng khác.", "Grant Draw Over Other Apps permission."))
           },
           modifier = Modifier.heightIn(min = 48.dp),
         ) {
-          Text(VuzStrings.t(language, "Mở Cài đặt quyền", "Open Settings"))
+          Text(stringResource(R.string.perm_open_settings))
         }
       },
       dismissButton = {
-        TextButton(onClick = { showOverlayRationale = false }, modifier = Modifier.heightIn(min = 48.dp)) {
-          Text(VuzStrings.t(language, "Hủy", "Cancel"))
+        TextButton(
+          onClick = {
+            showOverlayRationale = false
+            onAuditBridgeCommand("hud_permission", "Overlay permission rationale cancelled", "WARN")
+            onShowBanner(overlayDeniedMsg)
+          },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text(stringResource(R.string.perm_cancel))
         }
       },
     )
@@ -1218,12 +1274,21 @@ private fun TermuxDoctorPanel(
     }
   }
 
+  var showRunCmdRationale by remember { mutableStateOf(false) }
+  val runCmdDeniedMsg = stringResource(R.string.perm_termux_denied)
+  val storeRestrictedMsg = stringResource(R.string.channel_store_restricted)
+
   val runCmdPermissionLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission(),
   ) { granted ->
+    onAuditBridgeCommand(
+      "termux_permission",
+      if (granted) "RUN_COMMAND permission GRANTED" else "RUN_COMMAND permission DENIED",
+      if (granted) "INFO" else "WARN",
+    )
     onShowBanner(
       if (granted) VuzStrings.t(language, "Đã cấp quyền RUN_COMMAND.", "RUN_COMMAND permission granted.")
-      else VuzStrings.t(language, "Quyền RUN_COMMAND bị từ chối.", "RUN_COMMAND permission denied.")
+      else runCmdDeniedMsg
     )
     refreshDoctor()
   }
@@ -1355,7 +1420,11 @@ private fun TermuxDoctorPanel(
                 onClick = {
                   when {
                     item.canRequestRunCommandPermission -> {
-                      runCmdPermissionLauncher.launch(PrivilegeAndTermuxBridge.PERMISSION_TERMUX_RUN_COMMAND)
+                      if (!DistributionPolicy.allowTermuxBridge) {
+                        onShowBanner(storeRestrictedMsg)
+                      } else {
+                        showRunCmdRationale = true
+                      }
                     }
                     item.canRequestShizukuPermission -> {
                       val ok = PrivilegeAndTermuxBridge.requestShizukuPermission()
@@ -1456,6 +1525,48 @@ private fun TermuxDoctorPanel(
       dismissButton = {
         TextButton(onClick = { fixTarget = null }) {
           Text(VuzStrings.t(language, "Đóng", "Close"))
+        }
+      },
+    )
+  }
+
+  if (showRunCmdRationale) {
+    AlertDialog(
+      onDismissRequest = {
+        showRunCmdRationale = false
+        onAuditBridgeCommand("termux_permission", "RUN_COMMAND rationale dismissed", "WARN")
+        onShowBanner(runCmdDeniedMsg)
+      },
+      containerColor = SurfaceDark,
+      title = { Text(stringResource(R.string.perm_termux_title), color = NeonCyan) },
+      text = {
+        Text(
+          stringResource(R.string.perm_termux_body),
+          style = MaterialTheme.typography.bodySmall,
+          color = TextPrimary,
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showRunCmdRationale = false
+            runCmdPermissionLauncher.launch(PrivilegeAndTermuxBridge.PERMISSION_TERMUX_RUN_COMMAND)
+          },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("termux_runcmd_rationale_confirm"),
+        ) {
+          Text(stringResource(R.string.perm_continue))
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = {
+            showRunCmdRationale = false
+            onAuditBridgeCommand("termux_permission", "RUN_COMMAND rationale cancelled", "WARN")
+            onShowBanner(runCmdDeniedMsg)
+          },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text(stringResource(R.string.perm_cancel))
         }
       },
     )

@@ -125,10 +125,11 @@ jobs:
             -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
             -Pkotlin.compiler.execution.strategy=in-process
 
-      - name: Run Backend Python Tests
-        if: hashFiles('vuz-backend/tests/*.py') != ''
+      - name: Run Backend & Version Sync Tests
         run: |
+          python3 .github/scripts/verify_version_sync.py
           python3 -m unittest discover -s vuz-backend/tests -v
+          python3 -m unittest discover -s vuz-tool-termux/tests -v
 
       - name: Build Signed Release APKs & App Bundle (when KEYSTORE_BASE64 is configured)
         if: env.HAS_RELEASE_KEYSTORE == 'true'
@@ -141,6 +142,7 @@ jobs:
             GRADLE_CMD="./gradlew"
           fi
           "$GRADLE_CMD" :app:assembleRelease \
+            -PdistributionChannel=direct \
             --no-daemon \
             --max-workers=2 \
             --no-configuration-cache \
@@ -149,12 +151,24 @@ jobs:
             -Pkotlin.compiler.execution.strategy=in-process
           "$GRADLE_CMD" :app:bundleRelease \
             -PdisableAbiSplits=true \
+            -PdistributionChannel=store \
             --no-daemon \
             --max-workers=2 \
             --no-configuration-cache \
             --stacktrace \
             -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
             -Pkotlin.compiler.execution.strategy=in-process
+
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER=$(ls -1 "$SDK_DIR"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+            for apk in app/build/outputs/apk/release/*.apk; do
+              echo "Verifying APK signature: $apk"
+              "$APKSIGNER" verify --print-certs "$apk"
+            done
+          else
+            echo "WARNING: apksigner not found in $SDK_DIR/build-tools"
+          fi
 
       - name: Build Debug APKs (CI Verification)
         run: |
@@ -184,6 +198,9 @@ jobs:
           if ls app/build/outputs/bundle/release/*.aab 1>/dev/null 2>&1; then
             cp app/build/outputs/bundle/release/*.aab release_assets/
           fi
+          if [ -f app/build/outputs/mapping/release/mapping.txt ]; then
+            cp app/build/outputs/mapping/release/mapping.txt release_assets/mapping.txt
+          fi
           if ls app/build/outputs/apk/debug/*.apk 1>/dev/null 2>&1; then
             cp app/build/outputs/apk/debug/*.apk release_assets/
             if [ "$HAS_REL" != "true" ]; then
@@ -206,11 +223,16 @@ jobs:
           export RELEASE_LOG="$RAW_LOG"
 
           python3 - <<'PY'
-          import hashlib, json, os, pathlib
+          import hashlib, json, os, pathlib, re
 
-          run_no = int(os.environ.get("RUN_NUMBER") or "4")
-          version_code = max(run_no, 4)
-          tag = f"v1.0.0-{version_code}"
+          props = pathlib.Path("gradle.properties").read_text(encoding="utf-8")
+          ver_match = re.search(r"^\s*VUZ_VERSION_NAME\s*=\s*([^\s#]+)", props, re.MULTILINE)
+          code_match = re.search(r"^\s*VUZ_VERSION_CODE\s*=\s*(\d+)", props, re.MULTILINE)
+          ver_name = ver_match.group(1).strip() if ver_match else "3.0.0"
+          base_code = int(code_match.group(1)) if code_match else 5
+          run_no = int(os.environ.get("RUN_NUMBER") or str(base_code))
+          version_code = max(run_no, base_code)
+          tag = f"v{ver_name}-{version_code}"
           repo = os.environ.get("REPO_SLUG") or "vu451/VuzTool-v2.1"
           log_text = os.environ.get("RELEASE_LOG", "").strip()
           if not log_text:
@@ -247,13 +269,13 @@ jobs:
                   "sizeBytes": apk.stat().st_size,
               }
 
-          notes_vi = f"Phiên bản 1.0.0 (Build {version_code})\n{log_text}"
-          notes_en = f"Release 1.0.0 (Build {version_code})\n{log_text}"
+          notes_vi = f"Phiên bản {ver_name} (Build {version_code})\n{log_text}"
+          notes_en = f"Release {ver_name} (Build {version_code})\n{log_text}"
           manifest = {
               "versionCode": version_code,
-              "versionName": f"1.0.0-{version_code}",
+              "versionName": f"{ver_name}-{version_code}",
               "mandatory": False,
-              "minVersionCode": 4,
+              "minVersionCode": base_code,
               "releaseNotesVi": notes_vi,
               "releaseNotesEn": notes_en,
               "sha256": default_asset["sha256"] if default_asset else "",
@@ -266,6 +288,10 @@ jobs:
           pathlib.Path("gh_release_assets/update.json").write_text(payload, encoding="utf-8")
           pathlib.Path("release_assets/update.json").write_text(payload, encoding="utf-8")
           pathlib.Path("release_notes_gen.md").write_text(f"### Kim Vũ {tag}\n\n{log_text}\n", encoding="utf-8")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as gf:
+              gf.write(f"VUZ_RELEASE_TAG={tag}\n")
+              gf.write(f"VUZ_VERSION_NAME={ver_name}\n")
+              gf.write(f"VUZ_BUILD_CODE={version_code}\n")
           print("Generated update.json for", tag, "assets:", list(assets_map.keys()))
           PY
           cat SHA256SUMS.txt
@@ -279,8 +305,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0-${{ github.run_number }}
-          name: Kim Vũ v1.0.0 (Build ${{ github.run_number }})
+          tag_name: ${{ env.VUZ_RELEASE_TAG }}
+          name: Kim Vũ v${{ env.VUZ_VERSION_NAME }} (Build ${{ env.VUZ_BUILD_CODE }})
           body_path: release_notes_gen.md
           draft: false
           prerelease: false

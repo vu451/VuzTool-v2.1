@@ -215,8 +215,8 @@ class AndroidWorkflowApprovalNotifier(private val context: Context) : WorkflowAp
       .build()
     try {
       NotificationManagerCompat.from(context).notify(runId.hashCode(), notif)
-    } catch (_: SecurityException) {
-      // Permission revoked concurrently
+    } catch (e: SecurityException) {
+      com.example.security.VuzLogger.w("WorkflowEngine", "POST_NOTIFICATIONS missing or revoked when notifying workflow approval", e)
     }
   }
 }

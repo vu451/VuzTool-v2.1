@@ -108,7 +108,7 @@ class TermuxEditionTests(unittest.TestCase):
 
                 st, ota = client.ota_latest("Stable")
                 self.assertEqual(st, 200)
-                self.assertEqual(ota["release"]["version"], "2.1.0")
+                self.assertEqual(ota["release"]["version"], "3.0.0")
             finally:
                 server.shutdown()
                 server.server_close()

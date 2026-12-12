@@ -22,5 +22,7 @@ if [ -d "$HOME/.termux" ] || [ -n "${TERMUX_VERSION:-}" ]; then
   fi
 fi
 
-echo "[Vuz Tool Termux v2.1.0] Installed launcher at: $BIN_DIR/vuz"
+VUZ_VER="$(grep -E '^VUZ_VERSION_NAME=' "$SCRIPT_DIR/../gradle.properties" 2>/dev/null | head -n1 | cut -d= -f2 | tr -d '\r ' || true)"
+VUZ_VER="${VUZ_VER:-3.0.0}"
+echo "[Vuz Tool Termux v${VUZ_VER}] Installed launcher at: $BIN_DIR/vuz"
 echo "Run 'vuz' for interactive Cyber TUI or 'vuz --diag' for quick diagnostics."
