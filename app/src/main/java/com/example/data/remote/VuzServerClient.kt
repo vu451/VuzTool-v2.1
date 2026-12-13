@@ -360,7 +360,7 @@ class VuzServerClient(
       val req = Request.Builder()
         .url(catalogUrl.trim())
         .header("Accept", "application/json")
-        .header("User-Agent", "KimVu-Android/1.0")
+        .header("User-Agent", "VzTool-Android/${com.example.BuildConfig.VERSION_NAME}")
         .get()
         .build()
       httpClient.newCall(req).execute().use { resp ->
@@ -480,7 +480,7 @@ class VuzServerClient(
       val req = Request.Builder()
         .url(url)
         .header("Accept", "application/json")
-        .header("User-Agent", "KimVu-Android/1.0")
+        .header("User-Agent", "VzTool-Android/${com.example.BuildConfig.VERSION_NAME}")
         .apply {
           if (!localSessionToken.isNullOrBlank()) header("X-Vuz-Session-Token", localSessionToken.trim())
         }

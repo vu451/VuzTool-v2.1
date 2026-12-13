@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.app.ActivityManager
+import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -46,6 +48,7 @@ import com.example.tools.HardwareTorchHelper
 import com.example.tools.ToolDefinitions
 import com.example.ui.components.*
 import com.example.ui.theme.*
+import java.util.Locale
 
 private data class PinnedHomeTile(
   val id: String,
@@ -86,11 +89,26 @@ fun DashboardScreen(
   onOpenDevStudio: (StudioTab?) -> Unit = {},
   availableUpdate: AppUpdateInfo? = null,
   onOpenUpdateDialog: () -> Unit = {},
+  activeAiLabel: String = "Gemini 3.5 Flash Lite",
+  webWatchesCount: Int = 0,
+  webWatchAlertsCount: Int = 0,
+  onOpenWebWatch: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val vuzColors = LocalVuzColors.current
   val primary = MaterialTheme.colorScheme.primary
   val secondary = MaterialTheme.colorScheme.secondary
+  val deviceHealth = remember(context) { HardwareTorchHelper.readEverydayHealth(context) }
+  val ramSummary = remember(context) {
+    runCatching {
+      val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+      val mi = ActivityManager.MemoryInfo()
+      am?.getMemoryInfo(mi)
+      val availGb = mi.availMem / (1024.0 * 1024.0 * 1024.0)
+      val totalGb = mi.totalMem / (1024.0 * 1024.0 * 1024.0)
+      if (totalGb > 0.0) String.format(Locale.US, "%.1f/%.1f GB", availGb, totalGb) else "—"
+    }.getOrDefault("—")
+  }
 
   var quickPrompt by remember { mutableStateOf("") }
   val hasFlash = remember { HardwareTorchHelper.isFlashAvailable(context) }
@@ -277,6 +295,91 @@ fun DashboardScreen(
             Icon(
               Icons.AutoMirrored.Filled.ArrowForward,
               contentDescription = VuzStrings.t(language, "Hỏi AI", "Ask AI"),
+            )
+          }
+        }
+      }
+    }
+
+    // 2a. Device Telemetry + AI Hub & Web Watch Quick Cards
+    item {
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        CyberCard(
+          accentColor = primary.copy(alpha = 0.65f),
+          modifier = Modifier
+            .weight(1f)
+            .clickable { onNavigateAi(null) }
+            .testTag("dashboard_ai_telemetry_card"),
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Filled.Memory, contentDescription = null, tint = primary, modifier = Modifier.size(16.dp))
+            Text(
+              text = VuzStrings.t(language, "Thiết bị & AI", "System & AI"),
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onSurface,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+            )
+          }
+          Spacer(Modifier.height(4.dp))
+          Text(
+            text = "${deviceHealth.batteryPercent}% ${if (deviceHealth.isCharging) "⚡" else "Pin"} • RAM $ramSummary",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            text = activeAiLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+
+        CyberCard(
+          accentColor = if (webWatchAlertsCount > 0) vuzColors.success else secondary.copy(alpha = 0.65f),
+          modifier = Modifier
+            .weight(1f)
+            .clickable { onOpenWebWatch() }
+            .testTag("dashboard_webwatch_card"),
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Filled.PriceCheck, contentDescription = null, tint = secondary, modifier = Modifier.size(16.dp))
+            Text(
+              text = VuzStrings.t(language, "Web Watch", "Web Watch"),
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onSurface,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+            )
+          }
+          Spacer(Modifier.height(4.dp))
+          Text(
+            text = VuzStrings.t(
+              language,
+              "$webWatchesCount theo dõi • $webWatchAlertsCount giảm giá",
+              "$webWatchesCount watches • $webWatchAlertsCount alerts",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          if (appMode == AppMode.DEVELOPER) {
+            Text(
+              text = VuzStrings.t(language, "Mở Web Watch / Vuz Kit", "Open Web Watch"),
+              style = MaterialTheme.typography.labelSmall,
+              color = secondary,
+              maxLines = 1,
+            )
+          } else {
+            Text(
+              text = VuzStrings.t(language, "Chạm để quản lý", "Tap to manage"),
+              style = MaterialTheme.typography.labelSmall,
+              color = secondary,
+              maxLines = 1,
             )
           }
         }

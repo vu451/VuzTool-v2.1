@@ -90,7 +90,7 @@ fun OnlineCenterScreen(
   var showTgToken by remember { mutableStateOf(false) }
   var tgChatIdInput by remember(botSummary.telegramChatId) { mutableStateOf(botSummary.telegramChatId) }
   var webhookUrlInput by remember { mutableStateOf("") }
-  var alertText by remember { mutableStateOf("Kim Vũ v${com.example.BuildConfig.VERSION_NAME}: Mạng & hệ thống hoạt động ổn định.") }
+  var alertText by remember { mutableStateOf("Vz Tool v${com.example.BuildConfig.VERSION_NAME}: Mạng & hệ thống hoạt động ổn định.") }
 
   LaunchedEffect(activeSubTab) {
     if (activeSubTab == OnlineSubTab.BOT_WEBHOOK) {

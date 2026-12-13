@@ -16,7 +16,10 @@ def make_handler(app: VuzBackendApp):
 
         def _dispatch(self, method: str) -> None:
             client_ip = self.client_address[0] if self.client_address else "127.0.0.1"
-            if method == "GET" and self.path.startswith("/api/termux/exec/stream"):
+            if method == "GET" and (
+                self.path.startswith("/api/termux/exec/stream")
+                or (self.path.startswith("/api/jobs/") and self.path.split("?", 1)[0].endswith("/events"))
+            ):
                 self._handle_termux_sse(client_ip)
                 return
             length = int(self.headers.get("Content-Length", "0") or 0)
@@ -45,6 +48,10 @@ def make_handler(app: VuzBackendApp):
                 return
             qs = parse_qs(parsed.query)
             job_id = (qs.get("job_id") or [""])[0]
+            if not job_id and parsed.path.startswith("/api/jobs/") and parsed.path.endswith("/events"):
+                parts = [p for p in parsed.path.strip("/").split("/") if p]
+                if len(parts) == 4:
+                    job_id = parts[2]
             gen = app.termux_jobs.stream_sse(job_id)
             if gen is None:
                 self.send_error(404, "Job not found")
@@ -114,7 +121,7 @@ def main() -> None:
     print(f"Ed25519 PubKey  : {app.keyring.ed25519_public_hex}")
     if app.require_local_token:
         print(f"Session Token   : {app.local_session_token}")
-        print("Paste Session Token into Vuz Tool > Settings > Kim Vu Server (Termux).")
+        print("Paste Session Token into Vz Tool > Settings > Vz Tool Server (Termux).")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

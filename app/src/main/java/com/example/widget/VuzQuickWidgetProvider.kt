@@ -62,12 +62,12 @@ class VuzQuickWidgetProvider : AppWidgetProvider() {
         val provider = ComponentName(context, VuzQuickWidgetProvider::class.java)
         val ok = mgr.requestPinAppWidget(provider, null, null)
         return if (ok) {
-          true to "Đã gửi yêu cầu ghim Widget Kim Vũ lên màn hình chính."
+          true to "Đã gửi yêu cầu ghim Widget Vz Tool lên màn hình chính."
         } else {
           false to "Launcher hiện tại không cho phép ghim Widget tự động."
         }
       }
-      return false to "Hãy nhấn giữ màn hình chính > Tiện ích (Widgets) > chọn Kim Vũ."
+      return false to "Hãy nhấn giữ màn hình chính > Tiện ích (Widgets) > chọn Vz Tool."
     }
   }
 }

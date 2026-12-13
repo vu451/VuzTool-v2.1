@@ -1,4 +1,4 @@
-"""Safe local Termux command runner with allowlist, output caps, concurrency limits, and SSE."""
+"""Safe local Termux command runner with allowlist, output caps, concurrency limits, replayable SSE & Job metadata."""
 
 from __future__ import annotations
 
@@ -29,6 +29,8 @@ T2_ALLOWLIST = {
     "termux-x11", "termux-reload-settings", "startxfce4", "xfce4-session",
     "startlxqt", "vncserver", "code-server", "dbus-launch",
     "node", "npm", "clang",
+    # Vuz AI Kit Pro + Agent CLIs (T2 explicit approval required)
+    "9router", "vuz-kit", "claude", "opencode", "gemini", "qwen", "codex", "agy",
 }
 ALLOWED_COMMANDS = T0_ALLOWLIST | T1_ALLOWLIST | T2_ALLOWLIST
 FORBIDDEN_MARKERS = ("..", "/.ssh", "~/.ssh", "/.gnupg", "~/.gnupg", "termux.properties", "session.token", "/etc/shadow")
@@ -36,6 +38,8 @@ FORBIDDEN_MARKERS = ("..", "/.ssh", "~/.ssh", "/.gnupg", "~/.gnupg", "termux.pro
 MAX_CONCURRENT_JOBS = 2
 MAX_OUTPUT_BYTES = 65536
 MAX_TIMEOUT_SEC = 60
+MAX_STORED_JOBS = 40
+MAX_REPLAY_EVENTS = 400
 
 
 def inspect_termux_doctor() -> Dict[str, Any]:
@@ -57,6 +61,8 @@ def inspect_termux_doctor() -> Dict[str, Any]:
         "allow_external_apps": allow_external,
         "python_version": sys.version.split()[0],
         "vuz_cli_found": shutil.which("vuz") is not None,
+        "vuz_kit_found": shutil.which("vuz-kit") is not None,
+        "router_9_found": shutil.which("9router") is not None,
     }
 
 
@@ -125,26 +131,61 @@ def validate_and_tokenize(command: str) -> Tuple[bool, List[str], str]:
 
 
 class TermuxJob:
-    def __init__(self, job_id: str, tokens: List[str], timeout_sec: int, max_bytes: int) -> None:
+    def __init__(self, job_id: str, command: str, tokens: List[str], timeout_sec: int, max_bytes: int, kind: str = "command") -> None:
         self.job_id = job_id
+        self.command = command
+        self.kind = kind if kind in ("command", "kit", "pty") else "command"
         self.tokens = tokens
         self.timeout_sec = max(1, min(timeout_sec, MAX_TIMEOUT_SEC))
         self.max_bytes = max(1024, min(max_bytes, MAX_OUTPUT_BYTES))
         self.events: "queue.Queue[Optional[Tuple[str, Dict[str, Any]]]]" = queue.Queue()
+        self.event_log: List[Tuple[str, Dict[str, Any]]] = []
+        self.done_event = threading.Event()
         self.proc: Optional[subprocess.Popen[str]] = None
         self.stopped = threading.Event()
         self.total_bytes = 0
         self.truncated = False
+        self.status = "running"
+        self.exit_code: Optional[int] = None
+        self.created_at_ms = int(time.time() * 1000)
+        self.finished_at_ms: Optional[int] = None
         self.lock = threading.Lock()
+
+    def record_event(self, ev_name: str, data: Dict[str, Any]) -> None:
+        with self.lock:
+            if len(self.event_log) < MAX_REPLAY_EVENTS or ev_name == "done":
+                self.event_log.append((ev_name, data))
+            self.events.put((ev_name, data))
+
+    def to_summary(self) -> Dict[str, Any]:
+        with self.lock:
+            return {
+                "job_id": self.job_id,
+                "command": self.command[:200],
+                "kind": self.kind,
+                "status": self.status,
+                "exit_code": self.exit_code,
+                "truncated": self.truncated,
+                "total_bytes": self.total_bytes,
+                "created_at_ms": self.created_at_ms,
+                "finished_at_ms": self.finished_at_ms,
+            }
 
 
 class TermuxJobManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._jobs: Dict[str, TermuxJob] = {}
+        self._job_order: List[str] = []
         self._active_count = 0
 
-    def start_job(self, command: str, timeout_sec: int = 15, max_bytes: int = MAX_OUTPUT_BYTES) -> Tuple[bool, str, str]:
+    def start_job(
+        self,
+        command: str,
+        timeout_sec: int = 15,
+        max_bytes: int = MAX_OUTPUT_BYTES,
+        kind: str = "command",
+    ) -> Tuple[bool, str, str]:
         ok, tokens, reason = validate_and_tokenize(command)
         if not ok:
             return False, "", reason
@@ -153,8 +194,14 @@ class TermuxJobManager:
                 return False, "", f"Concurrency limit reached ({MAX_CONCURRENT_JOBS})"
             self._active_count += 1
             job_id = uuid.uuid4().hex[:16]
-            job = TermuxJob(job_id, tokens, timeout_sec, max_bytes)
+            job = TermuxJob(job_id, command.strip(), tokens, timeout_sec, max_bytes, kind=kind)
             self._jobs[job_id] = job
+            self._job_order.append(job_id)
+            while len(self._job_order) > MAX_STORED_JOBS:
+                old_id = self._job_order.pop(0)
+                old = self._jobs.get(old_id)
+                if old and old.status != "running":
+                    self._jobs.pop(old_id, None)
 
         threading.Thread(target=self._run_job, args=(job,), daemon=True).start()
         return True, job_id, "Started"
@@ -182,7 +229,7 @@ class TermuxJobManager:
                             job.truncated = True
                             break
                         job.total_bytes += b_len
-                    job.events.put((ev_name, {"chunk": line}))
+                    job.record_event(ev_name, {"chunk": line})
                 stream.close()
 
             t_out = threading.Thread(target=_pump, args=(job.proc.stdout, "stdout"), daemon=True)
@@ -195,7 +242,7 @@ class TermuxJobManager:
                 if job.stopped.is_set() or time.monotonic() > deadline:
                     job.proc.kill()
                     if not job.stopped.is_set():
-                        job.events.put(("stderr", {"chunk": f"\n[Timeout after {job.timeout_sec}s]\n"}))
+                        job.record_event("stderr", {"chunk": f"\n[Timeout after {job.timeout_sec}s]\n"})
                     break
                 time.sleep(0.05)
 
@@ -203,13 +250,47 @@ class TermuxJobManager:
             t_out.join(timeout=1)
             t_err.join(timeout=1)
         except Exception as exc:
-            job.events.put(("stderr", {"chunk": f"Exec error: {exc}\n"}))
+            job.record_event("stderr", {"chunk": f"Exec error: {exc}\n"})
             exit_code = 1
         finally:
-            job.events.put(("done", {"exit_code": exit_code, "truncated": job.truncated}))
+            with job.lock:
+                job.exit_code = exit_code
+                job.finished_at_ms = int(time.time() * 1000)
+                if job.stopped.is_set():
+                    job.status = "stopped"
+                elif exit_code == 0:
+                    job.status = "completed"
+                else:
+                    job.status = "failed"
+            job.record_event("done", {"exit_code": exit_code, "truncated": job.truncated, "status": job.status})
+            job.done_event.set()
             job.events.put(None)
             with self._lock:
                 self._active_count = max(0, self._active_count - 1)
+
+    def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+        return job.to_summary() if job is not None else None
+
+    def list_jobs(self, limit: int = 25) -> List[Dict[str, Any]]:
+        with self._lock:
+            ids = list(reversed(self._job_order[-limit:]))
+            jobs = [self._jobs[jid] for jid in ids if jid in self._jobs]
+        return [j.to_summary() for j in jobs]
+
+    def metrics_snapshot(self) -> Dict[str, Any]:
+        with self._lock:
+            all_jobs = list(self._jobs.values())
+            active = self._active_count
+        counts = {"running": 0, "completed": 0, "failed": 0, "stopped": 0}
+        for j in all_jobs:
+            counts[j.status] = counts.get(j.status, 0) + 1
+        return {
+            "active_jobs": active,
+            "total_jobs_buffered": len(all_jobs),
+            "by_status": counts,
+        }
 
     def stream_sse(self, job_id: str) -> Optional[Iterable[bytes]]:
         with self._lock:
@@ -218,6 +299,12 @@ class TermuxJobManager:
             return None
 
         def _gen() -> Iterable[bytes]:
+            if job.done_event.is_set():
+                with job.lock:
+                    snapshot = list(job.event_log)
+                for ev, data in snapshot:
+                    yield f"event: {ev}\ndata: {json.dumps(data)}\n\n".encode("utf-8")
+                return
             while True:
                 item = job.events.get()
                 if item is None:

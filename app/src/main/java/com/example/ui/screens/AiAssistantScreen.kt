@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.ai.GeminiModelInfo
@@ -46,6 +47,7 @@ import com.example.data.local.AppPreferences
 import com.example.data.model.AiMode
 import com.example.data.model.AiProvider
 import com.example.data.model.AppLanguage
+import com.example.data.remote.AiDoctorReport
 import com.example.tools.AgentModeEngine
 import com.example.tools.AgentSessionLimits
 import com.example.tools.AiCodeBridge
@@ -104,11 +106,18 @@ fun AiAssistantScreen(
   onSuggestDefaultGeminiModel: (List<GeminiModelInfo>) -> String? = { it.firstOrNull()?.id },
   onOpenCodeInStudio: (code: String, codeLang: String, fileName: String) -> Unit = { _, _, _ -> },
   onOpenDevStudio: () -> Unit = {},
+  isImeVisible: Boolean = false,
+  aiDoctorReport: AiDoctorReport? = null,
+  aiDoctorRunning: Boolean = false,
+  onRunAiDoctor: () -> Unit = {},
+  onDismissAiDoctor: () -> Unit = {},
+  onQuickSwitchProvider: (AiProvider, String?, String?) -> Unit = { _, _, _ -> },
 ) {
   val context = LocalContext.current
   var mode by remember { mutableStateOf(AiMode.CHAT) }
   var input by remember { mutableStateOf("") }
   var showByokSheet by remember { mutableStateOf(false) }
+  var showAiDoctorDialog by remember { mutableStateOf(false) }
   var showConversationsDialog by remember { mutableStateOf(false) }
   var showPresetDialog by remember { mutableStateOf(false) }
   var initialSheetProvider by remember { mutableStateOf(AiProvider.FIREBASE_AI) }
@@ -195,35 +204,57 @@ fun AiAssistantScreen(
     }
   }
 
+  val lastErrMsg = messages.lastOrNull { !it.role.equals("user", true) }?.takeIf { it.isError }
+  val needsKey = primaryProvider != AiProvider.FIREBASE_AI &&
+    primaryProvider != AiProvider.LOCAL &&
+    activeDefault?.keyMask.isNullOrBlank()
+  val isAppCheckWarn = lastErrMsg?.errorCode == 403 ||
+    lastErrMsg?.content?.contains("App Check", ignoreCase = true) == true
+  val providerStatusLabel = when {
+    primaryProvider == AiProvider.LOCAL && activeDefault?.baseUrl?.contains("20128") == true -> "9Router"
+    primaryProvider == AiProvider.LOCAL -> VuzStrings.t(language, "Ngoại tuyến", "Offline")
+    isAppCheckWarn -> VuzStrings.t(language, "Lỗi App Check", "App Check Error")
+    needsKey -> VuzStrings.t(language, "Cần khóa", "Needs key")
+    !isOnline -> VuzStrings.t(language, "Ngoại tuyến", "Offline")
+    else -> VuzStrings.t(language, "Sẵn sàng", "Ready")
+  }
+  val providerStatusColor = when {
+    isAppCheckWarn || needsKey -> AmberWarning
+    !isOnline && primaryProvider != AiProvider.LOCAL -> RoseDanger
+    else -> EmeraldSuccess
+  }
+
   Column(
     modifier = Modifier
       .fillMaxSize()
       .background(ObsidianBg)
       .padding(horizontal = 16.dp),
   ) {
-    Spacer(Modifier.height(8.dp))
+    Spacer(Modifier.height(if (isImeVisible) 2.dp else 8.dp))
     Row(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      Column(modifier = Modifier.weight(1f)) {
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           Text(
             text = if (appMode == AppMode.NORMAL) {
-              VuzStrings.t(language, "Trợ lý Kim Vũ", "Kim Vũ Assistant")
+              VuzStrings.t(language, "Trợ lý Vz Tool", "Vz Tool Assistant")
             } else {
               primaryProvider.displayName
             },
             style = MaterialTheme.typography.titleMedium,
             color = TextPrimary,
-            maxLines = 1,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
           )
           val quotaBadge = when {
             primaryProvider == AiProvider.LOCAL && appMode == AppMode.DEVELOPER -> "Local ∞"
             primaryProvider != AiProvider.FIREBASE_AI && appMode == AppMode.DEVELOPER -> "BYOK ∞"
             isProUser -> "Pro ∞"
-            appMode == AppMode.NORMAL -> VuzStrings.t(language, "Còn $remainingQuota/$effectiveQuota lượt", "$remainingQuota/$effectiveQuota left")
+            appMode == AppMode.NORMAL -> VuzStrings.t(language, "$remainingQuota/$effectiveQuota lượt", "$remainingQuota/$effectiveQuota left")
             else -> "Free $remainingQuota/$effectiveQuota"
           }
           val quotaColor = when {
@@ -234,36 +265,40 @@ fun AiAssistantScreen(
           }
           NeonBadge(text = quotaBadge, color = quotaColor)
         }
-        if (appMode == AppMode.DEVELOPER) {
+        val activeModel = activeDefault?.selectedModel ?: primaryProvider.defaultModel
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
           Text(
-            text = buildString {
-              append(activeDefault?.selectedModel ?: primaryProvider.defaultModel)
-              append(" • ")
-              append(
-                when {
-                  primaryProvider == AiProvider.LOCAL -> VuzStrings.t(language, "Ngoại tuyến", "Offline")
-                  !isOnline -> VuzStrings.t(language, "Cần mạng", "Needs net")
-                  primaryProvider == AiProvider.FIREBASE_AI -> VuzStrings.t(language, "Cần Internet", "Online")
-                  else -> "BYOK"
-                }
-              )
-            },
+            text = "$activeModel • $providerStatusLabel",
             style = MaterialTheme.typography.labelSmall,
-            color = NeonCyan,
-            maxLines = 1,
+            color = providerStatusColor,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
           )
         }
       }
-      Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+      Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(
+          onClick = {
+            showAiDoctorDialog = true
+            onRunAiDoctor()
+          },
+          modifier = Modifier.size(48.dp).testTag("ai_doctor_button"),
+        ) {
+          Icon(Icons.Filled.HealthAndSafety, contentDescription = "AI Doctor", tint = NeonCyan)
+        }
         if (appMode == AppMode.DEVELOPER) {
           OutlinedButton(
             onClick = onOpenDevStudio,
             modifier = Modifier.heightIn(min = 48.dp).testTag("ai_header_open_studio_button"),
-            contentPadding = PaddingValues(horizontal = 10.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp),
           ) {
             Icon(Icons.Filled.Code, contentDescription = null, modifier = Modifier.size(16.dp), tint = NeonCyan)
-            Spacer(Modifier.width(4.dp))
-            Text("Code", color = NeonCyan)
+            Spacer(Modifier.width(3.dp))
+            Text("Code", color = NeonCyan, maxLines = 1)
           }
           OutlinedButton(
             onClick = {
@@ -271,17 +306,27 @@ fun AiAssistantScreen(
               showByokSheet = true
             },
             modifier = Modifier.heightIn(min = 48.dp).testTag("ai_byok_settings_button"),
-            contentPadding = PaddingValues(horizontal = 10.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp),
           ) {
             Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp), tint = ElectricPurple)
-            Spacer(Modifier.width(4.dp))
-            Text("AI", color = ElectricPurple)
+            Spacer(Modifier.width(3.dp))
+            Text("AI", color = ElectricPurple, maxLines = 1)
+          }
+        } else {
+          IconButton(
+            onClick = {
+              initialSheetProvider = AiProvider.GEMINI
+              showByokSheet = true
+            },
+            modifier = Modifier.size(48.dp).testTag("ai_byok_settings_button"),
+          ) {
+            Icon(Icons.Filled.Tune, contentDescription = "AI Settings", tint = ElectricPurple)
           }
         }
         IconButton(
           onClick = {
             onExportMarkdown { md ->
-              shareText(activeConversation?.title ?: "Kim Vũ AI", md)
+              shareText(activeConversation?.title ?: "Vz Tool AI", md)
             }
           },
           modifier = Modifier.size(48.dp).testTag("ai_export_markdown_button"),
@@ -294,96 +339,136 @@ fun AiAssistantScreen(
       }
     }
 
-    Spacer(Modifier.height(6.dp))
-    // Multi-conversation switcher + New Chat
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      OutlinedButton(
-        onClick = { showConversationsDialog = true },
-        modifier = Modifier.weight(1f).heightIn(min = 42.dp).testTag("ai_conversations_button"),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-      ) {
-        Icon(Icons.Filled.Forum, contentDescription = null, modifier = Modifier.size(16.dp), tint = NeonCyan)
-        Spacer(Modifier.width(6.dp))
-        Text(
-          text = activeConversation?.title ?: "Kim Vũ Chat",
-          maxLines = 1,
-          color = TextPrimary,
-          modifier = Modifier.weight(1f, fill = false),
-        )
-        Spacer(Modifier.width(4.dp))
-        Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = TextSecondary)
-      }
-      FilledTonalIconButton(
-        onClick = { onCreateConversation(VuzStrings.t(language, "Cuộc trò chuyện mới", "New Chat")) },
-        modifier = Modifier.size(42.dp).testTag("ai_quick_new_chat_button"),
-      ) {
-        Icon(Icons.Filled.AddComment, contentDescription = "New chat", tint = NeonCyan)
-      }
-    }
-
-    if (appMode == AppMode.DEVELOPER && aiAdvancedMode) {
+    if (!isImeVisible) {
       Spacer(Modifier.height(6.dp))
-      SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().testTag("ai_mode_segmented_row")) {
-        AiMode.entries.forEachIndexed { idx, m ->
-          SegmentedButton(
-            selected = mode == m,
-            onClick = { mode = m },
-            shape = SegmentedButtonDefaults.itemShape(index = idx, count = AiMode.entries.size),
-            label = { Text(if (language == AppLanguage.VI) m.labelVi else m.labelEn) },
+      // Multi-conversation switcher + New Chat
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        OutlinedButton(
+          onClick = { showConversationsDialog = true },
+          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ai_conversations_button"),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+          Icon(Icons.Filled.Forum, contentDescription = null, modifier = Modifier.size(16.dp), tint = NeonCyan)
+          Spacer(Modifier.width(6.dp))
+          Text(
+            text = activeConversation?.title ?: "Vz Tool Chat",
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = TextPrimary,
+            modifier = Modifier.weight(1f, fill = false),
           )
+          Spacer(Modifier.width(4.dp))
+          Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = TextSecondary)
+        }
+        FilledTonalIconButton(
+          onClick = { onCreateConversation(VuzStrings.t(language, "Cuộc trò chuyện mới", "New Chat")) },
+          modifier = Modifier.size(48.dp).testTag("ai_quick_new_chat_button"),
+        ) {
+          Icon(Icons.Filled.AddComment, contentDescription = "New chat", tint = NeonCyan)
         }
       }
-      if (mode == AiMode.AGENT && !isProTierEnabledForAgent) {
+
+      if (appMode == AppMode.DEVELOPER && aiAdvancedMode) {
         Spacer(Modifier.height(6.dp))
-        CyberCard(accentColor = AmberWarning, modifier = Modifier.testTag("agent_pro_gate_banner")) {
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Filled.Lock, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(18.dp))
-            Text(
-              text = stringResource(R.string.agent_pro_required),
-              style = MaterialTheme.typography.bodySmall,
-              color = TextPrimary,
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().testTag("ai_mode_segmented_row")) {
+          AiMode.entries.forEachIndexed { idx, m ->
+            SegmentedButton(
+              selected = mode == m,
+              onClick = { mode = m },
+              shape = SegmentedButtonDefaults.itemShape(index = idx, count = AiMode.entries.size),
+              label = { Text(if (language == AppLanguage.VI) m.labelVi else m.labelEn, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            )
+          }
+        }
+        if (mode == AiMode.AGENT && !isProTierEnabledForAgent) {
+          Spacer(Modifier.height(6.dp))
+          CyberCard(accentColor = AmberWarning, modifier = Modifier.testTag("agent_pro_gate_banner")) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Icon(Icons.Filled.Lock, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(18.dp))
+              Text(
+                text = stringResource(R.string.agent_pro_required),
+                style = MaterialTheme.typography.bodySmall,
+                color = TextPrimary,
+              )
+            }
+          }
+        }
+      }
+
+      if (promptPresets.isNotEmpty()) {
+        Spacer(Modifier.height(4.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+          items(promptPresets, key = { it.id }) { preset ->
+            FilterChip(
+              selected = activePresetId == preset.id,
+              onClick = { onSelectPreset(activeConversationId, preset.id) },
+              label = {
+                Text(
+                  if (language == AppLanguage.VI) preset.nameVi else preset.nameEn,
+                  style = MaterialTheme.typography.labelSmall,
+                )
+              },
+            )
+          }
+          item {
+            AssistChip(
+              onClick = { showPresetDialog = true },
+              leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(14.dp)) },
+              label = { Text(VuzStrings.t(language, "Preset", "Preset"), style = MaterialTheme.typography.labelSmall) },
             )
           }
         }
       }
-    }
 
-    if (promptPresets.isNotEmpty()) {
       Spacer(Modifier.height(4.dp))
-      LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        items(promptPresets, key = { it.id }) { preset ->
-          FilterChip(
-            selected = activePresetId == preset.id,
-            onClick = { onSelectPreset(activeConversationId, preset.id) },
-            label = {
-              Text(
-                if (language == AppLanguage.VI) preset.nameVi else preset.nameEn,
-                style = MaterialTheme.typography.labelSmall,
-              )
-            },
-          )
-        }
-        item {
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(quickTemplates) { (promptPrefix, chipLabel) ->
           AssistChip(
-            onClick = { showPresetDialog = true },
-            leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(14.dp)) },
-            label = { Text(VuzStrings.t(language, "Preset", "Preset"), style = MaterialTheme.typography.labelSmall) },
+            onClick = { input = if (input.isBlank()) "$promptPrefix " else "$promptPrefix $input" },
+            label = { Text(chipLabel, style = MaterialTheme.typography.labelSmall) },
           )
         }
       }
     }
 
-    Spacer(Modifier.height(4.dp))
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-      items(quickTemplates) { (promptPrefix, chipLabel) ->
-        AssistChip(
-          onClick = { input = if (input.isBlank()) "$promptPrefix " else "$promptPrefix $input" },
-          label = { Text(chipLabel, style = MaterialTheme.typography.labelSmall) },
-        )
+    if (isAppCheckWarn && !isImeVisible) {
+      Spacer(Modifier.height(6.dp))
+      CyberCard(accentColor = AmberWarning, modifier = Modifier.testTag("ai_appcheck_guidance_banner")) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = VuzStrings.t(
+              language,
+              "Firebase AI đang bị chặn App Check trên bản cài này. Hãy chuyển sang BYOK hoặc 9Router (Local).",
+              "Firebase AI is blocked by App Check on this build. Switch to BYOK or Local 9Router.",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = TextPrimary,
+          )
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+              onClick = {
+                showAiDoctorDialog = true
+                onRunAiDoctor()
+              },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) {
+              Text("AI Doctor", style = MaterialTheme.typography.labelSmall)
+            }
+            Button(
+              onClick = {
+                initialSheetProvider = AiProvider.GEMINI
+                showByokSheet = true
+              },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) {
+              Text(VuzStrings.t(language, "Chuyển sang BYOK", "Switch BYOK"), style = MaterialTheme.typography.labelSmall)
+            }
+          }
+        }
       }
     }
 
@@ -461,6 +546,10 @@ fun AiAssistantScreen(
               }
               showByokSheet = true
             },
+            onRunAiDoctor = {
+              showAiDoctorDialog = true
+              onRunAiDoctor()
+            },
             modifier = Modifier.animateItem(),
           )
         } else {
@@ -514,7 +603,7 @@ fun AiAssistantScreen(
                       )
                     }
                     IconButton(
-                      onClick = { shareText("Kim Vũ AI", msg.content) },
+                      onClick = { shareText("Vz Tool AI", msg.content) },
                       modifier = Modifier.size(32.dp),
                     ) {
                       Icon(Icons.Filled.Share, contentDescription = "Share reply", tint = TextMuted, modifier = Modifier.size(16.dp))
@@ -738,34 +827,33 @@ fun AiAssistantScreen(
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .imePadding()
-        .padding(bottom = 12.dp, top = 4.dp),
+        .padding(bottom = if (isImeVisible) 6.dp else 12.dp, top = 4.dp),
       horizontalArrangement = Arrangement.spacedBy(8.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       OutlinedTextField(
         value = input,
         onValueChange = { input = it },
-        placeholder = { Text(VuzStrings.t(language, "Nhập câu hỏi...", "Message...")) },
+        placeholder = { Text(VuzStrings.t(language, "Nhập câu hỏi...", "Message..."), maxLines = 1, overflow = TextOverflow.Ellipsis) },
         trailingIcon = {
           IconButton(
             onClick = {
               val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (language == AppLanguage.VI) "vi-VN" else "en-US")
-                putExtra(RecognizerIntent.EXTRA_PROMPT, VuzStrings.t(language, "Nói câu hỏi cho Kim Vũ...", "Speak to Kim Vũ..."))
+                putExtra(RecognizerIntent.EXTRA_PROMPT, VuzStrings.t(language, "Nói câu hỏi cho Vz Tool...", "Speak to Vz Tool..."))
               }
               runCatching { voiceLauncher.launch(speechIntent) }.onFailure {
                 Toast.makeText(context, context.getString(R.string.ai_voice_unavailable), Toast.LENGTH_SHORT).show()
               }
             },
-            modifier = Modifier.testTag("ai_voice_input_button"),
+            modifier = Modifier.size(48.dp).testTag("ai_voice_input_button"),
           ) {
             Icon(Icons.Filled.Mic, contentDescription = "Voice input", tint = NeonCyan)
           }
         },
-        maxLines = 3,
-        modifier = Modifier.weight(1f).testTag("ai_chat_input"),
+        maxLines = 5,
+        modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("ai_chat_input"),
       )
       FilledIconButton(
         onClick = {
@@ -909,6 +997,30 @@ fun AiAssistantScreen(
       onDismiss = { showByokSheet = false },
       onSave = onSaveProvider,
       onTest = onTestProvider,
+    )
+  }
+
+  if (showAiDoctorDialog) {
+    AiDoctorDialog(
+      language = language,
+      isRunning = aiDoctorRunning,
+      report = aiDoctorReport,
+      onRerun = onRunAiDoctor,
+      onSwitchByok = {
+        showAiDoctorDialog = false
+        onDismissAiDoctor()
+        initialSheetProvider = AiProvider.GEMINI
+        showByokSheet = true
+      },
+      onSwitchNineRouter = {
+        onQuickSwitchProvider(AiProvider.LOCAL, "http://127.0.0.1:20128/v1", "auto-code")
+        showAiDoctorDialog = false
+        onDismissAiDoctor()
+      },
+      onDismiss = {
+        showAiDoctorDialog = false
+        onDismissAiDoctor()
+      },
     )
   }
 }

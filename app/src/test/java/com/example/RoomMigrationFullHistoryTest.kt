@@ -106,11 +106,12 @@ class RoomMigrationFullHistoryTest {
         VuzDatabase.MIGRATION_4_5,
         VuzDatabase.MIGRATION_5_6,
         VuzDatabase.MIGRATION_6_7,
+        VuzDatabase.MIGRATION_7_8,
       )
       .allowMainThreadQueries()
       .build()
 
-    // Trigger Room open + schema validation against v7
+    // Trigger Room open + schema validation against v8
     val user = migratedRoomDb.userDao().findByUsername("v1_user")
     assertNotNull(user)
     assertEquals("v1_user", user?.username)
@@ -120,6 +121,8 @@ class RoomMigrationFullHistoryTest {
     assertEquals("v1 boot log", logs[0].details)
     assertEquals("GENESIS", logs[0].prevHash)
     assertEquals("", logs[0].hash)
+
+    assertEquals(0, migratedRoomDb.webWatchDao().getAllOnce("guest").size)
 
     migratedRoomDb.close()
     ctx.deleteDatabase(dbName)

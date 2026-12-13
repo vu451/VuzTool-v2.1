@@ -9,20 +9,20 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 
-// High-Contrast Dark Neutral Palette (Stage 3 Commercial Standard)
-val DarkBg = Color(0xFF0F1115)
-val DarkSurface = Color(0xFF171A21)
-val DarkSurfaceElevated = Color(0xFF1F2430)
-val DarkBorder = Color(0xFF2E3545)
-val DarkTextPrimary = Color(0xFFF2F4F8)
-val DarkTextSecondary = Color(0xFFB8C0CC)
+// VzTheme Cyber Dark Palette (High-Contrast WCAG AA/AAA)
+val DarkBg = Color(0xFF090B10)
+val DarkSurface = Color(0xFF121622)
+val DarkSurfaceElevated = Color(0xFF1A2030)
+val DarkBorder = Color(0xFF242B3D)
+val DarkTextPrimary = Color(0xFFF3F4F6)
+val DarkTextSecondary = Color(0xFF9CA3AF)
 val DarkTextMuted = Color(0xFF8C96A8)
 
-val NeonCyan = Color(0xFF4FD8EB)
+val NeonCyan = Color(0xFF00F5D4)
 val NeonCyanDim = Color(0xFF0E7490)
-val ElectricPurple = Color(0xFFE6C36A) // Warm gold accent on dark surfaces
-val ElectricPurpleDim = Color(0xFFB48C32)
-val VioletDeep = Color(0xFF1C202B)
+val ElectricPurple = Color(0xFFC084FC)
+val ElectricPurpleDim = Color(0xFF7E22CE)
+val VioletDeep = Color(0xFF18142C)
 val VuzRed = Color(0xFFEF4444)
 val VuzRedDim = Color(0xFF991B1B)
 

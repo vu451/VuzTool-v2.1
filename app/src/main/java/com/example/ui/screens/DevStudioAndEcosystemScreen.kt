@@ -54,6 +54,7 @@ import org.json.JSONObject
 
 enum class StudioTab(val labelVi: String, val labelEn: String) {
   ECOSYSTEM("Hệ sinh thái", "Ecosystem"),
+  VUZ_KIT("Vuz Kit", "Vuz Kit"),
   TERMUX_DOCTOR("Termux", "Termux"),
   DESKTOP_X11("Desktop (X11)", "Desktop (X11)"),
   EDITOR("Code", "Code"),
@@ -120,6 +121,16 @@ fun DevStudioAndEcosystemScreen(
 
     when (activeTab) {
       StudioTab.ECOSYSTEM -> EcosystemPowerPanel(
+        language = language,
+        context = context,
+        isProUser = isProUser,
+        localServerUrl = localServerUrl,
+        localSessionToken = localSessionToken,
+        onNavigateLicenses = onNavigateLicenses,
+        onShowBanner = onShowBanner,
+        onAuditBridgeCommand = onAuditBridgeCommand,
+      )
+      StudioTab.VUZ_KIT -> VuzAiKitProPanel(
         language = language,
         context = context,
         isProUser = isProUser,
@@ -320,7 +331,7 @@ private fun EcosystemPowerPanel(
           Button(
             onClick = {
               if (!isProUser) {
-                onShowBanner(VuzStrings.t(language, "Local DNS VPN yêu cầu Kim Vũ Pro.", "Local DNS VPN requires Kim Vũ Pro."))
+                onShowBanner(VuzStrings.t(language, "Local DNS VPN yêu cầu Vz Tool Pro.", "Local DNS VPN requires Vz Tool Pro."))
                 onNavigateLicenses()
                 return@Button
               }
@@ -387,7 +398,7 @@ private fun EcosystemPowerPanel(
             Button(
               onClick = {
                 if (!isProUser) {
-                  onShowBanner(VuzStrings.t(language, "Floating Telemetry HUD yêu cầu Kim Vũ Pro.", "Floating HUD requires Kim Vũ Pro."))
+                  onShowBanner(VuzStrings.t(language, "Floating Telemetry HUD yêu cầu Vz Tool Pro.", "Floating HUD requires Vz Tool Pro."))
                   onNavigateLicenses()
                   return@Button
                 }
@@ -449,7 +460,7 @@ private fun EcosystemPowerPanel(
           Button(
             onClick = {
               if (!isProUser) {
-                onShowBanner(VuzStrings.t(language, "Termux Bridge yêu cầu Kim Vũ Pro.", "Termux Bridge requires Kim Vũ Pro."))
+                onShowBanner(VuzStrings.t(language, "Termux Bridge yêu cầu Vz Tool Pro.", "Termux Bridge requires Vz Tool Pro."))
                 onNavigateLicenses()
                 return@Button
               }
@@ -482,7 +493,7 @@ private fun EcosystemPowerPanel(
         ) {
           Icon(Icons.Filled.WorkspacePremium, contentDescription = null, tint = AmberWarning)
           Spacer(Modifier.width(8.dp))
-          Text(VuzStrings.t(language, "Nâng cấp Kim Vũ Pro để mở khóa DNS VPN, HUD & Bridge", "Upgrade to Kim Vũ Pro for DNS VPN, HUD & Bridge"))
+          Text(VuzStrings.t(language, "Nâng cấp Vz Tool Pro để mở khóa DNS VPN, HUD & Bridge", "Upgrade to Vz Tool Pro for DNS VPN, HUD & Bridge"))
         }
       }
     }
@@ -812,7 +823,7 @@ private fun MiniCodeEditorPanel(
       FilledTonalButton(
         onClick = {
           if (!isProUser) {
-            onShowBanner(VuzStrings.t(language, "Đẩy script sang Termux yêu cầu Kim Vũ Pro.", "Termux Bridge requires Kim Vũ Pro."))
+            onShowBanner(VuzStrings.t(language, "Đẩy script sang Termux yêu cầu Vz Tool Pro.", "Termux Bridge requires Vz Tool Pro."))
             onNavigateLicenses()
             return@FilledTonalButton
           }
@@ -1222,7 +1233,7 @@ private fun ApkAndExifPrivacyPanel(
           FilledTonalButton(
             onClick = {
               if (!isProUser) {
-                onShowBanner(VuzStrings.t(language, "Trích xuất file APK yêu cầu Kim Vũ Pro.", "APK extraction requires Kim Vũ Pro."))
+                onShowBanner(VuzStrings.t(language, "Trích xuất file APK yêu cầu Vz Tool Pro.", "APK extraction requires Vz Tool Pro."))
                 onNavigateLicenses()
                 return@FilledTonalButton
               }

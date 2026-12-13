@@ -1,6 +1,6 @@
 const DICT = {
   vi: {
-    brandTitle: "KIM VŨ WEB ADMIN",
+    brandTitle: "VUZ TOOL WEB ADMIN",
     navHome: "Trang chủ",
     navPortal: "User Portal",
     logout: "Đăng xuất",
@@ -31,6 +31,7 @@ const DICT = {
     kpiOpenReports: "Báo cáo mở",
     kpiAlerts: "Cảnh báo bảo mật",
     telemetryChart: "Biểu đồ Giám sát Hệ thống (SVG)",
+    aiHealthTitle: "Sức khỏe AI & Termux Bridge (Tổng hợp)",
     twoFaTitle: "Bảo mật 2 lớp Admin (2FA TOTP RFC 6238)",
     twoFaDesc: "Khuyên bật 2FA cho Super Admin & Delegated Admin để bảo vệ điều khiển từ xa và OTA.",
     setup2fa: "Khởi tạo 2FA Secret",
@@ -104,7 +105,7 @@ const DICT = {
     retry: "Thử lại",
   },
   en: {
-    brandTitle: "VUZ WEB ADMIN",
+    brandTitle: "VUZ TOOL WEB ADMIN",
     navHome: "Home",
     navPortal: "User Portal",
     logout: "Sign Out",
@@ -135,6 +136,7 @@ const DICT = {
     kpiOpenReports: "Open Reports",
     kpiAlerts: "Security Alerts",
     telemetryChart: "Realtime System Overview (SVG)",
+    aiHealthTitle: "AI & Termux Bridge Health (Aggregate)",
     twoFaTitle: "Admin Two-Factor Auth (TOTP RFC 6238)",
     twoFaDesc: "Recommended for Super Admin & Delegated Admins to protect remote config and OTA actions.",
     setup2fa: "Setup 2FA Secret",

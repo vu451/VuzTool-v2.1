@@ -435,3 +435,24 @@ interface PluginGrantDao {
   @Query("DELETE FROM plugin_capability_grants WHERE pluginId = :pluginId")
   suspend fun revokeAllForPlugin(pluginId: String)
 }
+
+@Dao
+interface WebWatchDao {
+  @Query("SELECT * FROM web_watches WHERE ownerKey = :ownerKey ORDER BY createdAt DESC")
+  fun observeForOwner(ownerKey: String): Flow<List<WebWatchEntity>>
+
+  @Query("SELECT * FROM web_watches WHERE ownerKey = :ownerKey ORDER BY createdAt DESC")
+  suspend fun getAllOnce(ownerKey: String): List<WebWatchEntity>
+
+  @Query("SELECT * FROM web_watches WHERE id = :id LIMIT 1")
+  suspend fun findById(id: String): WebWatchEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsert(watch: WebWatchEntity)
+
+  @Query("DELETE FROM web_watches WHERE id = :id")
+  suspend fun deleteById(id: String)
+
+  @Query("DELETE FROM web_watches WHERE ownerKey = :ownerKey")
+  suspend fun deleteAllForOwner(ownerKey: String)
+}

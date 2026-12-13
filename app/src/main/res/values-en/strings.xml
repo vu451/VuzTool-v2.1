@@ -1,8 +1,8 @@
 <resources>
-    <string name="app_name">Kim Vũ</string>
+    <string name="app_name">Vz Tool</string>
     <string name="app_tagline">AI Hub • Everyday &amp; Pro Utilities</string>
     <string name="widget_quick_description">Quick launch AI Chat, QR, Code Studio and LAN Scan from Home screen</string>
-    <string name="widget_title_format">KIM VŨ v%1$s</string>
+    <string name="widget_title_format">VZ TOOL v%1$s</string>
 
     <!-- Navigation -->
     <string name="nav_home">Home</string>
@@ -21,7 +21,7 @@
     <!-- Auth -->
     <string name="auth_setup_superadmin_title">Initialize Single Super Admin</string>
     <string name="auth_setup_superadmin_desc">Only one Super Admin is permitted across the system for security and role governance.</string>
-    <string name="auth_login_title">Sign in to Kim Vũ</string>
+    <string name="auth_login_title">Sign in to Vz Tool</string>
     <string name="auth_register_title">Create Free Account</string>
     <string name="auth_username_label">Username</string>
     <string name="auth_password_label">Password</string>
@@ -98,12 +98,12 @@
     <string name="command_palette_kind_note">Note</string>
 
     <!-- Glance Widgets -->
-    <string name="widget_todo_label">Kim Vũ To-do</string>
+    <string name="widget_todo_label">Vz Tool To-do</string>
     <string name="widget_todo_title">To-do</string>
     <string name="widget_todo_description">View and check off tasks directly on your home screen</string>
     <string name="widget_todo_empty">No pending tasks</string>
     <string name="widget_todo_locked">Locked with PIN • Open app to view</string>
-    <string name="widget_pomodoro_label">Kim Vũ Pomodoro</string>
+    <string name="widget_pomodoro_label">Vz Tool Pomodoro</string>
     <string name="widget_pomodoro_title">Pomodoro</string>
     <string name="widget_pomodoro_description">Control Pomodoro focus timer (Start, Pause, Reset)</string>
     <string name="widget_pomodoro_phase_focus">FOCUS</string>
@@ -111,7 +111,7 @@
     <string name="widget_pomodoro_start">Start</string>
     <string name="widget_pomodoro_pause">Pause</string>
     <string name="widget_pomodoro_reset">Reset</string>
-    <string name="widget_network_label">Kim Vũ Network &amp; Bridge</string>
+    <string name="widget_network_label">Vz Tool Network &amp; Bridge</string>
     <string name="widget_network_title">Network Status</string>
     <string name="widget_network_description">Monitor network connectivity and Termux Bridge health</string>
     <string name="widget_network_transport">Transport</string>
@@ -122,13 +122,13 @@
 
     <!-- Permission Rationales & Channel Gating -->
     <string name="perm_install_apk_title">Allow APK Installations (Direct)</string>
-    <string name="perm_install_apk_body">Kim Vũ uses the \'Install unknown apps\' permission only to install signature-verified utility APKs or direct OTA updates. You can revoke it anytime in Settings.</string>
+    <string name="perm_install_apk_body">Vz Tool uses the \'Install unknown apps\' permission only to install signature-verified utility APKs or direct OTA updates. You can revoke it anytime in Settings.</string>
     <string name="perm_install_apk_denied">APK install permission not granted. Other tools continue working safely.</string>
     <string name="perm_overlay_title">Display Over Other Apps</string>
     <string name="perm_overlay_body">Floating Telemetry HUD uses SYSTEM_ALERT_WINDOW solely to pin your live CPU/RAM/Battery card and never reads other apps.</string>
     <string name="perm_overlay_denied">Overlay HUD permission not granted. All other tools remain unaffected.</string>
     <string name="perm_termux_title">Termux Bridge Permission (RUN_COMMAND)</string>
-    <string name="perm_termux_body">Kim Vũ uses RUN_COMMAND to send Policy Engine allowlisted commands to your Termux app. Dangerous commands remain blocked by default.</string>
+    <string name="perm_termux_body">Vz Tool uses RUN_COMMAND to send Policy Engine allowlisted commands to your Termux app. Dangerous commands remain blocked by default.</string>
     <string name="perm_termux_denied">Termux RUN_COMMAND permission denied. You can still use the local bridge server or copy commands manually.</string>
     <string name="perm_vpn_title">Local DNS VPN Permission</string>
     <string name="perm_vpn_body">Vuz Tool creates an on-device VpnService strictly to route DNS queries to %1$s locally. No traffic is forwarded to third-party VPN servers.</string>

@@ -29,6 +29,8 @@ import com.example.data.local.AiPromptPresetEntity
 import com.example.data.model.AiProvider
 import com.example.data.model.AppLanguage
 import com.example.data.model.RiskLevel
+import com.example.data.remote.AiDoctorReport
+import com.example.data.remote.AiDoctorStepStatus
 import com.example.tools.AiRiskAssessment
 import com.example.ui.components.NeonBadge
 import com.example.ui.theme.*
@@ -42,6 +44,7 @@ internal fun AiErrorCard(
   onRetry: () -> Unit,
   onSwitchModel: () -> Unit,
   onCheckKey: () -> Unit,
+  onRunAiDoctor: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val initialWait = remember(msg.id, msg.content, msg.errorCode) {
@@ -133,6 +136,15 @@ internal fun AiErrorCard(
           Spacer(Modifier.width(4.dp))
           Text(VuzStrings.t(language, "Kiểm tra key", "Key"), maxLines = 1, style = MaterialTheme.typography.labelSmall)
         }
+      }
+      OutlinedButton(
+        onClick = onRunAiDoctor,
+        contentPadding = PaddingValues(horizontal = 10.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai_error_doctor_button"),
+      ) {
+        Icon(Icons.Filled.HealthAndSafety, contentDescription = null, modifier = Modifier.size(16.dp), tint = NeonCyan)
+        Spacer(Modifier.width(6.dp))
+        Text(VuzStrings.t(language, "Chạy AI Doctor chẩn đoán", "Run AI Doctor Diagnostics"), style = MaterialTheme.typography.labelSmall, color = NeonCyan)
       }
     }
   }
@@ -627,12 +639,14 @@ internal fun ByokSettingsDialog(
         if (selectedProvider == AiProvider.CUSTOM_OPENAI || selectedProvider == AiProvider.LOCAL) {
           val urlPresets = if (selectedProvider == AiProvider.CUSTOM_OPENAI) {
             listOf(
+              "9Router (Vuz Kit)" to "http://127.0.0.1:20128/v1",
               "OpenRouter" to "https://openrouter.ai/api/v1",
               "Groq" to "https://api.groq.com/openai/v1",
               "OpenAI" to "https://api.openai.com/v1",
             )
           } else {
             listOf(
+              "9Router (Vuz Kit)" to "http://127.0.0.1:20128/v1",
               "Ollama" to "http://127.0.0.1:11434/v1",
               "LM Studio" to "http://127.0.0.1:1234/v1",
             )
@@ -672,8 +686,8 @@ internal fun ByokSettingsDialog(
           AiProvider.OPENAI -> listOf("gpt-4o-mini", "gpt-4o")
           AiProvider.CLAUDE -> listOf("claude-3-5-sonnet-latest", "claude-3-5-haiku-latest")
           AiProvider.DEEPSEEK -> listOf("deepseek-chat", "deepseek-reasoner")
-          AiProvider.CUSTOM_OPENAI -> listOf("llama-3.3-70b-versatile", "openai/gpt-4o-mini", "deepseek/deepseek-chat")
-          AiProvider.LOCAL -> listOf("llama3.2", "qwen2.5-coder")
+          AiProvider.CUSTOM_OPENAI -> listOf("auto-code", "llama-3.3-70b-versatile", "openai/gpt-4o-mini", "deepseek/deepseek-chat")
+          AiProvider.LOCAL -> listOf("auto-code", "llama3.2", "qwen2.5-coder")
         }
         if (presets.isNotEmpty()) {
           Row(
@@ -762,3 +776,140 @@ internal fun ByokSettingsDialog(
     },
   )
 }
+
+@Composable
+internal fun AiDoctorDialog(
+  language: AppLanguage,
+  isRunning: Boolean,
+  report: AiDoctorReport?,
+  onRerun: () -> Unit,
+  onSwitchByok: () -> Unit,
+  onSwitchNineRouter: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    containerColor = SurfaceDark,
+    icon = { Icon(Icons.Filled.HealthAndSafety, contentDescription = null, tint = NeonCyan) },
+    title = {
+      Text(
+        VuzStrings.t(language, "AI Doctor • Chẩn đoán 6 bước", "AI Doctor • 6-Step Diagnostics"),
+        color = TextPrimary,
+      )
+    },
+    text = {
+      Column(
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        if (isRunning && report == null) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = NeonCyan)
+            Text(
+              VuzStrings.t(language, "Đang kiểm tra mạng, App Check, 9Router và gọi thử AI...", "Checking network, App Check, 9Router and live probe..."),
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+            )
+          }
+        }
+        if (isRunning && report != null) {
+          LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = NeonCyan)
+        }
+        report?.let { r ->
+          r.items.forEach { item ->
+            val accent = when (item.status) {
+              AiDoctorStepStatus.PASS -> EmeraldSuccess
+              AiDoctorStepStatus.WARN -> AmberWarning
+              AiDoctorStepStatus.FAIL -> RoseDanger
+            }
+            val statusIcon = when (item.status) {
+              AiDoctorStepStatus.PASS -> Icons.Filled.CheckCircle
+              AiDoctorStepStatus.WARN -> Icons.Filled.Warning
+              AiDoctorStepStatus.FAIL -> Icons.Filled.Error
+            }
+            Surface(
+              color = ObsidianBg,
+              shape = RoundedCornerShape(10.dp),
+              border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                  Icon(statusIcon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                  Text(
+                    text = if (language == AppLanguage.VI) item.titleVi else item.titleEn,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accent,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
+                Text(
+                  text = if (language == AppLanguage.VI) item.detailVi else item.detailEn,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = TextPrimary,
+                )
+                val hint = if (language == AppLanguage.VI) item.fixHintVi else item.fixHintEn
+                if (hint.isNotBlank()) {
+                  Text(
+                    text = hint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                  )
+                }
+              }
+            }
+          }
+
+          Surface(
+            color = NeonCyan.copy(alpha = 0.10f),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = if (language == AppLanguage.VI) r.recommendedActionVi else r.recommendedActionEn,
+              style = MaterialTheme.typography.bodySmall,
+              color = TextPrimary,
+              modifier = Modifier.padding(10.dp),
+            )
+          }
+
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+              onClick = onSwitchByok,
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ai_doctor_switch_byok"),
+              contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+              Text(VuzStrings.t(language, "Dùng BYOK", "Use BYOK"), style = MaterialTheme.typography.labelSmall)
+            }
+            OutlinedButton(
+              onClick = onSwitchNineRouter,
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ai_doctor_switch_9router"),
+              contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+              Text("9Router", style = MaterialTheme.typography.labelSmall)
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = onRerun,
+        enabled = !isRunning,
+        modifier = Modifier.heightIn(min = 48.dp).testTag("ai_doctor_rerun_button"),
+      ) {
+        Text(VuzStrings.t(language, "Kiểm tra lại", "Re-run"))
+      }
+    },
+    dismissButton = {
+      TextButton(
+        onClick = onDismiss,
+        modifier = Modifier.heightIn(min = 48.dp),
+      ) {
+        Text(VuzStrings.t(language, "Đóng", "Close"))
+      }
+    },
+  )
+}
+

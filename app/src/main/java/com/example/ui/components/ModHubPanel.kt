@@ -39,7 +39,7 @@ private val SAFE_MOD_TEMPLATES = listOf(
     nameEn = "High-Contrast Terminal Config Preset",
     license = "MIT",
     sourceUrl = "https://github.com/vu451/VuzTool-v2.1",
-    configBody = "# Kim Vu Termux HUD Preset (MIT)\nfont_size=14\nbell_character=ignore\nhide_soft_keyboard_on_startup=true\ncolor_scheme=obsidian_neon\n",
+    configBody = "# Vz Tool Termux HUD Preset (MIT)\nfont_size=14\nbell_character=ignore\nhide_soft_keyboard_on_startup=true\ncolor_scheme=obsidian_neon\n",
   ),
   ModPresetTemplate(
     id = "mod_json_keymap_cfg",

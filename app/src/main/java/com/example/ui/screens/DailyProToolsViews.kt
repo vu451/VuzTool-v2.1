@@ -191,7 +191,7 @@ fun PomodoroUtilityCard(
         ReminderNotifier.postLocalAlert(
           context = context,
           id = (System.currentTimeMillis() % 100_000L).toInt(),
-          title = "Kim Vũ Pomodoro",
+          title = "Vz Tool Pomodoro",
           body = VuzStrings.t(language, "Hoàn thành $focusMins phút tập trung! Nghỉ $breakMins phút nhé.", "Completed $focusMins min focus! Take a $breakMins min break."),
         )
         isBreakPhase = true
@@ -663,7 +663,7 @@ fun DevWorkbenchUtilityCard(
 ) {
   val context = LocalContext.current
   var mode by remember { mutableStateOf("JSON") }
-  var input by remember { mutableStateOf("""{"app":"Kim Vũ","version":"1.0.0","gates":[2,3,4],"ok":true}""") }
+  var input by remember { mutableStateOf("""{"app":"Vz Tool","version":"${com.example.BuildConfig.VERSION_NAME}","gates":[2,3,4],"ok":true}""") }
   var output by remember { mutableStateOf("") }
   var urlSafe by remember { mutableStateOf(false) }
 

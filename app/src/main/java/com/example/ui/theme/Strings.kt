@@ -53,7 +53,7 @@ object VuzStrings {
       "Hệ thống chỉ cho phép duy nhất 1 Super Admin để cấu hình bảo mật và phân quyền.",
       "Only one Super Admin is permitted across the system for security and role governance.",
     )
-  fun loginTitle(l: AppLanguage) = res(l, R.string.auth_login_title, "Đăng nhập Kim Vũ", "Sign in to Kim Vũ")
+  fun loginTitle(l: AppLanguage) = res(l, R.string.auth_login_title, "Đăng nhập Vz Tool", "Sign in to Vz Tool")
   fun registerTitle(l: AppLanguage) = res(l, R.string.auth_register_title, "Đăng ký tài khoản miễn phí", "Create Free Account")
   fun usernameLabel(l: AppLanguage) = res(l, R.string.auth_username_label, "Tên người dùng", "Username")
   fun passwordLabel(l: AppLanguage) = res(l, R.string.auth_password_label, "Mật khẩu", "Password")

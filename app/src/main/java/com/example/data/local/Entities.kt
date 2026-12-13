@@ -360,3 +360,22 @@ data class PluginGrantEntity(
   val approvedAt: Long = System.currentTimeMillis(),
   val approvedBy: String = "",
 )
+
+@Entity(tableName = "web_watches")
+data class WebWatchEntity(
+  @PrimaryKey val id: String,
+  val ownerKey: String = "guest",
+  val title: String,
+  val url: String,
+  val targetPriceVnd: Long? = null,
+  val targetDropPct: Int? = null,
+  val lastPriceVnd: Long? = null,
+  val baselinePriceVnd: Long? = null,
+  val currency: String = "VND",
+  val status: String = "ACTIVE", // ACTIVE, ALERT, BOT_BLOCKED, ROBOTS_DISALLOWED, RATE_LIMITED, ERROR
+  val lastError: String = "",
+  val lastCheckedAt: Long = 0L,
+  val nextAllowedCheckAt: Long = 0L,
+  val backoffLevel: Int = 0,
+  val createdAt: Long = System.currentTimeMillis(),
+)

@@ -401,7 +401,7 @@ class Database:
                 {
                     "developer_mode_allowed": True,
                     "ai_enabled": True,
-                    "default_ai_model": "gemini-2.5-flash",
+                    "default_ai_model": "gemini-3.5-flash-lite",
                     "free_ai_daily_quota": 20,
                     "blocked_keywords": [],
                     "maintenance_message": "",

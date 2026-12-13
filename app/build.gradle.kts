@@ -219,6 +219,7 @@ dependencies {
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
   releaseImplementation(libs.firebase.appcheck.playintegrity)
+  releaseImplementation(libs.firebase.appcheck.recaptcha)
   debugImplementation(libs.firebase.appcheck.debug)
   implementation(libs.tink.android)
   implementation(libs.kotlinx.coroutines.android)

@@ -51,6 +51,7 @@ object PolicyEngine {
     "termux-x11", "termux-reload-settings", "startxfce4", "xfce4-session",
     "startlxqt", "vncserver", "code-server", "dbus-launch",
     "node", "npm", "clang",
+    "9router", "vuz-kit", "claude", "opencode", "gemini", "qwen", "codex", "agy",
   )
 
   private val t3ForbiddenCommands = setOf(

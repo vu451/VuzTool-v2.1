@@ -214,7 +214,7 @@ object VuzPkgManager {
     val minAppVer = manifestObj.optString("min_app_version", "1.0.0").trim().ifBlank { "1.0.0" }
     if (VuzServerClient.compareVersions(currentAppVersion, minAppVer) < 0) {
       throw IllegalStateException(
-        "Gói yêu cầu Kim Vũ v$minAppVer trở lên (hiện tại v$currentAppVersion)."
+        "Gói yêu cầu Vz Tool v$minAppVer trở lên (hiện tại v$currentAppVersion)."
       )
     }
 

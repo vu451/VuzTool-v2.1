@@ -462,11 +462,11 @@ fun SignatureMigrationDialog(
                   onClick = {
                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                       type = "text/plain"
-                      putExtra(Intent.EXTRA_SUBJECT, "KimVu Encrypted Backup")
+                      putExtra(Intent.EXTRA_SUBJECT, "Vz Tool Encrypted Backup")
                       putExtra(Intent.EXTRA_TEXT, payload)
                     }
                     runCatching {
-                      context.startActivity(Intent.createChooser(shareIntent, "KimVu Backup"))
+                      context.startActivity(Intent.createChooser(shareIntent, "Vz Tool Backup"))
                     }
                   },
                   modifier = Modifier.weight(1f).heightIn(min = 48.dp),
@@ -500,7 +500,7 @@ fun SignatureMigrationDialog(
             ) {
               Icon(Icons.Filled.DeleteOutline, contentDescription = null)
               Spacer(Modifier.width(8.dp))
-              Text(VuzStrings.t(language, "Mở gỡ cài đặt Kim Vũ cũ", "Uninstall Old Kim Vũ"))
+              Text(VuzStrings.t(language, "Mở gỡ cài đặt Vz Tool cũ", "Uninstall Old Vz Tool"))
             }
           }
         }

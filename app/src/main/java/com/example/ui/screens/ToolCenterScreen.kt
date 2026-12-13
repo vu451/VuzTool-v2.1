@@ -24,6 +24,7 @@ import com.example.data.local.AppMode
 import com.example.data.local.PluginEntity
 import com.example.data.local.ToolConfigEntity
 import com.example.data.local.ToolHistoryEntity
+import com.example.data.local.WebWatchEntity
 import com.example.data.local.WorkflowRecipeEntity
 import com.example.data.local.WorkflowRunEntity
 import com.example.data.model.*
@@ -32,7 +33,7 @@ import com.example.ui.ToolRunUiState
 import com.example.ui.components.*
 import com.example.ui.theme.*
 
-private enum class ToolCenterTab { TOOLS, WORKFLOWS, PLUGINS, HISTORY, PERMISSIONS }
+private enum class ToolCenterTab { TOOLS, WEB_WATCH, WORKFLOWS, PLUGINS, HISTORY, PERMISSIONS }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,10 +78,17 @@ fun ToolCenterScreen(
   onRunWorkflowNow: (WorkflowRecipeEntity) -> Unit = {},
   onApproveWorkflowRun: (String) -> Unit = {},
   onRejectWorkflowRun: (String) -> Unit = {},
+  webWatches: List<WebWatchEntity> = emptyList(),
+  webWatchCheckingId: String? = null,
+  initialTabWebWatch: Boolean = false,
+  onConsumeInitialWebWatch: () -> Unit = {},
+  onSaveWebWatch: (String, String, Long?, Int?) -> Unit = { _, _, _, _ -> },
+  onCheckWebWatchNow: (String) -> Unit = {},
+  onDeleteWebWatch: (String) -> Unit = {},
   onNavigateLicenses: () -> Unit = {},
   onShowBanner: (String) -> Unit = {},
 ) {
-  var subTab by remember { mutableStateOf(ToolCenterTab.TOOLS) }
+  var subTab by remember { mutableStateOf(if (initialTabWebWatch) ToolCenterTab.WEB_WATCH else ToolCenterTab.TOOLS) }
   var searchQuery by remember { mutableStateOf("") }
   var selectedCategory by remember { mutableStateOf<ToolCategory?>(null) }
   var onlyFavorites by remember { mutableStateOf(false) }
@@ -89,8 +97,15 @@ fun ToolCenterScreen(
   var proLockPromptTool by remember { mutableStateOf<ToolDefinition?>(null) }
 
   LaunchedEffect(appMode) {
-    if (appMode == AppMode.NORMAL && subTab != ToolCenterTab.TOOLS) {
+    if (appMode == AppMode.NORMAL && subTab !in setOf(ToolCenterTab.TOOLS, ToolCenterTab.WEB_WATCH)) {
       subTab = ToolCenterTab.TOOLS
+    }
+  }
+
+  LaunchedEffect(initialTabWebWatch) {
+    if (initialTabWebWatch) {
+      subTab = ToolCenterTab.WEB_WATCH
+      onConsumeInitialWebWatch()
     }
   }
 
@@ -145,20 +160,38 @@ fun ToolCenterScreen(
     Spacer(Modifier.height(8.dp))
     val totalTools = baseTools.size
     if (appMode == AppMode.DEVELOPER) {
+      val tabs = listOf(
+        ToolCenterTab.TOOLS to VuzStrings.t(language, "$totalTools Công cụ", "$totalTools Tools"),
+        ToolCenterTab.WEB_WATCH to VuzStrings.t(language, "Web Watch", "Web Watch"),
+        ToolCenterTab.WORKFLOWS to VuzStrings.t(language, "Workflows", "Workflows"),
+        ToolCenterTab.PLUGINS to VuzStrings.t(language, "Plugins", "Plugins"),
+        ToolCenterTab.HISTORY to VuzStrings.t(language, "Lịch sử", "History"),
+        ToolCenterTab.PERMISSIONS to VuzStrings.t(language, "Quyền", "Perms"),
+      )
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        items(tabs, key = { it.first.name }) { (item, label) ->
+          FilterChip(
+            selected = subTab == item,
+            onClick = { subTab = item },
+            label = { Text(label, maxLines = 1) },
+            modifier = Modifier.testTag("tool_tab_${item.name.lowercase()}"),
+          )
+        }
+      }
+      Spacer(Modifier.height(10.dp))
+    } else {
+      val tabs = listOf(
+        ToolCenterTab.TOOLS to VuzStrings.t(language, "$totalTools Công cụ", "$totalTools Tools"),
+        ToolCenterTab.WEB_WATCH to VuzStrings.t(language, "Săn Sale / Giá", "Web Watch"),
+      )
       SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        val tabs = listOf(
-          ToolCenterTab.TOOLS to VuzStrings.t(language, "$totalTools Công cụ", "$totalTools Tools"),
-          ToolCenterTab.WORKFLOWS to VuzStrings.t(language, "Workflows", "Workflows"),
-          ToolCenterTab.PLUGINS to VuzStrings.t(language, "Plugins", "Plugins"),
-          ToolCenterTab.HISTORY to VuzStrings.t(language, "Lịch sử", "History"),
-          ToolCenterTab.PERMISSIONS to VuzStrings.t(language, "Quyền", "Perms"),
-        )
         tabs.forEachIndexed { idx, (item, label) ->
           SegmentedButton(
             selected = subTab == item,
             onClick = { subTab = item },
             shape = SegmentedButtonDefaults.itemShape(index = idx, count = tabs.size),
-            label = { Text(label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+            label = { Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium) },
+            modifier = Modifier.testTag("tool_tab_${item.name.lowercase()}"),
           )
         }
       }
@@ -351,6 +384,16 @@ fun ToolCenterScreen(
         }
       }
 
+      ToolCenterTab.WEB_WATCH -> WebWatchPanel(
+        language = language,
+        watches = webWatches,
+        checkingId = webWatchCheckingId,
+        onAddWatch = onSaveWebWatch,
+        onCheckNow = onCheckWebWatchNow,
+        onDelete = onDeleteWebWatch,
+        onShowBanner = onShowBanner,
+      )
+
       ToolCenterTab.WORKFLOWS -> WorkflowsPanel(
         language = language,
         recipes = workflowRecipes,
@@ -441,14 +484,14 @@ fun ToolCenterScreen(
       onDismissRequest = { proLockPromptTool = null },
       containerColor = SurfaceDark,
       title = {
-        Text(VuzStrings.t(language, "Tính năng gói Kim Vũ Pro", "Kim Vũ Pro Feature"), color = ElectricPurple)
+        Text(VuzStrings.t(language, "Tính năng gói Vz Tool Pro", "Vz Tool Pro Feature"), color = ElectricPurple)
       },
       text = {
         Text(
           VuzStrings.t(
             language,
-            "Công cụ '${locked.nameVi}' thuộc gói Kim Vũ Pro. Nâng cấp theo tháng hoặc năm để mở khóa toàn bộ công cụ nâng cao (tối đa 2 thiết bị, dùng offline 7 ngày).",
-            "'${locked.nameEn}' requires Kim Vu Pro. Upgrade monthly or yearly to unlock all Pro tools (up to 2 devices, 7-day offline grace).",
+            "Công cụ '${locked.nameVi}' thuộc gói Vz Tool Pro. Nâng cấp theo tháng hoặc năm để mở khóa toàn bộ công cụ nâng cao (tối đa 2 thiết bị, dùng offline 7 ngày).",
+            "'${locked.nameEn}' requires Vz Tool Pro. Upgrade monthly or yearly to unlock all Pro tools (up to 2 devices, 7-day offline grace).",
           ),
           style = MaterialTheme.typography.bodySmall,
           color = TextPrimary,

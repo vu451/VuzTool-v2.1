@@ -567,7 +567,7 @@ fun SettingsScreen(
             .testTag("settings_version_tap_row"),
         ) {
           Text(
-            text = "Kim Vũ v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+            text = "Vz Tool v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
             style = MaterialTheme.typography.bodyMedium,
             color = NeonCyan,
           )
@@ -657,8 +657,8 @@ fun SettingsScreen(
         Text(
           VuzStrings.t(
             language,
-            "Ghim bảng phím tắt Kim Vũ (AI Chat, QR, Code Studio, Mạng & LAN) ra màn hình chính Android.",
-            "Pin Kim Vũ quick shortcuts (AI Chat, QR, Code Studio, Network & LAN) to your Android Home screen.",
+            "Ghim bảng phím tắt Vz Tool (AI Chat, QR, Code Studio, Mạng & LAN) ra màn hình chính Android.",
+            "Pin Vz Tool quick shortcuts (AI Chat, QR, Code Studio, Network & LAN) to your Android Home screen.",
           ),
           style = MaterialTheme.typography.bodySmall,
           color = TextSecondary,
@@ -715,7 +715,7 @@ fun SettingsScreen(
     if (appMode == AppMode.DEVELOPER) {
       item {
         CyberCard(accentColor = SurfaceBorder) {
-          Text("Kim Vũ Server (Termux)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          Text("Vz Tool Server (Termux)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
           Spacer(Modifier.height(6.dp))
           OutlinedTextField(
             value = backendUrl,

@@ -21,7 +21,7 @@ data class RemoteConfigState(
   val issuedAt: Long = 0L,
   val developerModeAllowed: Boolean = true,
   val aiEnabled: Boolean = true,
-  val defaultAiModel: String = "gemini-2.5-flash",
+  val defaultAiModel: String = "gemini-3.5-flash-lite",
   val freeAiDailyQuota: Int = 20,
   val blockedKeywords: List<String> = emptyList(),
   val maintenanceMessage: String = "",

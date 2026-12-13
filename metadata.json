@@ -1,6 +1,6 @@
 {
-  "name": "Kim Vũ",
-  "description": "Kim Vũ v1.0.0 — Ứng dụng AI Hub, Công cụ hằng ngày, Dev Studio & Hệ thống đa năng bảo mật.",
+  "name": "Vz Tool",
+  "description": "Vz Tool v3.0.0 — Ứng dụng AI Hub, Vuz Kit Pro, Web Watch, Dev Studio & Hệ thống đa năng bảo mật.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

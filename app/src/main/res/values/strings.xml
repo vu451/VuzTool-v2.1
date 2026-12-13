@@ -1,8 +1,8 @@
 <resources>
-    <string name="app_name">Kim Vũ</string>
+    <string name="app_name">Vz Tool</string>
     <string name="app_tagline">AI Hub • Tiện ích &amp; Công cụ đa năng</string>
     <string name="widget_quick_description">Mở nhanh AI Chat, QR, Code Studio và Quét LAN từ màn hình chính</string>
-    <string name="widget_title_format">KIM VŨ v%1$s</string>
+    <string name="widget_title_format">VZ TOOL v%1$s</string>
 
     <!-- Navigation -->
     <string name="nav_home">Trang chủ</string>
@@ -21,7 +21,7 @@
     <!-- Auth -->
     <string name="auth_setup_superadmin_title">Khởi tạo Super Admin Duy nhất</string>
     <string name="auth_setup_superadmin_desc">Hệ thống chỉ cho phép duy nhất 1 Super Admin để cấu hình bảo mật và phân quyền.</string>
-    <string name="auth_login_title">Đăng nhập Kim Vũ</string>
+    <string name="auth_login_title">Đăng nhập Vz Tool</string>
     <string name="auth_register_title">Đăng ký tài khoản miễn phí</string>
     <string name="auth_username_label">Tên người dùng</string>
     <string name="auth_password_label">Mật khẩu</string>
@@ -98,12 +98,12 @@
     <string name="command_palette_kind_note">Ghi chú</string>
 
     <!-- Glance Widgets -->
-    <string name="widget_todo_label">Kim Vũ To-do</string>
+    <string name="widget_todo_label">Vz Tool To-do</string>
     <string name="widget_todo_title">Việc cần làm</string>
     <string name="widget_todo_description">Xem và đánh dấu hoàn thành công việc ngay trên màn hình chính</string>
     <string name="widget_todo_empty">Không có việc đang chờ</string>
     <string name="widget_todo_locked">Đã khóa bằng PIN • Mở ứng dụng để xem</string>
-    <string name="widget_pomodoro_label">Kim Vũ Pomodoro</string>
+    <string name="widget_pomodoro_label">Vz Tool Pomodoro</string>
     <string name="widget_pomodoro_title">Pomodoro</string>
     <string name="widget_pomodoro_description">Điều khiển đồng hồ tập trung Pomodoro (Bắt đầu, Tạm dừng, Đặt lại)</string>
     <string name="widget_pomodoro_phase_focus">TẬP TRUNG</string>
@@ -111,7 +111,7 @@
     <string name="widget_pomodoro_start">Chạy</string>
     <string name="widget_pomodoro_pause">Dừng</string>
     <string name="widget_pomodoro_reset">Đặt lại</string>
-    <string name="widget_network_label">Kim Vũ Mạng &amp; Bridge</string>
+    <string name="widget_network_label">Vz Tool Mạng &amp; Bridge</string>
     <string name="widget_network_title">Trạng thái Mạng</string>
     <string name="widget_network_description">Theo dõi kết nối mạng và sức khỏe Termux Bridge</string>
     <string name="widget_network_transport">Kênh</string>
@@ -122,13 +122,13 @@
 
     <!-- Permission Rationales & Channel Gating -->
     <string name="perm_install_apk_title">Cấp quyền cài đặt APK (Direct)</string>
-    <string name="perm_install_apk_body">Kim Vũ cần quyền \'Cài đặt ứng dụng không xác định\' để cài gói tiện ích đã xác minh chữ ký hoặc cập nhật OTA trực tiếp. Bạn có thể tắt lại bất kỳ lúc nào trong Cài đặt.</string>
+    <string name="perm_install_apk_body">Vz Tool cần quyền \'Cài đặt ứng dụng không xác định\' để cài gói tiện ích đã xác minh chữ ký hoặc cập nhật OTA trực tiếp. Bạn có thể tắt lại bất kỳ lúc nào trong Cài đặt.</string>
     <string name="perm_install_apk_denied">Bạn chưa cấp quyền cài đặt APK ngoài. Tính năng này vẫn bị tắt an toàn.</string>
     <string name="perm_overlay_title">Quyền hiển thị trên ứng dụng khác</string>
     <string name="perm_overlay_body">Floating Telemetry HUD dùng quyền SYSTEM_ALERT_WINDOW chỉ để ghim thông số CPU/RAM/Pin theo nhu cầu của bạn, không đọc nội dung màn hình khác.</string>
     <string name="perm_overlay_denied">Quyền lớp phủ HUD chưa được cấp. Các tính năng còn lại vẫn hoạt động bình thường.</string>
     <string name="perm_termux_title">Cấp quyền Termux Bridge (RUN_COMMAND)</string>
-    <string name="perm_termux_body">Kim Vũ dùng quyền RUN_COMMAND để gửi lệnh đã qua kiểm duyệt Policy Engine tới Termux của bạn. Mọi lệnh nguy hiểm đều bị chặn mặc định.</string>
+    <string name="perm_termux_body">Vz Tool dùng quyền RUN_COMMAND để gửi lệnh đã qua kiểm duyệt Policy Engine tới Termux của bạn. Mọi lệnh nguy hiểm đều bị chặn mặc định.</string>
     <string name="perm_termux_denied">Quyền Termux RUN_COMMAND bị từ chối. Bạn vẫn có thể dùng Local Server hoặc sao chép lệnh thủ công.</string>
     <string name="perm_vpn_title">Giải thích quyền Local DNS VPN</string>
     <string name="perm_vpn_body">Vuz Tool tạo VpnService hoàn toàn cục bộ trên thiết bị để định tuyến truy vấn DNS tới %1$s. Không có lưu lượng nào bị gửi ra máy chủ VPN bên thứ ba.</string>

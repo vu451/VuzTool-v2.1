@@ -156,7 +156,7 @@ fun OnboardingScreen(
         if (pageIndex == 0) {
           Image(
             painter = painterResource(id = R.drawable.img_autonova_hero_1796306557017),
-            contentDescription = "Kim Vũ AI Illustration",
+            contentDescription = "Vz Tool AI Illustration",
             contentScale = ContentScale.Crop,
             modifier = Modifier
               .fillMaxWidth()

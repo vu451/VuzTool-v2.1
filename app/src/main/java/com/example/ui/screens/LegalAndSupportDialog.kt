@@ -51,7 +51,7 @@ fun LegalAndSupportDialog(
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(Icons.Filled.Policy, contentDescription = null, tint = NeonCyan)
         Text(
-          VuzStrings.t(language, "Pháp lý & Hỗ trợ Kim Vũ", "Kim Vũ Legal & Support"),
+          VuzStrings.t(language, "Pháp lý & Hỗ trợ Vz Tool", "Vz Tool Legal & Support"),
           color = TextPrimary,
           style = MaterialTheme.typography.titleMedium,
         )
@@ -89,7 +89,7 @@ fun LegalAndSupportDialog(
           when (selectedTab) {
             LegalTab.TERMS -> {
               Text(
-                VuzStrings.t(language, "ĐIỀU KHOẢN SỬ DỤNG KIM VŨ v1.0.0", "KIM VŨ TERMS OF USE v1.0.0"),
+                VuzStrings.t(language, "ĐIỀU KHOẢN SỬ DỤNG VZ TOOL v${com.example.BuildConfig.VERSION_NAME}", "VZ TOOL TERMS OF USE v${com.example.BuildConfig.VERSION_NAME}"),
                 fontWeight = FontWeight.Bold,
                 color = NeonCyan,
                 style = MaterialTheme.typography.labelLarge,
@@ -98,13 +98,13 @@ fun LegalAndSupportDialog(
                 VuzStrings.t(
                   language,
                   """
-                  1. Phạm vi dịch vụ: Kim Vũ cung cấp bộ công cụ tiện ích cá nhân, trợ lý AI (BYOK/Firebase), Dev Studio, plugin ký số Ed25519 và quản lý thiết bị hợp pháp.
+                  1. Phạm vi dịch vụ: Vz Tool cung cấp bộ công cụ tiện ích cá nhân, trợ lý AI (BYOK/Firebase), Dev Studio, plugin ký số Ed25519 và quản lý thiết bị hợp pháp.
                   2. Tài khoản & Giấy phép: Gói Free miễn phí với hạn mức hàng ngày. Gói Pro (Tháng/Năm) mở toàn bộ tính năng, tối đa 2 thiết bị định danh (băm SHA-256) và tối đa 7 ngày dùng ngoại tuyến trước khi cần kết nối xác thực lại. Hết hạn sẽ tự chuyển về Free mà không xóa dữ liệu cá nhân.
                   3. Chính sách sử dụng hợp lệ: Nghiêm cấm sử dụng công cụ mạng, kiểm tra cổng hay cầu nối hệ thống cho mục đích xâm nhập trái phép, tấn công mạng hoặc vi phạm pháp luật.
                   4. Phân phối ngoài & Plugin: Chỉ cài plugin từ danh mục ký Ed25519 hợp lệ hoặc APK chính chủ. Người dùng chịu trách nhiệm khi tự chọn cài tệp APK cục bộ qua trình xác nhận hệ thống Android.
                   """.trimIndent(),
                   """
-                  1. Scope: Kim Vũ provides daily productivity tools, AI Hub (BYOK/Firebase), Dev Studio, Ed25519-signed plugins, and lawful device diagnostics.
+                  1. Scope: Vz Tool provides daily productivity tools, AI Hub (BYOK/Firebase), Dev Studio, Ed25519-signed plugins, and lawful device diagnostics.
                   2. Accounts & Licensing: Free tier offers core utilities with daily quotas. Pro (Monthly/Yearly) unlocks all modules for up to 2 bound devices (SHA-256 hashed IDs) with a 7-day offline grace window. Expired licenses automatically revert to Free without deleting personal data.
                   3. Acceptable Use: You must not use network, LAN, or developer diagnostics for unauthorized access or unlawful activities.
                   4. Plugins & Sideloading: Only Ed25519-signed catalog plugins use verified automated checks. User-picked local APKs always require explicit Android system PackageInstaller confirmation.
@@ -174,7 +174,7 @@ fun LegalAndSupportDialog(
             LegalTab.SUPPORT -> {
               CyberCard(accentColor = NeonCyan.copy(alpha = 0.6f)) {
                 Text(
-                  VuzStrings.t(language, "Kênh hỗ trợ chính thức Kim Vũ", "Official Kim Vũ Support"),
+                  VuzStrings.t(language, "Kênh hỗ trợ chính thức Vz Tool", "Official Vz Tool Support"),
                   style = MaterialTheme.typography.titleSmall,
                   color = TextPrimary,
                 )
@@ -196,7 +196,7 @@ fun LegalAndSupportDialog(
                     onClick = {
                       val intent = Intent(Intent.ACTION_SENDTO).apply {
                         data = Uri.parse("mailto:$KIM_VU_SUPPORT_EMAIL")
-                        putExtra(Intent.EXTRA_SUBJECT, "[Kim Vũ v1.0.0] Support Request")
+                        putExtra(Intent.EXTRA_SUBJECT, "[Vz Tool v${com.example.BuildConfig.VERSION_NAME}] Support Request")
                       }
                       val launched = runCatching { context.startActivity(intent); true }.getOrDefault(false)
                       if (!launched) {

@@ -14,6 +14,7 @@ import com.example.core.config.RemoteConfigWorker
 import com.example.core.security.BotConnectorSummary
 import com.example.data.local.*
 import com.example.data.model.*
+import com.example.data.remote.AiDoctorReport
 import com.example.data.remote.AppUpdateInfo
 import com.example.data.remote.BackendProbeResult
 import com.example.data.remote.GoogleAuthHelper
@@ -87,6 +88,12 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
   private val _geminiModelsState = MutableStateFlow<UiState<List<GeminiModelInfo>>>(UiState.Empty)
   val geminiModelsState: StateFlow<UiState<List<GeminiModelInfo>>> = _geminiModelsState.asStateFlow()
 
+  private val _aiDoctorReport = MutableStateFlow<AiDoctorReport?>(null)
+  val aiDoctorReport: StateFlow<AiDoctorReport?> = _aiDoctorReport.asStateFlow()
+
+  private val _aiDoctorRunning = MutableStateFlow(false)
+  val aiDoctorRunning: StateFlow<Boolean> = _aiDoctorRunning.asStateFlow()
+
   private val _backendProbe = MutableStateFlow<BackendProbeResult?>(null)
   val backendProbe: StateFlow<BackendProbeResult?> = _backendProbe.asStateFlow()
 
@@ -148,6 +155,9 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _appLocked = MutableStateFlow(false)
   val appLocked: StateFlow<Boolean> = _appLocked.asStateFlow()
+
+  private val _webWatchCheckingId = MutableStateFlow<String?>(null)
+  val webWatchCheckingId: StateFlow<String?> = _webWatchCheckingId.asStateFlow()
 
   private val _backendUsername = MutableStateFlow("")
   val backendUsername: StateFlow<String> = _backendUsername.asStateFlow()
@@ -875,6 +885,45 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       val (ok, msg) = repo.testAiProvider(providerId)
       _statusBanner.value = if (ok) "OK: $msg" else "Lỗi: $msg"
+    }
+  }
+
+  fun runAiDoctor() {
+    if (_aiDoctorRunning.value) return
+    val lang = settings.value.language
+    viewModelScope.launch {
+      _aiDoctorRunning.value = true
+      runCatching { repo.runAiDoctor(lang) }
+        .onSuccess { _aiDoctorReport.value = it }
+        .onFailure {
+          _statusBanner.value = VuzStrings.t(
+            lang,
+            "AI Doctor gặp lỗi: ${it.localizedMessage ?: "Unknown"}",
+            "AI Doctor failed: ${it.localizedMessage ?: "Unknown"}",
+          )
+        }
+      _aiDoctorRunning.value = false
+    }
+  }
+
+  fun dismissAiDoctor() {
+    _aiDoctorReport.value = null
+  }
+
+  fun quickSwitchAiProvider(
+    provider: AiProvider,
+    baseUrlOverride: String? = null,
+    modelOverride: String? = null,
+  ) {
+    val cur = effectiveWorkspaceSession()
+    val lang = settings.value.language
+    viewModelScope.launch {
+      repo.quickSwitchAiProvider(cur, provider, baseUrlOverride, modelOverride).fold(
+        onSuccess = { label ->
+          _statusBanner.value = VuzStrings.t(lang, "Đã chuyển sang $label", "Switched to $label")
+        },
+        onFailure = { _statusBanner.value = it.message },
+      )
     }
   }
 
@@ -1877,6 +1926,47 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
         },
         onFailure = { _statusBanner.value = "Lỗi khôi phục E2E: ${it.message}" },
       )
+    }
+  }
+
+  // ==================== WEB WATCH & SALE HUNTER ====================
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  val webWatches: StateFlow<List<WebWatchEntity>> =
+    _session.flatMapLatest { s ->
+      val ownerKey = s?.username?.ifBlank { "guest" } ?: "guest"
+      repo.observeWebWatches(ownerKey)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  fun saveWebWatch(title: String, url: String, targetPriceVnd: Long?, targetDropPct: Int?) {
+    val ownerKey = effectiveWorkspaceSession().username.ifBlank { "guest" }
+    viewModelScope.launch {
+      repo.saveWebWatch(ownerKey, title, url, targetPriceVnd, targetDropPct).fold(
+        onSuccess = { w ->
+          _statusBanner.value = "Đã thêm theo dõi giá: ${w.title}."
+        },
+        onFailure = { _statusBanner.value = it.message ?: "Không thể lưu theo dõi giá." },
+      )
+    }
+  }
+
+  fun checkWebWatchNow(watchId: String) {
+    viewModelScope.launch {
+      _webWatchCheckingId.value = watchId
+      repo.checkWebWatchNow(watchId, getApplication()).fold(
+        onSuccess = { outcome ->
+          val lang = settings.value.language
+          _statusBanner.value = if (lang == AppLanguage.VI) outcome.messageVi else outcome.messageEn
+        },
+        onFailure = { _statusBanner.value = it.message ?: "Kiểm tra giá thất bại." },
+      )
+      _webWatchCheckingId.value = null
+    }
+  }
+
+  fun deleteWebWatch(watchId: String) {
+    viewModelScope.launch {
+      repo.deleteWebWatch(watchId)
+      _statusBanner.value = "Đã xóa mục theo dõi giá."
     }
   }
 }

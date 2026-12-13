@@ -11,6 +11,81 @@ PYTHONPATH="$SCRIPT_DIR:\${PYTHONPATH:-}" exec python3 -m vuz_termux "\$@"
 EOF
 chmod +x "$BIN_DIR/vuz"
 
+cat > "$BIN_DIR/vuz-kit" <<EOF
+#!/usr/bin/env bash
+PYTHONPATH="$SCRIPT_DIR:\${PYTHONPATH:-}" exec python3 -m vuz_termux.vuz_kit "\$@"
+EOF
+chmod +x "$BIN_DIR/vuz-kit"
+
+mkdir -p "$HOME/.ai-kit" "$HOME/.ai-kit/exports" "$HOME/.config/opencode"
+cat > "$HOME/.ai-kit/kit.sh" <<'VUZ_SH_EOF'
+# VUZ AI KIT PRO v2.0 - Thin Shell Shim (zero hardcoded secrets; uses ROUTER_KEY env)
+[ -f "$HOME/.ai-kit/env.sh" ] && source "$HOME/.ai-kit/env.sh"
+
+9on() {
+  vuz --kit-start
+  [ -f "$HOME/.ai-kit/env.sh" ] && source "$HOME/.ai-kit/env.sh"
+}
+
+9off() {
+  vuz --kit-stop
+}
+
+ai() {
+  case "${1:-}" in
+    off|stop)
+      9off
+      return
+      ;;
+    on|start)
+      9on
+      return
+      ;;
+    status)
+      vuz --kit-status --json
+      return
+      ;;
+    claude|gemini|qwen|opencode|codex|agy)
+      9on >/dev/null 2>&1 || true
+      [ -f "$HOME/.ai-kit/env.sh" ] && source "$HOME/.ai-kit/env.sh"
+      local cmd="$1"
+      shift
+      if [ "$cmd" = "gemini" ] || [ "$cmd" = "codex" ]; then
+        "$cmd" -m "${DEFAULT_MODEL:-auto-code}" "$@"
+      else
+        "$cmd" "$@"
+      fi
+      return
+      ;;
+  esac
+
+  local act_file
+  act_file=$(mktemp)
+  vuz-kit --action-file "$act_file"
+  [ -f "$HOME/.ai-kit/env.sh" ] && source "$HOME/.ai-kit/env.sh"
+
+  if [ -s "$act_file" ]; then
+    local target_dir exec_cmd
+    target_dir=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("cd",""))' "$act_file")
+    exec_cmd=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("exec",""))' "$act_file")
+    if [ -n "$target_dir" ] && [ -d "$target_dir" ]; then
+      cd -- "$target_dir" || return
+    fi
+    if [ -n "$exec_cmd" ]; then
+      mapfile -t cli_args < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("\n".join(d.get("args",[])))' "$act_file")
+      rm -f "$act_file"
+      if [ "${#cli_args[@]}" -gt 0 ] && [ -n "${cli_args[0]}" ]; then
+        "$exec_cmd" "${cli_args[@]}"
+      else
+        "$exec_cmd"
+      fi
+      return
+    fi
+  fi
+  rm -f "$act_file"
+}
+VUZ_SH_EOF
+
 # Enable Termux external app bridge if running inside Termux
 TERMUX_PROPS="$HOME/.termux/termux.properties"
 if [ -d "$HOME/.termux" ] || [ -n "${TERMUX_VERSION:-}" ]; then
@@ -24,5 +99,5 @@ fi
 
 VUZ_VER="$(grep -E '^VUZ_VERSION_NAME=' "$SCRIPT_DIR/../gradle.properties" 2>/dev/null | head -n1 | cut -d= -f2 | tr -d '\r ' || true)"
 VUZ_VER="${VUZ_VER:-3.0.0}"
-echo "[Vuz Tool Termux v${VUZ_VER}] Installed launcher at: $BIN_DIR/vuz"
-echo "Run 'vuz' for interactive Cyber TUI or 'vuz --diag' for quick diagnostics."
+echo "[Vuz Tool Termux v${VUZ_VER}] Installed launchers: $BIN_DIR/vuz and $BIN_DIR/vuz-kit"
+echo "Load AI Kit shell shim via: source \"$HOME/.ai-kit/kit.sh\" && ai"

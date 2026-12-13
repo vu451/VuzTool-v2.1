@@ -72,7 +72,7 @@ data class VerifiedPluginCatalog(
 
 object SignedPluginManager {
 
-  // Ed25519 public key matching the official Kim Vũ GitHub/Offline plugin catalog
+  // Ed25519 public key matching the official Vz Tool GitHub/Offline plugin catalog
   const val DEFAULT_CATALOG_PUBLIC_KEY_HEX =
     "a521e13af21f609623aff034d6d6e57bb06de29be27484b8646beaad0130a696"
 
@@ -123,17 +123,19 @@ object SignedPluginManager {
           }
           val manifest = p.optString("manifest_json", "{}")
           val sha = p.optString("sha256", "").trim().ifBlank { CryptoVault.sha256Hex(manifest) }
+          fun normalizeBrand(s: String): String =
+            s.replace("Kim Vũ", "Vz Tool").replace("Kim Vu", "Vz Tool")
           val fallbackName = p.optString("name", id)
           val fallbackDesc = p.optString("description", "")
           add(
             SignedCatalogPlugin(
               id = id,
-              nameVi = p.optString("name_vi", fallbackName),
-              nameEn = p.optString("name_en", fallbackName),
-              descriptionVi = p.optString("description_vi", fallbackDesc),
-              descriptionEn = p.optString("description_en", fallbackDesc),
+              nameVi = normalizeBrand(p.optString("name_vi", fallbackName)),
+              nameEn = normalizeBrand(p.optString("name_en", fallbackName)),
+              descriptionVi = normalizeBrand(p.optString("description_vi", fallbackDesc)),
+              descriptionEn = normalizeBrand(p.optString("description_en", fallbackDesc)),
               version = p.optString("version", "1.0.0"),
-              author = p.optString("author", "Kim Vũ Official"),
+              author = normalizeBrand(p.optString("author", "Vz Tool Official")),
               category = p.optString("category", "General"),
               pluginType = VuzPluginType.fromCode(p.optString("plugin_type", "DECLARATIVE")),
               downloadUrl = p.optString("download_url", ""),

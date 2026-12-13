@@ -210,8 +210,8 @@ internal fun PermissionCenterView(language: AppLanguage) {
       Text(
         VuzStrings.t(
           language,
-          "Kim Vũ chỉ yêu cầu quyền Internet, Trạng thái mạng, Cài đặt gói khi người dùng chọn APK và Thông báo khi bạn bật. Không đọc bộ nhớ chung trái phép.",
-          "Kim Vu requests only Internet, Network State, on-demand package install confirmation, and optional Notifications. Zero broad storage permissions.",
+          "Vz Tool chỉ yêu cầu quyền Internet, Trạng thái mạng, Cài đặt gói khi người dùng chọn APK và Thông báo khi bạn bật. Không đọc bộ nhớ chung trái phép.",
+          "Vz Tool requests only Internet, Network State, on-demand package install confirmation, and optional Notifications. Zero broad storage permissions.",
         ),
         style = MaterialTheme.typography.bodySmall,
         color = TextSecondary,

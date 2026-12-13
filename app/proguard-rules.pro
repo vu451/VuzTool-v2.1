@@ -1,4 +1,4 @@
-# ProGuard / R8 hardening rules for Kim Vũ (VuzTool v3.0.0)
+# ProGuard / R8 hardening rules for Vz Tool (v3.0.0)
 -keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
 -renamesourcefileattribute SourceFile
 

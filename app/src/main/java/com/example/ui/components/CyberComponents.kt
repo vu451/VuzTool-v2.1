@@ -51,7 +51,7 @@ fun VuzLogoHeader(
   ) {
     Image(
       painter = painterResource(id = R.drawable.vuz_gear_v_emblem_1796297154308),
-      contentDescription = "Kim Vũ Emblem",
+      contentDescription = "Vz Tool Emblem",
       contentScale = ContentScale.Crop,
       modifier = Modifier
         .size(38.dp)
@@ -61,7 +61,7 @@ fun VuzLogoHeader(
     Column {
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-          text = "KIM VŨ",
+          text = "VZ TOOL",
           style = MaterialTheme.typography.titleMedium,
           color = MaterialTheme.colorScheme.onSurface,
           fontWeight = FontWeight.Bold,
@@ -532,7 +532,7 @@ fun GearVAnimatedEmblem(modifier: Modifier = Modifier) {
   ) {
     Image(
       painter = painterResource(id = R.drawable.vuz_gear_v_emblem_1796297154308),
-      contentDescription = "Kim Vũ Gear+V Emblem",
+      contentDescription = "Vz Tool Gear+V Emblem",
       contentScale = ContentScale.Crop,
       modifier = Modifier.fillMaxSize(),
     )

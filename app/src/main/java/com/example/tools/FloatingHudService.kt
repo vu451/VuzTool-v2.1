@@ -112,7 +112,7 @@ class FloatingHudService : Service() {
     }
     return NotificationCompat.Builder(this, CHANNEL_ID)
       .setSmallIcon(android.R.drawable.ic_menu_info_details)
-      .setContentTitle("Kim Vũ Performance HUD")
+      .setContentTitle("Vz Tool Performance HUD")
       .setContentText("Monitoring RAM / Battery / DNS")
       .setOngoing(true)
       .build()

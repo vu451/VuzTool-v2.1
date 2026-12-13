@@ -100,7 +100,7 @@ def verify_totp(
         return False
 
 
-def totp_provisioning_uri(secret_b32: str, username: str, issuer: str = "KimVuAdmin") -> str:
+def totp_provisioning_uri(secret_b32: str, username: str, issuer: str = "VzToolAdmin") -> str:
     clean_sec = re.sub(r"[\s\-]+", "", secret_b32.strip().upper())
     label = urllib.parse.quote(f"{issuer}:{username}")
     q_issuer = urllib.parse.quote(issuer)

@@ -138,6 +138,7 @@ object PrivilegeAndTermuxBridge {
     "/data/data/com.termux/files/usr/bin/python",
     "/data/data/com.termux/files/usr/bin/python3",
     "/data/data/com.termux/files/usr/bin/vuz",
+    "/data/data/com.termux/files/usr/bin/vuz-kit",
     "/data/data/com.termux/files/usr/bin/ping",
     "/data/data/com.termux/files/usr/bin/dig",
     "/data/data/com.termux/files/usr/bin/ip",
@@ -743,7 +744,7 @@ object PrivilegeAndTermuxBridge {
     )
   }
 
-  private fun Request.Builder.withLocalBridgeAuth(
+  internal fun Request.Builder.withLocalBridgeAuth(
     sessionToken: String,
     method: String,
     path: String,

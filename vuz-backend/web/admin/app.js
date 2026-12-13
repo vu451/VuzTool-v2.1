@@ -171,7 +171,10 @@ async function renderActiveTab(showLoader = true) {
 
 // ==================== OVERVIEW TAB ====================
 async function renderOverview(container) {
-  const ov = await apiFetch("/api/admin/overview");
+  const [ov, aiHealth] = await Promise.all([
+    apiFetch("/api/admin/overview"),
+    apiFetch("/api/admin/metrics/ai-health").catch(() => null),
+  ]);
   const s = ov.stats || {};
   const kpis = [
     { label: t("kpiUsers"), val: s.users ?? 0, tab: "users", onClick: () => selectTab("users") },
@@ -308,12 +311,37 @@ async function renderOverview(container) {
     },
   });
 
+  const aiCard = aiHealth
+    ? el(
+        "div",
+        { class: "card stack-sm" },
+        el("h3", { class: "section-title", text: t("aiHealthTitle") }),
+        el(
+          "div",
+          { class: "row-wrap" },
+          el("span", {
+            class: `badge ${aiHealth.ai_policy?.ai_enabled ? "badge-ok" : "badge-alert"}`,
+            text: `AI: ${aiHealth.ai_policy?.ai_enabled ? "ON" : "OFF"} (${aiHealth.ai_policy?.default_ai_model || "gemini-3.5-flash-lite"})`,
+          }),
+          el("span", {
+            class: "badge badge-ok",
+            text: `Jobs Active: ${aiHealth.termux_jobs?.active_jobs ?? 0} / Total: ${aiHealth.termux_jobs?.total_jobs_buffered ?? 0}`,
+          }),
+          el("span", {
+            class: "badge",
+            text: `24h Bridge Starts: ${aiHealth.last_24h?.bridge_jobs_started ?? 0} | Blocked: ${aiHealth.last_24h?.policy_blocked ?? 0}`,
+          })
+        )
+      )
+    : el("div", { class: "hidden" });
+
   clearAndAppend(
     container,
     el(
       "div",
       { class: "stack-md" },
       el("div", { class: "kpi-grid" }, ...kpiCards),
+      aiCard,
       el("div", { class: "card" }, el("h3", { class: "section-title", text: t("telemetryChart") }), chartSvg),
       el(
         "div",
@@ -376,7 +404,7 @@ async function renderConfig(container) {
 
   const chkDev = el("input", { type: "checkbox", checked: Boolean(c.global_developer_mode_allowed) });
   const chkAi = el("input", { type: "checkbox", checked: Boolean(c.ai_enabled) });
-  const inModel = el("input", { type: "text", value: c.default_ai_model || "gemini-2.5-flash" });
+  const inModel = el("input", { type: "text", value: c.default_ai_model || "gemini-3.5-flash-lite" });
   const inQuota = el("input", { type: "number", value: String(c.free_ai_daily_quota ?? 20), min: "0", max: "5000" });
   const inKw = el("textarea", { rows: "2", text: (c.blocked_keywords || []).join(", ") });
   inKw.value = (c.blocked_keywords || []).join(", ");

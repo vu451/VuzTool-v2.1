@@ -37,6 +37,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -215,6 +216,8 @@ fun VuzToolApp(
   val aiSending by vm.aiSending.collectAsStateWithLifecycle()
   val streamingAiText by vm.streamingAiText.collectAsStateWithLifecycle()
   val geminiModelsState by vm.geminiModelsState.collectAsStateWithLifecycle()
+  val aiDoctorReport by vm.aiDoctorReport.collectAsStateWithLifecycle()
+  val aiDoctorRunning by vm.aiDoctorRunning.collectAsStateWithLifecycle()
   val toolRunState by vm.toolRunState.collectAsStateWithLifecycle()
   val backendProbe by vm.backendProbe.collectAsStateWithLifecycle()
   val availableUpdate by vm.availableUpdate.collectAsStateWithLifecycle()
@@ -235,6 +238,8 @@ fun VuzToolApp(
   val signatureMigrationVisible by vm.signatureMigrationVisible.collectAsStateWithLifecycle()
   val remoteConfig by vm.remoteConfigState.collectAsStateWithLifecycle()
   val appLocked by vm.appLocked.collectAsStateWithLifecycle()
+  val webWatches by vm.webWatches.collectAsStateWithLifecycle()
+  val webWatchCheckingId by vm.webWatchCheckingId.collectAsStateWithLifecycle()
   val backendUsername by vm.backendUsername.collectAsStateWithLifecycle()
   val licenseSyncing by vm.licenseSyncing.collectAsStateWithLifecycle()
   val appMode = settings.appMode
@@ -276,6 +281,7 @@ fun VuzToolApp(
   var currentDest by remember { mutableStateOf(MainDestination.HOME) }
   var pendingToolOpen by remember { mutableStateOf<ToolDefinition?>(null) }
   var pendingToolCategory by remember { mutableStateOf<ToolCategory?>(null) }
+  var pendingToolWebWatch by remember { mutableStateOf(false) }
   var pendingAiPrompt by remember { mutableStateOf<String?>(null) }
   var pendingStudioTab by remember { mutableStateOf<StudioTab?>(null) }
   var pendingStudioCode by remember { mutableStateOf<String?>(null) }
@@ -516,6 +522,8 @@ fun VuzToolApp(
           },
       ) {
         val useRail = maxWidth >= 600.dp
+        val density = LocalDensity.current
+        val isImeVisible = WindowInsets.ime.getBottom(density) > 0
         Row(modifier = Modifier.fillMaxSize()) {
           if (useRail) {
             NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
@@ -535,7 +543,7 @@ fun VuzToolApp(
           Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
             // Decluttered Top App Bar with plain sync status
             AppTopBar(
-              title = "Kim Vũ",
+              title = stringResource(R.string.app_name),
               syncText = VuzFormatters.formatSyncTime(settings.lastCloudSyncAt, networkStatus.isOnline, language),
               isOnline = networkStatus.isOnline,
               language = language,
@@ -545,45 +553,54 @@ fun VuzToolApp(
               onOpenCommandPalette = { showCommandPalette = true },
             )
 
-            if (appMode == AppMode.DEVELOPER) {
-              Surface(
-                color = MaterialTheme.colorScheme.errorContainer,
+            if (appMode == AppMode.DEVELOPER && !isImeVisible) {
+              Row(
                 modifier = Modifier
                   .fillMaxWidth()
+                  .padding(horizontal = 14.dp, vertical = 2.dp)
                   .testTag("developer_mode_active_banner"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
               ) {
-                Row(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                  verticalAlignment = Alignment.CenterVertically,
+                Surface(
+                  color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                  shape = androidx.compose.foundation.shape.CircleShape,
+                  modifier = Modifier.weight(1f, fill = false),
                 ) {
                   Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                   ) {
                     Icon(
                       imageVector = Icons.Filled.DeveloperMode,
                       contentDescription = null,
                       tint = MaterialTheme.colorScheme.onErrorContainer,
-                      modifier = Modifier.size(18.dp),
+                      modifier = Modifier.size(14.dp),
                     )
                     Text(
                       text = stringResource(R.string.dev_mode_banner),
-                      style = MaterialTheme.typography.labelLarge,
+                      style = MaterialTheme.typography.labelMedium,
                       color = MaterialTheme.colorScheme.onErrorContainer,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
                     )
                   }
-                  FilledTonalButton(
-                    onClick = vm::disableDeveloperMode,
-                    modifier = Modifier
-                      .heightIn(min = 48.dp)
-                      .testTag("developer_mode_turn_off_button"),
-                  ) {
-                    Text(stringResource(R.string.dev_mode_turn_off))
-                  }
+                }
+                Spacer(Modifier.width(8.dp))
+                TextButton(
+                  onClick = vm::disableDeveloperMode,
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                  modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("developer_mode_turn_off_button"),
+                ) {
+                  Text(
+                    text = stringResource(R.string.dev_mode_turn_off),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 1,
+                  )
                 }
               }
             }
@@ -640,6 +657,13 @@ fun VuzToolApp(
                   },
                   availableUpdate = availableUpdate,
                   onOpenUpdateDialog = vm::showUpdateDialog,
+                  activeAiLabel = aiConfigs.firstOrNull { it.isDefault }?.selectedModel ?: "Gemini 3.5 Flash Lite",
+                  webWatchesCount = webWatches.size,
+                  webWatchAlertsCount = webWatches.count { it.status == com.example.tools.WebWatchManager.STATUS_ALERT },
+                  onOpenWebWatch = {
+                    pendingToolWebWatch = true
+                    currentDest = MainDestination.TOOLS
+                  },
                 )
 
                 MainDestination.DEV_STUDIO -> DevStudioAndEcosystemScreen(
@@ -740,6 +764,13 @@ fun VuzToolApp(
                   onRunWorkflowNow = vm::runWorkflowNow,
                   onApproveWorkflowRun = vm::approveWorkflowRun,
                   onRejectWorkflowRun = vm::rejectWorkflowRun,
+                  webWatches = webWatches,
+                  webWatchCheckingId = webWatchCheckingId,
+                  initialTabWebWatch = pendingToolWebWatch,
+                  onConsumeInitialWebWatch = { pendingToolWebWatch = false },
+                  onSaveWebWatch = vm::saveWebWatch,
+                  onCheckWebWatchNow = vm::checkWebWatchNow,
+                  onDeleteWebWatch = vm::deleteWebWatch,
                   onNavigateLicenses = { currentDest = MainDestination.LICENSES },
                   onShowBanner = vm::postBanner,
                 )
@@ -839,6 +870,12 @@ fun VuzToolApp(
                     pendingStudioTab = StudioTab.EDITOR
                     currentDest = MainDestination.DEV_STUDIO
                   },
+                  isImeVisible = isImeVisible,
+                  aiDoctorReport = aiDoctorReport,
+                  aiDoctorRunning = aiDoctorRunning,
+                  onRunAiDoctor = vm::runAiDoctor,
+                  onDismissAiDoctor = vm::dismissAiDoctor,
+                  onQuickSwitchProvider = vm::quickSwitchAiProvider,
                 )
 
                 MainDestination.PROFILE -> key(firebaseUser?.uid) {
@@ -967,7 +1004,7 @@ fun VuzToolApp(
               }
             }
 
-            if (!useRail) {
+            if (!useRail && !isImeVisible) {
               Surface(
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 2.dp,
@@ -1058,7 +1095,7 @@ fun VuzToolApp(
       containerColor = SurfaceDark,
       title = {
         Text(
-          VuzStrings.t(language, "Hướng Dẫn Sử Dụng Kim Vũ", "Kim Vũ User Guide"),
+          VuzStrings.t(language, "Hướng Dẫn Sử Dụng Vz Tool", "Vz Tool User Guide"),
           color = NeonCyan,
         )
       },
@@ -1079,7 +1116,7 @@ fun VuzToolApp(
               • Gói Pro & Thiết bị: Tối đa 2 thiết bị băm SHA-256, hạn dùng offline 7 ngày, đối chiếu VietQR / Momo / Mã kích hoạt qua Web Admin. Hỗ trợ: $KIM_VU_SUPPORT_EMAIL.
               • Hướng dẫn cài APK từ GitHub (Sideload & Play Protect):
                 1) Tải APK từ GitHub Releases chính thức (kiểm tra khớp SHA256SUMS.txt).
-                2) Vào Cài đặt → Cài đặt ứng dụng không xác định → bật cho Trình duyệt hoặc Kim Vũ.
+                2) Vào Cài đặt → Cài đặt ứng dụng không xác định → bật cho Trình duyệt hoặc Vz Tool.
                 3) Trên Android 13+, vào Thông tin ứng dụng → menu 3 chấm góc trên → 'Cho phép cài đặt bị hạn chế' (Allow restricted settings) nếu hệ thống chặn quyền.
                 4) Nếu Play Protect cảnh báo ứng dụng ngoài CH Play: nhấn 'Chi tiết khác' → 'Vẫn cài đặt' (Install anyway).
               """.trimIndent(),
@@ -1089,7 +1126,7 @@ fun VuzToolApp(
               • Pro License & Devices: Up to 2 SHA-256 hashed devices, 7-day offline grace, VietQR / Momo / Activation Code via external Web Admin. Support: $KIM_VU_SUPPORT_EMAIL.
               • GitHub Sideload & Play Protect Guide:
                 1) Download APK from official GitHub Releases and verify SHA256SUMS.txt.
-                2) Enable 'Install unknown apps' for your browser or Kim Vũ in Android Settings.
+                2) Enable 'Install unknown apps' for your browser or Vz Tool in Android Settings.
                 3) On Android 13+, open App Info → top-right 3-dot menu → 'Allow restricted settings' if needed.
                 4) If Play Protect warns about non-Play APK, tap 'More details' → 'Install anyway'.
               """.trimIndent(),
@@ -1344,7 +1381,7 @@ fun VuzToolApp(
           )
           Spacer(Modifier.height(14.dp))
           Text(
-            text = VuzStrings.t(language, "Kim Vũ đang khóa", "Kim Vũ Locked"),
+            text = VuzStrings.t(language, "Vz Tool đang khóa", "Vz Tool Locked"),
             style = MaterialTheme.typography.headlineSmall,
             color = TextPrimary,
           )

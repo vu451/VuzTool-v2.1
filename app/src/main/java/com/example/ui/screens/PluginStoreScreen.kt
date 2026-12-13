@@ -326,7 +326,7 @@ fun PluginStoreScreen(
     item {
       CyberCard(accentColor = ElectricPurple) {
         Text(
-          VuzStrings.t(language, "Giao diện Kim Vũ (Đổi trực tiếp)", "Kim Vu Live Themes"),
+          VuzStrings.t(language, "Giao diện Vz Tool (Đổi trực tiếp)", "Vz Tool Live Themes"),
           style = MaterialTheme.typography.titleSmall,
           color = TextPrimary,
           fontWeight = FontWeight.SemiBold,

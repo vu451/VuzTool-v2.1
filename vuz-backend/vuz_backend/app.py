@@ -439,7 +439,7 @@ class VuzBackendApp:
                 cookie = f"vuz_local_token={urllib.parse.quote(tok, safe='')}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400{sec}"
                 return self._json_resp(200, {"ok": True}, extra_headers={"Set-Cookie": cookie})
 
-            if path.startswith("/api/termux/"):
+            if path.startswith("/api/termux/") or path == "/api/jobs" or path.startswith("/api/jobs/"):
                 self._require_local_bridge_security(norm_headers, method.upper(), path, body, client_ip)
             else:
                 self._require_local_session_token(norm_headers)
@@ -562,6 +562,41 @@ class VuzBackendApp:
             stopped = self.termux_jobs.stop_job(job_id)
             self.db.audit("termux_bridge", "termux.exec_stop", job_id, f"stopped={stopped}", "INFO")
             return self._json_resp(200, {"ok": stopped, "job_id": job_id})
+
+        # ---- Standardized Local Job API (/api/jobs) ----
+        if path == "/api/jobs" and method == "GET":
+            return self._json_resp(200, {"ok": True, "jobs": self.termux_jobs.list_jobs()})
+
+        if path == "/api/jobs" and method == "POST":
+            data = self._parse_json(body)
+            cmd = str(data.get("command", ""))
+            kind = str(data.get("kind", "command") or "command")
+            timeout_sec = int(data.get("timeout_sec", 15) or 15)
+            max_bytes = int(data.get("max_output_bytes", 65536) or 65536)
+            ok, job_id, msg = self.termux_jobs.start_job(
+                cmd, timeout_sec=timeout_sec, max_bytes=max_bytes, kind=kind
+            )
+            if not ok:
+                self.db.audit("termux_bridge", "job.blocked", "local_server", f"{msg}: {cmd[:140]}", "ALERT")
+                raise HttpError(403, msg, "POLICY_BLOCKED")
+            self.db.audit("termux_bridge", "job.start", job_id, f"{kind}:{cmd[:130]}", "INFO")
+            return self._json_resp(201, {"ok": True, "job_id": job_id, "job": self.termux_jobs.get_job(job_id)})
+
+        if path.startswith("/api/jobs/"):
+            parts = [p for p in path.strip("/").split("/") if p]
+            if len(parts) == 3 and parts[0] == "api" and parts[1] == "jobs":
+                job_id = parts[2]
+                if method == "GET":
+                    job = self.termux_jobs.get_job(job_id)
+                    if job is None:
+                        raise HttpError(404, "Job not found", "NOT_FOUND")
+                    return self._json_resp(200, {"ok": True, "job": job})
+                if method == "DELETE":
+                    stopped = self.termux_jobs.stop_job(job_id)
+                    if not stopped:
+                        raise HttpError(404, "Job not found", "NOT_FOUND")
+                    self.db.audit("termux_bridge", "job.stop", job_id, "cancelled_by_client", "INFO")
+                    return self._json_resp(200, {"ok": True, "job_id": job_id, "stopped": True})
 
         if path == "/api/plans" and method == "GET":
             with self.db.connect() as conn:
@@ -1153,6 +1188,36 @@ class VuzBackendApp:
                     }
                 return self._json_resp(200, {"ok": True, "stats": stats})
 
+            if path == "/api/admin/metrics/ai-health" and method == "GET":
+                self._require_perm(actor, "monitoring.view")
+                cutoff_ms = now_ms() - 86_400_000
+                with self.db.connect() as conn:
+                    rc_row = conn.execute("SELECT payload_json FROM remote_config_state WHERE env='production'").fetchone()
+                    rc_cfg = json.loads(rc_row["payload_json"]) if rc_row else {}
+                    telemetry_24h = int(conn.execute("SELECT COUNT(*) FROM telemetry_events WHERE created_at>=?", (cutoff_ms,)).fetchone()[0])
+                    blocked_24h = int(conn.execute("SELECT COUNT(*) FROM audit_logs WHERE timestamp>=? AND (action='termux.exec_blocked' OR action='job.blocked')", (cutoff_ms,)).fetchone()[0])
+                    security_alerts_24h = int(conn.execute("SELECT COUNT(*) FROM audit_logs WHERE timestamp>=? AND severity='ALERT'", (cutoff_ms,)).fetchone()[0])
+                    bridge_starts_24h = int(conn.execute("SELECT COUNT(*) FROM audit_logs WHERE timestamp>=? AND (action='termux.exec_start' OR action='job.start')", (cutoff_ms,)).fetchone()[0])
+                return self._json_resp(
+                    200,
+                    {
+                        "ok": True,
+                        "aggregate_only": True,
+                        "ai_policy": {
+                            "ai_enabled": bool(rc_cfg.get("ai_enabled", True)),
+                            "default_ai_model": str(rc_cfg.get("default_ai_model", "gemini-3.5-flash-lite")),
+                            "free_ai_daily_quota": int(rc_cfg.get("free_ai_daily_quota", 20)),
+                        },
+                        "termux_jobs": self.termux_jobs.metrics_snapshot(),
+                        "last_24h": {
+                            "bridge_jobs_started": bridge_starts_24h,
+                            "policy_blocked": blocked_24h,
+                            "security_alerts": security_alerts_24h,
+                            "telemetry_heartbeats": telemetry_24h,
+                        },
+                    },
+                )
+
             if path == "/api/admin/admins" and method == "POST":
                 if actor["role"] != "super_admin":
                     self.db.audit(actor["username"], "security.superadmin_escalation_blocked", "/api/admin/admins", "Non-super-admin tried to create Admin", "ALERT")
@@ -1670,7 +1735,7 @@ class VuzBackendApp:
                     next_cfg = {
                         "developer_mode_allowed": bool(data.get("developer_mode_allowed", cur_cfg.get("developer_mode_allowed", True))),
                         "ai_enabled": bool(data.get("ai_enabled", cur_cfg.get("ai_enabled", True))),
-                        "default_ai_model": str(data.get("default_ai_model", cur_cfg.get("default_ai_model", "gemini-2.5-flash"))).strip() or "gemini-2.5-flash",
+                        "default_ai_model": str(data.get("default_ai_model", cur_cfg.get("default_ai_model", "gemini-3.5-flash-lite"))).strip() or "gemini-3.5-flash-lite",
                         "free_ai_daily_quota": max(0, min(5000, int(data.get("free_ai_daily_quota", cur_cfg.get("free_ai_daily_quota", 20))))),
                         "blocked_keywords": kw_list[:50],
                         "maintenance_message": str(data.get("maintenance_message", cur_cfg.get("maintenance_message", ""))).strip()[:300],
@@ -1899,7 +1964,7 @@ class VuzBackendApp:
             "developer_mode_allowed": effective_dev,
             "global_developer_mode_allowed": global_dev,
             "ai_enabled": bool(cfg.get("ai_enabled", True)),
-            "default_ai_model": str(cfg.get("default_ai_model", "gemini-2.5-flash")),
+            "default_ai_model": str(cfg.get("default_ai_model", "gemini-3.5-flash-lite")),
             "free_ai_daily_quota": int(cfg.get("free_ai_daily_quota", 20)),
             "blocked_keywords": list(cfg.get("blocked_keywords", [])),
             "maintenance_message": str(cfg.get("maintenance_message", "")),

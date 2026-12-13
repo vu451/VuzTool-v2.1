@@ -120,25 +120,37 @@ def ask_ai(prompt: str, confirm_risk: bool = False, state_dir: Optional[Path] = 
 
     try:
         if provider == "gemini" and cfg.get("gemini_api_key"):
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={cfg['gemini_api_key']}"
+            gemini_model = cfg.get("gemini_model") or os.environ.get("VUZ_GEMINI_MODEL", "gemini-3.5-flash-lite")
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent?key={cfg['gemini_api_key']}"
             body = json.dumps({"contents": [{"parts": [{"text": f"{sys_msg}\n\n{prompt}"}]}]}).encode("utf-8")
             req = Request(url, data=body, method="POST", headers={"Content-Type": "application/json"})
             with urlopen(req, timeout=20) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 answer = data["candidates"][0]["content"]["parts"][0]["text"]
-                return {"ok": True, "provider": "gemini", "risk": risk.value, "answer": answer, "usage": estimate_tokens_and_cost(prompt, answer)}
+                return {"ok": True, "provider": "gemini", "model": gemini_model, "risk": risk.value, "answer": answer, "usage": estimate_tokens_and_cost(prompt, answer)}
 
-        if provider == "openai" and cfg.get("openai_api_key"):
-            url = f"{cfg['openai_base_url'].rstrip('/')}/chat/completions"
-            body = json.dumps({
-                "model": cfg.get("openai_model", "gpt-4o-mini"),
-                "messages": [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}],
-            }).encode("utf-8")
-            req = Request(url, data=body, method="POST", headers={"Content-Type": "application/json", "Authorization": f"Bearer {cfg['openai_api_key']}"})
-            with urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                answer = data["choices"][0]["message"]["content"]
-                return {"ok": True, "provider": "openai", "risk": risk.value, "answer": answer, "usage": estimate_tokens_and_cost(prompt, answer)}
+        if provider in ("openai", "9router"):
+            base_url = cfg.get("openai_base_url", "https://api.openai.com/v1")
+            api_key = cfg.get("openai_api_key", "")
+            model_name = cfg.get("openai_model", "gpt-4o-mini")
+            if provider == "9router":
+                base_url = os.environ.get("OPENAI_BASE_URL", "http://127.0.0.1:20128/v1")
+                api_key = os.environ.get("ROUTER_KEY", "") or api_key
+                model_name = os.environ.get("DEFAULT_MODEL", "auto-code")
+            if api_key or provider == "9router":
+                url = f"{base_url.rstrip('/')}/chat/completions"
+                req_headers = {"Content-Type": "application/json"}
+                if api_key:
+                    req_headers["Authorization"] = f"Bearer {api_key}"
+                body = json.dumps({
+                    "model": model_name,
+                    "messages": [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}],
+                }).encode("utf-8")
+                req = Request(url, data=body, method="POST", headers=req_headers)
+                with urlopen(req, timeout=20) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    answer = data["choices"][0]["message"]["content"]
+                    return {"ok": True, "provider": provider, "model": model_name, "risk": risk.value, "answer": answer, "usage": estimate_tokens_and_cost(prompt, answer)}
 
         # Default: Local Ollama endpoint
         url = f"{cfg.get('ollama_url', 'http://127.0.0.1:11434').rstrip('/')}/api/chat"

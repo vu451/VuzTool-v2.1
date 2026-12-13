@@ -36,8 +36,9 @@ import com.example.data.model.ToolCategory
     WorkflowRecipeEntity::class,
     WorkflowRunEntity::class,
     PluginGrantEntity::class,
+    WebWatchEntity::class,
   ],
-  version = 7,
+  version = 8,
   exportSchema = true,
 )
 abstract class VuzDatabase : RoomDatabase() {
@@ -53,6 +54,7 @@ abstract class VuzDatabase : RoomDatabase() {
   abstract fun vaultDao(): VaultDao
   abstract fun workflowDao(): WorkflowDao
   abstract fun pluginGrantDao(): PluginGrantDao
+  abstract fun webWatchDao(): WebWatchDao
 
   companion object {
     @Volatile private var instance: VuzDatabase? = null
@@ -272,13 +274,39 @@ abstract class VuzDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_7_8 = object : Migration(7, 8) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `web_watches` (
+            `id` TEXT NOT NULL PRIMARY KEY,
+            `ownerKey` TEXT NOT NULL,
+            `title` TEXT NOT NULL,
+            `url` TEXT NOT NULL,
+            `targetPriceVnd` INTEGER,
+            `targetDropPct` INTEGER,
+            `lastPriceVnd` INTEGER,
+            `baselinePriceVnd` INTEGER,
+            `currency` TEXT NOT NULL,
+            `status` TEXT NOT NULL,
+            `lastError` TEXT NOT NULL,
+            `lastCheckedAt` INTEGER NOT NULL,
+            `nextAllowedCheckAt` INTEGER NOT NULL,
+            `backoffLevel` INTEGER NOT NULL,
+            `createdAt` INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+      }
+    }
+
     fun getInstance(context: Context): VuzDatabase {
       return instance ?: synchronized(this) {
         instance ?: Room.databaseBuilder(
           context.applicationContext,
           VuzDatabase::class.java,
           "vuz_tool_core.db",
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
           .build()
           .also { instance = it }
       }
@@ -392,7 +420,7 @@ abstract class VuzDatabase : RoomDatabase() {
             id = 1L,
             nameVi = "Mặc định",
             nameEn = "General",
-            systemPrompt = "Bạn là trợ lý Kim Vũ AI thông minh, trả lời rõ ràng, chính xác và thực tế.",
+            systemPrompt = "Bạn là trợ lý Vz Tool AI thông minh, trả lời rõ ràng, chính xác và thực tế.",
             isCustom = false,
             updatedAt = now,
           )
@@ -450,7 +478,7 @@ abstract class VuzDatabase : RoomDatabase() {
         toolDao.upsertConfig(ToolConfigEntity(toolId = "_seed_v1", isEnabled = true))
         paymentDao.upsertCampaign(
           CampaignEntity(
-            name = "Chiến dịch Cộng đồng Kim Vũ (Nhận Trial 3 ngày)",
+            name = "Chiến dịch Cộng đồng Vz Tool (Nhận Trial 3 ngày)",
             targetUrl = "https://github.com",
             stepsCount = 2,
             rewardPlanCode = PlanType.TRIAL.code,
@@ -462,8 +490,8 @@ abstract class VuzDatabase : RoomDatabase() {
         val ver = com.example.BuildConfig.VERSION_NAME
         sysDao.insertNotification(
           NotificationEntity(
-            titleVi = "Chào mừng đến với Kim Vũ v$ver",
-            titleEn = "Welcome to Kim Vũ v$ver",
+            titleVi = "Chào mừng đến với Vz Tool v$ver",
+            titleEn = "Welcome to Vz Tool v$ver",
             bodyVi = "AI Hub, Công cụ hằng ngày, Dev Studio, Quét LAN & Widget màn hình chính đã sẵn sàng.",
             bodyEn = "AI Hub, Daily utilities, Dev Studio, LAN scanner & Home Widget are ready.",
             kind = "UPDATE",

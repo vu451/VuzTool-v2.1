@@ -1,6 +1,8 @@
 package com.example.data.repo
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import com.example.R
 import com.example.core.ai.GeminiModelInfo
@@ -11,6 +13,9 @@ import com.example.core.security.SecureByokStore
 import com.example.data.local.*
 import com.example.data.model.*
 import com.example.data.remote.AiCompletionResponse
+import com.example.data.remote.AiDoctorCheckItem
+import com.example.data.remote.AiDoctorReport
+import com.example.data.remote.AiDoctorStepStatus
 import com.example.data.remote.AiProviderClient
 import com.example.data.remote.BotWebhookClient
 import com.example.data.remote.FirebaseAiService
@@ -18,8 +23,10 @@ import com.example.data.remote.FirebaseAiStreamEvent
 import com.example.data.remote.VuzServerClient
 import com.example.security.CryptoVault
 import com.example.security.Ed25519Verifier
+import com.example.security.inspectAppCheckToken
 import com.example.tools.ToolDefinitions
 import com.example.tools.ToolEngine
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.flow.Flow
@@ -82,11 +89,51 @@ class VuzRepository(private val context: Context) {
   private val usernameRegex = Regex("^[A-Za-z0-9_.]{3,32}$")
 
   companion object {
+    const val NINE_ROUTER_BASE_URL = "http://127.0.0.1:20128/v1"
+    const val OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
+
     @Volatile private var instance: VuzRepository? = null
     fun shared(context: Context): VuzRepository =
       instance ?: synchronized(this) {
         instance ?: VuzRepository(context.applicationContext).also { instance = it }
       }
+
+    /**
+     * Pure ordering function for fallback candidates when [primary] fails.
+     * Priority when Firebase AI fails (especially App Check rejection on sideloaded APKs):
+     * 1) Configured BYOK providers (user key present),
+     * 2) Reachable Local/9Router endpoint (when running in Termux),
+     * 3) Explicit user fallback config (non-Firebase).
+     */
+    fun resolveFallbackProviderOrder(
+      primary: AiKeyConfigEntity,
+      allConfigs: List<AiKeyConfigEntity>,
+      hasKeyFor: (AiKeyConfigEntity) -> Boolean,
+      localEndpointReachable: Boolean,
+      explicitFallback: AiKeyConfigEntity?,
+    ): List<AiKeyConfigEntity> {
+      val ordered = linkedMapOf<String, AiKeyConfigEntity>()
+      if (primary.providerId == AiProvider.FIREBASE_AI.id) {
+        allConfigs
+          .filter {
+            it.providerId != AiProvider.FIREBASE_AI.id &&
+              it.providerId != AiProvider.LOCAL.id &&
+              hasKeyFor(it)
+          }
+          .forEach { ordered[it.providerId] = it }
+
+        if (localEndpointReachable) {
+          allConfigs.firstOrNull { it.providerId == AiProvider.LOCAL.id }
+            ?.let { ordered[it.providerId] = it }
+        }
+      }
+      if (explicitFallback != null && explicitFallback.providerId != primary.providerId) {
+        if (explicitFallback.providerId == AiProvider.LOCAL.id || hasKeyFor(explicitFallback)) {
+          ordered.putIfAbsent(explicitFallback.providerId, explicitFallback)
+        }
+      }
+      return ordered.values.toList()
+    }
   }
 
   suspend fun initialize() {
@@ -1011,7 +1058,7 @@ class VuzRepository(private val context: Context) {
     }
     val lic = evaluateLicense(session.userId)
     if (def.minTier != PlanType.FREE && !isProFeatureUnlocked(session.userId)) {
-      return ToolExecutionResult(toolId, false, "Công cụ thuộc gói Kim Vũ Pro (${def.minTier.code}). Nâng cấp Pro để mở khóa.")
+      return ToolExecutionResult(toolId, false, "Công cụ thuộc gói Vz Tool Pro (${def.minTier.code}). Nâng cấp Pro để mở khóa.")
     }
     if (def.category !in lic.allowedCategories) {
       return ToolExecutionResult(toolId, false, "Gói hiện tại (${lic.planCode}) không bao gồm nhóm ${def.category.labelVi}.")
@@ -1211,6 +1258,214 @@ class VuzRepository(private val context: Context) {
     return ok to msg
   }
 
+  suspend fun quickSwitchAiProvider(
+    actor: AuthSessionState,
+    provider: AiProvider,
+    baseUrlOverride: String? = null,
+    modelOverride: String? = null,
+  ): Result<String> {
+    val existing = db.aiDao().findConfig(provider.id) ?: AiKeyConfigEntity(
+      providerId = provider.id,
+      encryptedApiKey = "",
+      keyMask = "",
+      baseUrl = provider.defaultBaseUrl,
+      selectedModel = provider.defaultModel,
+    )
+    val nextBaseUrl = baseUrlOverride?.trim()?.takeIf { it.isNotBlank() }
+      ?: existing.baseUrl.ifBlank { provider.defaultBaseUrl }
+    val urlErr = aiClient.validateBaseUrl(provider, nextBaseUrl)
+    if (urlErr != null) return Result.failure(IllegalArgumentException(urlErr))
+    val nextModel = modelOverride?.trim()?.takeIf { it.isNotBlank() }
+      ?: existing.selectedModel.ifBlank { provider.defaultModel }
+    db.aiDao().upsertConfig(
+      existing.copy(
+        encryptedApiKey = "",
+        baseUrl = nextBaseUrl,
+        selectedModel = nextModel,
+      )
+    )
+    db.aiDao().setDefaultProvider(provider.id)
+    audit(actor.username, "ai.quick_switch", provider.id, "Model=$nextModel", "INFO")
+    return Result.success("${provider.displayName} ($nextModel)")
+  }
+
+  suspend fun runAiDoctor(language: AppLanguage): AiDoctorReport {
+    val items = mutableListOf<AiDoctorCheckItem>()
+
+    // 1. Internet connectivity check
+    val hasInternet = runCatching {
+      val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+      val active = cm?.activeNetwork
+      val caps = if (active != null) cm.getNetworkCapabilities(active) else null
+      caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(false)
+    items += AiDoctorCheckItem(
+      id = "internet",
+      titleVi = "1. Kết nối Internet",
+      titleEn = "1. Internet Connectivity",
+      status = if (hasInternet) AiDoctorStepStatus.PASS else AiDoctorStepStatus.WARN,
+      detailVi = if (hasInternet) "Thiết bị đang có kết nối mạng." else "Không có Internet; chỉ dùng được Local / 9Router offline.",
+      detailEn = if (hasInternet) "Device network is available." else "Offline; only Local / 9Router offline mode works.",
+      fixHintVi = if (hasInternet) "" else "Bật Wi-Fi/4G hoặc dùng Local Engine / Termux.",
+      fixHintEn = if (hasInternet) "" else "Enable Wi-Fi/cellular or use Local Engine / Termux.",
+    )
+
+    // 2. FirebaseApp initialization
+    val firebaseReady = runCatching {
+      if (FirebaseApp.getApps(context).isEmpty()) {
+        FirebaseApp.initializeApp(context)
+      }
+      FirebaseApp.getApps(context).isNotEmpty()
+    }.getOrDefault(false)
+    items += AiDoctorCheckItem(
+      id = "firebase_init",
+      titleVi = "2. Khởi tạo FirebaseApp",
+      titleEn = "2. FirebaseApp Init",
+      status = if (firebaseReady) AiDoctorStepStatus.PASS else AiDoctorStepStatus.FAIL,
+      detailVi = if (firebaseReady) "FirebaseApp đã sẵn sàng." else "Chưa khởi tạo được FirebaseApp (kiểm tra google-services.json).",
+      detailEn = if (firebaseReady) "FirebaseApp initialized." else "FirebaseApp not initialized (check google-services.json).",
+      fixHintVi = if (firebaseReady) "" else "Dùng BYOK (Gemini/OpenAI/Claude) hoặc 9Router.",
+      fixHintEn = if (firebaseReady) "" else "Use BYOK (Gemini/OpenAI/Claude) or 9Router.",
+    )
+
+    // 3. App Check attestation token
+    val appCheckDiag = if (firebaseReady) {
+      inspectAppCheckToken(context, forceRefresh = false)
+    } else {
+      com.example.security.AppCheckDiagResult(
+        ok = false,
+        providerLabel = "Unavailable",
+        tokenPreview = "",
+        messageVi = "Bỏ qua vì FirebaseApp chưa khởi tạo.",
+        messageEn = "Skipped because FirebaseApp is not initialized.",
+      )
+    }
+    items += AiDoctorCheckItem(
+      id = "app_check",
+      titleVi = "3. Firebase App Check (${appCheckDiag.providerLabel})",
+      titleEn = "3. Firebase App Check (${appCheckDiag.providerLabel})",
+      status = if (appCheckDiag.ok) AiDoctorStepStatus.PASS else AiDoctorStepStatus.WARN,
+      detailVi = appCheckDiag.messageVi,
+      detailEn = appCheckDiag.messageEn,
+      fixHintVi = if (appCheckDiag.ok) "" else "APK cài ngoài/debug cần debug token hoặc reCAPTCHA site key. Có thể dùng BYOK / 9Router ngay không cần App Check.",
+      fixHintEn = if (appCheckDiag.ok) "" else "Sideloaded/debug APKs need a debug token or reCAPTCHA site key. Switch to BYOK / 9Router immediately.",
+    )
+
+    // 4. Local 9Router & Ollama endpoints
+    val (nineRouterUp, nineModels) = aiClient.probeLocalModelsEndpoint(NINE_ROUTER_BASE_URL)
+    val (ollamaUp, ollamaModels) = aiClient.probeLocalModelsEndpoint(OLLAMA_BASE_URL)
+    val localStatus = if (nineRouterUp || ollamaUp) AiDoctorStepStatus.PASS else AiDoctorStepStatus.WARN
+    items += AiDoctorCheckItem(
+      id = "local_router",
+      titleVi = "4. Vuz Kit 9Router & Ollama cục bộ",
+      titleEn = "4. Local Vuz Kit 9Router & Ollama",
+      status = localStatus,
+      detailVi = buildString {
+        append(if (nineRouterUp) "9Router (127.0.0.1:20128): Đang chạy ($nineModels models)" else "9Router (20128): Chưa chạy")
+        append(" • ")
+        append(if (ollamaUp) "Ollama (11434): Đang chạy ($ollamaModels models)" else "Ollama (11434): Tắt")
+      },
+      detailEn = buildString {
+        append(if (nineRouterUp) "9Router (127.0.0.1:20128): Running ($nineModels models)" else "9Router (20128): Stopped")
+        append(" • ")
+        append(if (ollamaUp) "Ollama (11434): Running ($ollamaModels models)" else "Ollama (11434): Offline")
+      },
+      fixHintVi = if (nineRouterUp || ollamaUp) "" else "Mở Dev Studio > Vuz AI Kit và bấm 9on để bật 9Router trên Termux.",
+      fixHintEn = if (nineRouterUp || ollamaUp) "" else "Open Dev Studio > Vuz AI Kit and tap 9on to start 9Router in Termux.",
+    )
+
+    // 5. BYOK keys configured
+    val configs = db.aiDao().observeConfigs().first()
+    val configuredByok = configs.filter { cfg ->
+      cfg.providerId != AiProvider.FIREBASE_AI.id &&
+        cfg.providerId != AiProvider.LOCAL.id &&
+        (cfg.keyMask.isNotBlank() || byokStore.hasSecret(cfg.providerId) || cfg.encryptedApiKey.isNotBlank())
+    }
+    items += AiDoctorCheckItem(
+      id = "byok_keys",
+      titleVi = "5. Khóa BYOK cá nhân (Keystore)",
+      titleEn = "5. Personal BYOK Keys (Keystore)",
+      status = if (configuredByok.isNotEmpty()) AiDoctorStepStatus.PASS else AiDoctorStepStatus.WARN,
+      detailVi = if (configuredByok.isNotEmpty()) {
+        "Đã cài ${configuredByok.size} nhà cung cấp: ${configuredByok.joinToString { AiProvider.fromId(it.providerId).displayName }}"
+      } else {
+        "Chưa lưu API Key BYOK nào."
+      },
+      detailEn = if (configuredByok.isNotEmpty()) {
+        "${configuredByok.size} configured: ${configuredByok.joinToString { AiProvider.fromId(it.providerId).displayName }}"
+      } else {
+        "No BYOK API keys saved yet."
+      },
+      fixHintVi = if (configuredByok.isNotEmpty()) "" else "Nhập Gemini / OpenAI / Claude / DeepSeek API Key trong Cài đặt AI.",
+      fixHintEn = if (configuredByok.isNotEmpty()) "" else "Add a Gemini / OpenAI / Claude / DeepSeek API Key in AI Settings.",
+    )
+
+    // 6. Live small ping probe against active provider or fallback lite model
+    val primary = configs.firstOrNull { it.isDefault }
+      ?: configs.firstOrNull { it.providerId == AiProvider.FIREBASE_AI.id }
+      ?: configs.first()
+    val probeOk: Boolean
+    val probeMsg: String
+    when {
+      primary.providerId == AiProvider.FIREBASE_AI.id && hasInternet && appCheckDiag.ok -> {
+        val ping = firebaseAi.pingModel(FirebaseAiService.FALLBACK_MODEL_ID, language)
+        probeOk = ping.first
+        probeMsg = ping.second
+      }
+      primary.providerId != AiProvider.FIREBASE_AI.id && primary.providerId != AiProvider.LOCAL.id -> {
+        val ping = aiClient.testConnection(hydrateSecret(primary))
+        probeOk = ping.first
+        probeMsg = ping.second
+      }
+      nineRouterUp -> {
+        probeOk = true
+        probeMsg = "9Router (127.0.0.1:20128/v1) sẵn sàng phục vụ yêu cầu AI."
+      }
+      else -> {
+        probeOk = false
+        probeMsg = if (language == AppLanguage.VI) {
+          "Chưa thể ping cloud AI (App Check chưa đạt hoặc thiếu mạng/BYOK). Khuyên dùng BYOK hoặc 9Router."
+        } else {
+          "Could not ping cloud AI (App Check unverified or offline/no BYOK). Recommended: BYOK or 9Router."
+        }
+      }
+    }
+    items += AiDoctorCheckItem(
+      id = "live_ping",
+      titleVi = "6. Kiểm tra gọi AI thực tế",
+      titleEn = "6. Live AI Probe",
+      status = if (probeOk) AiDoctorStepStatus.PASS else AiDoctorStepStatus.FAIL,
+      detailVi = probeMsg,
+      detailEn = probeMsg,
+      fixHintVi = if (probeOk) "" else "Dùng nút 'Chuyển sang BYOK' hoặc 'Dùng 9Router Local' bên dưới.",
+      fixHintEn = if (probeOk) "" else "Use 'Switch to BYOK' or 'Use Local 9Router' below.",
+    )
+
+    val recommendByok = !probeOk && configuredByok.isEmpty()
+    val recommendNineRouter = nineRouterUp && (!appCheckDiag.ok || !probeOk)
+    val summaryVi = when {
+      probeOk && appCheckDiag.ok -> "Hệ thống AI hoạt động bình thường."
+      nineRouterUp -> "9Router cục bộ đang chạy — có thể chuyển ngay sang 9Router (miễn phụ thuộc App Check)."
+      configuredByok.isNotEmpty() -> "Đã có khóa BYOK — có thể dùng trực tiếp mà không phụ thuộc App Check."
+      else -> "Firebase App Check không xác thực được trên APK này. Hãy nhập Gemini API Key (BYOK) hoặc bật 9Router trong Termux."
+    }
+    val summaryEn = when {
+      probeOk && appCheckDiag.ok -> "AI subsystem is healthy."
+      nineRouterUp -> "Local 9Router is running — switch immediately to bypass App Check issues."
+      configuredByok.isNotEmpty() -> "BYOK keys are configured — switch to BYOK for direct cloud AI."
+      else -> "Firebase App Check failed attestation on this APK. Configure a Gemini BYOK key or start 9Router in Termux."
+    }
+
+    return AiDoctorReport(
+      checkedAtMs = System.currentTimeMillis(),
+      items = items,
+      recommendedActionVi = summaryVi,
+      recommendedActionEn = summaryEn,
+      recommendByok = recommendByok || (!probeOk && configuredByok.isNotEmpty()),
+      recommendNineRouter = recommendNineRouter || !nineRouterUp,
+    )
+  }
+
   suspend fun ensureConversationExists(userId: Long, conversationId: Long): Long {
     val existing = db.aiDao().findConversation(conversationId)
     if (existing != null) return existing.id
@@ -1219,7 +1474,7 @@ class VuzRepository(private val context: Context) {
       AiConversationEntity(
         id = if (conversationId == 1L) 1L else 0L,
         userId = userId,
-        title = "Kim Vũ Chat",
+        title = "Vz Tool Chat",
         presetId = 1L,
         createdAt = now,
         updatedAt = now,
@@ -1262,7 +1517,7 @@ class VuzRepository(private val context: Context) {
     db.aiDao().clearMessagesForConversation(conversationId)
     db.aiDao().deleteConversationById(conversationId)
     val remaining = db.aiDao().observeConversations(userId).first()
-    val nextId = remaining.firstOrNull()?.id ?: createAiConversation(userId, "Kim Vũ Chat", 1L)
+    val nextId = remaining.firstOrNull()?.id ?: createAiConversation(userId, "Vz Tool Chat", 1L)
     prefs.setSelectedAiConversationId(nextId)
     return nextId
   }
@@ -1297,10 +1552,10 @@ class VuzRepository(private val context: Context) {
     val conv = db.aiDao().findConversation(conversationId)
     val msgs = db.aiDao().getMessagesByConversationOnce(conversationId)
     return buildString {
-      appendLine("# ${conv?.title ?: "Kim Vũ AI Chat"}")
+      appendLine("# ${conv?.title ?: "Vz Tool AI Chat"}")
       appendLine()
       msgs.forEach { m ->
-        val roleLabel = if (m.role == "user") "You" else m.providerUsed.ifBlank { "Kim Vũ AI" }
+        val roleLabel = if (m.role == "user") "You" else m.providerUsed.ifBlank { "Vz Tool AI" }
         appendLine("## $roleLabel (${m.mode})")
         appendLine()
         appendLine(m.content)
@@ -1370,6 +1625,11 @@ class VuzRepository(private val context: Context) {
     val preset = conv?.presetId?.let { db.aiDao().findPromptPreset(it) }
     val presetPrompt = preset?.systemPrompt?.takeIf { it.isNotBlank() }
 
+    val priorHistory = db.aiDao().getMessagesByConversationOnce(activeConvId)
+      .filter { it.role != "system" && !it.isError }
+      .takeLast(8)
+      .map { it.role to it.content }
+
     if (saveToChat && insertUserMessage) {
       db.aiDao().insertMessage(
         AiMessageEntity(
@@ -1382,8 +1642,8 @@ class VuzRepository(private val context: Context) {
       )
       val existingCount = db.aiDao().getMessagesByConversationOnce(activeConvId).size
       val currentTitle = conv?.title.orEmpty()
-      if (existingCount <= 1 && (currentTitle == "Kim Vũ Chat" || currentTitle == "Cuộc trò chuyện mới" || currentTitle.startsWith("New Chat"))) {
-        val autoTitle = userText.trim().lineSequence().firstOrNull().orEmpty().take(42).ifBlank { "Kim Vũ Chat" }
+      if (existingCount <= 1 && (currentTitle == "Vz Tool Chat" || currentTitle == "Cuộc trò chuyện mới" || currentTitle.startsWith("New Chat"))) {
+        val autoTitle = userText.trim().lineSequence().firstOrNull().orEmpty().take(42).ifBlank { "Vz Tool Chat" }
         db.aiDao().updateConversationTitle(activeConvId, autoTitle, System.currentTimeMillis())
       } else {
         db.aiDao().touchConversation(activeConvId, System.currentTimeMillis())
@@ -1424,10 +1684,11 @@ class VuzRepository(private val context: Context) {
       return AiCompletionResponse(false, consentErr, AiProvider.fromId(primary.providerId), isAuthError = false)
     }
 
-    val history = db.aiDao().getMessagesByConversationOnce(activeConvId)
-      .filter { it.role != "system" && !it.isError }
-      .takeLast(8)
-      .map { it.role to it.content }
+    val history = if (!insertUserMessage && priorHistory.lastOrNull()?.let { it.first == "user" && it.second == userText } == true) {
+      priorHistory.dropLast(1)
+    } else {
+      priorHistory
+    }
 
     val lic = evaluateLicense(session.userId)
     val isProUser = lic.planCode != PlanType.FREE.code && lic.isActive
@@ -1520,39 +1781,55 @@ class VuzRepository(private val context: Context) {
       response = runConfig(primary)
     }
 
-    // If Firebase AI App Check is rejected on sideloaded debug APK, try configured BYOK key first
-    if (!response.success && primary.providerId == AiProvider.FIREBASE_AI.id && response.isAuthError) {
-      val configuredByok = configs.firstOrNull {
-        it.providerId != AiProvider.FIREBASE_AI.id &&
-          it.providerId != AiProvider.LOCAL.id &&
-          (it.keyMask.isNotBlank() || byokStore.hasSecret(it.providerId) || it.encryptedApiKey.isNotBlank())
-      }
-      if (configuredByok != null) {
-        val byokResp = runConfig(configuredByok)
-        if (byokResp.success) {
-          response = byokResp
-          usedCfg = configuredByok
+    // Smart provider fallback routing (BYOK -> reachable 9Router/Local -> configured fallback)
+    if (!response.success) {
+      val configuredByokIds = configs
+        .filter { cfg -> cfg.keyMask.isNotBlank() || byokStore.hasSecret(cfg.providerId) || cfg.encryptedApiKey.isNotBlank() }
+        .map { it.providerId }
+        .toSet()
+      val hasKeyFn: (AiKeyConfigEntity) -> Boolean = { cfg -> cfg.providerId in configuredByokIds }
+      val (nineRouterUp, _) = aiClient.probeLocalModelsEndpoint(NINE_ROUTER_BASE_URL)
+      val localCfg = configs.firstOrNull { it.providerId == AiProvider.LOCAL.id }
+      val (configuredLocalUp, _) = if (localCfg != null) aiClient.probeLocalModelsEndpoint(localCfg.baseUrl) else (false to 0)
+      val effectiveLocalReachable = nineRouterUp || configuredLocalUp
+
+      val shouldTryFallback = (primary.providerId == AiProvider.FIREBASE_AI.id && (response.isAuthError || response.isRetryableError)) ||
+        (response.isRetryableError && !response.isAuthError)
+
+      if (shouldTryFallback) {
+        val candidates = resolveFallbackProviderOrder(
+          primary = primary,
+          allConfigs = configs,
+          hasKeyFor = hasKeyFn,
+          localEndpointReachable = effectiveLocalReachable,
+          explicitFallback = fallback,
+        )
+        for (candidate in candidates) {
+          val effectiveCfg = if (candidate.providerId == AiProvider.LOCAL.id && nineRouterUp && !configuredLocalUp) {
+            candidate.copy(baseUrl = NINE_ROUTER_BASE_URL, selectedModel = "auto-code")
+          } else {
+            candidate
+          }
+          val fbResp = runConfig(effectiveCfg)
+          if (fbResp.success) {
+            val primaryErr = response.text.take(90)
+            response = fbResp.copy(
+              text = "[${primary.providerId.uppercase()} ($primaryErr) -> ${fbResp.providerUsed.displayName}]\n${fbResp.text}"
+            )
+            usedCfg = effectiveCfg
+            break
+          }
         }
-      } else {
+      }
+
+      if (!response.success && primary.providerId == AiProvider.FIREBASE_AI.id && response.isAuthError) {
         response = response.copy(
           text = if (lang == AppLanguage.VI) {
-            "Firebase AI chưa xác thực được App Check trên bản APK cài ngoài. Hãy nhấn 'Cài Gemini API Key' hoặc chọn Local / Ollama."
+            "${response.text}\n\nGợi ý: Bấm 'AI Doctor' để kiểm tra từng bước, hoặc chọn 'Chuyển sang BYOK' / bật '9Router (127.0.0.1:20128)'."
           } else {
-            "Firebase AI App Check is unverified on sideloaded APKs. Tap 'Set Gemini API Key' or switch to Local / Ollama."
+            "${response.text}\n\nTip: Tap 'AI Doctor' for step-by-step diagnostics, or switch to BYOK / 9Router (127.0.0.1:20128)."
           }
         )
-      }
-    }
-
-    // Automatic fallback ONLY on retryable provider errors (429/5xx/network), NEVER on invalid auth key or daily free limit
-    if (!response.success && response.isRetryableError && !response.isAuthError && fallback != null) {
-      val fbResp = runConfig(fallback)
-      if (fbResp.success) {
-        val primaryErr = response.text
-        response = fbResp.copy(
-          text = "[${primary.providerId.uppercase()} (${primaryErr.take(80)}) -> Dự phòng ${fbResp.providerUsed.displayName}]\n${fbResp.text}"
-        )
-        usedCfg = fallback
       }
     }
 
@@ -1786,6 +2063,69 @@ class VuzRepository(private val context: Context) {
     audit("vault", "vault.delete", id.take(16), "Deleted vault entry", "INFO")
   }
 
+  // ==================== WEB WATCH & SALE HUNTER ====================
+  fun observeWebWatches(ownerKey: String): Flow<List<WebWatchEntity>> =
+    db.webWatchDao().observeForOwner(ownerKey)
+
+  suspend fun saveWebWatch(
+    ownerKey: String,
+    title: String,
+    url: String,
+    targetPriceVnd: Long?,
+    targetDropPct: Int?,
+  ): Result<WebWatchEntity> {
+    val cleanUrl = url.trim()
+    val (ok, err) = com.example.tools.WebWatchManager.validatePublicWebUrl(cleanUrl)
+    if (!ok) {
+      return Result.failure(IllegalArgumentException(err ?: "URL không hợp lệ."))
+    }
+    if ((targetPriceVnd == null || targetPriceVnd <= 0L) && (targetDropPct == null || targetDropPct <= 0)) {
+      return Result.failure(IllegalArgumentException("Cần đặt Giá mục tiêu (VNĐ) hoặc % giảm giá."))
+    }
+    val now = System.currentTimeMillis()
+    val entity = WebWatchEntity(
+      id = "ww_${now}_${CryptoVault.generateToken(3)}",
+      ownerKey = ownerKey.ifBlank { "guest" },
+      title = title.trim().ifBlank { runCatching { java.net.URI(cleanUrl).host ?: "Sản phẩm" }.getOrDefault("Sản phẩm") },
+      url = cleanUrl,
+      targetPriceVnd = targetPriceVnd?.takeIf { it > 0L },
+      targetDropPct = targetDropPct?.takeIf { it in 1..95 },
+      status = com.example.tools.WebWatchManager.STATUS_ACTIVE,
+      createdAt = now,
+    )
+    db.webWatchDao().upsert(entity)
+    audit(ownerKey, "webwatch.add", entity.title, "url=${cleanUrl.take(120)}", "INFO")
+    return Result.success(entity)
+  }
+
+  suspend fun checkWebWatchNow(
+    watchId: String,
+    contextForAlert: Context? = null,
+  ): Result<com.example.tools.WebWatchCheckOutcome> {
+    val current = db.webWatchDao().findById(watchId)
+      ?: return Result.failure(IllegalArgumentException("Không tìm thấy mục theo dõi giá."))
+    val outcome = com.example.tools.WebWatchManager.checkWatch(
+      watch = current,
+      contextForAlert = contextForAlert,
+    )
+    if (outcome.updated != current) {
+      db.webWatchDao().upsert(outcome.updated)
+    }
+    audit(
+      current.ownerKey,
+      "webwatch.check",
+      current.title,
+      "status=${outcome.updated.status}, price=${outcome.updated.lastPriceVnd ?: -1}",
+      if (outcome.priceAlertTriggered) "WARN" else "INFO",
+    )
+    return Result.success(outcome)
+  }
+
+  suspend fun deleteWebWatch(id: String) {
+    db.webWatchDao().deleteById(id)
+    audit("webwatch", "webwatch.delete", id.take(16), "Deleted web watch", "INFO")
+  }
+
   /**
    * Permanent in-app Account & All Data deletion (Google Play Data Safety & VN Decree 13/2023).
    * Wipes Room tables, Keystore-encrypted BYOK/Bot stores, DataStore prefs, Firestore user subtree,
@@ -1820,6 +2160,7 @@ class VuzRepository(private val context: Context) {
       db.personalDao().clearExpensesForOwner(key)
       db.pomodoroDao().deleteAllForOwner(key)
       db.vaultDao().deleteAllForOwner(key)
+      db.webWatchDao().deleteAllForOwner(key)
     }
 
     // Clear BYOK / Bot encrypted stores and AI/Tool history

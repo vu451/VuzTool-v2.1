@@ -81,7 +81,7 @@ object RemoteConfigRepository {
       issuedAt = json.optLong("issued_at", 0L),
       developerModeAllowed = json.optBoolean("developer_mode_allowed", true),
       aiEnabled = json.optBoolean("ai_enabled", true),
-      defaultAiModel = json.optString("default_ai_model", "gemini-2.5-flash").ifBlank { "gemini-2.5-flash" },
+      defaultAiModel = json.optString("default_ai_model", "gemini-3.5-flash-lite").ifBlank { "gemini-3.5-flash-lite" },
       freeAiDailyQuota = json.optInt("free_ai_daily_quota", AppPreferences.FREE_FIREBASE_AI_DAILY_LIMIT).coerceIn(0, 5000),
       blockedKeywords = kwList,
       maintenanceMessage = json.optString("maintenance_message", "").trim(),

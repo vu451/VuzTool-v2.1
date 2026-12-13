@@ -104,14 +104,14 @@ object ApkInstallManager {
       "1. Mở Cài đặt > Giới thiệu điện thoại > chạm 7 lần vào Số bản dựng để bật Tùy chọn nhà phát triển.",
       "2. Vào Tùy chọn nhà phát triển > bật Gỡ lỗi không dây (Wireless debugging).",
       "3. Mở ứng dụng Shizuku > Ghép nối > nhập mã 6 chữ số hiển thị trong Gỡ lỗi không dây.",
-      "4. Nhấn Khởi chạy Shizuku, sau đó quay lại Kim Vũ và cấp quyền Shizuku.",
+      "4. Nhấn Khởi chạy Shizuku, sau đó quay lại Vz Tool và cấp quyền Shizuku.",
     )
   } else {
     listOf(
       "1. Open Settings > About phone > tap Build number 7 times to enable Developer options.",
       "2. Go to Developer options > enable Wireless debugging.",
       "3. Open Shizuku > Pairing > enter the 6-digit Wireless debugging pairing code.",
-      "4. Start the Shizuku service, then return to Kim Vu and grant Shizuku permission.",
+      "4. Start the Shizuku service, then return to Vz Tool and grant Shizuku permission.",
     )
   }
 
