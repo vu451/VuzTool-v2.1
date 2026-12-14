@@ -53,6 +53,7 @@ fun AppUpdateDialog(
   onCancelDownload: () -> Unit,
   onDismissLater: (AppUpdateInfo) -> Unit,
   onOpenMigrationWizard: () -> Unit,
+  onOpenApkChecker: (expectedSha: String) -> Unit = {},
   onDismissFailure: () -> Unit,
 ) {
   val context = LocalContext.current
@@ -231,6 +232,16 @@ fun AppUpdateDialog(
                     Text(androidx.compose.ui.res.stringResource(com.example.R.string.perm_open_settings))
                   }
                 }
+                if (otaUiState.errorCode == com.example.tools.OtaDownloadWorker.ERR_SHA256_MISMATCH) {
+                  OutlinedButton(
+                    onClick = { onOpenApkChecker(update.sha256) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ota_open_apk_checker_button"),
+                  ) {
+                    Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(VuzStrings.t(language, "Mở trình kiểm tra file APK", "Open APK Checker"))
+                  }
+                }
                 TextButton(
                   onClick = {
                     onDismissFailure()
@@ -302,10 +313,17 @@ fun AppUpdateDialog(
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
+                  if (update.signerCertSha256.isNotBlank()) {
+                    Text(
+                      text = "Signer Cert: ${update.signerCertSha256}",
+                      style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
                   TextButton(
                     onClick = {
                       val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                      cm.setPrimaryClip(ClipData.newPlainText("kimvu_apk_sha256", update.sha256))
+                      cm.setPrimaryClip(ClipData.newPlainText("vztool_apk_sha256", update.sha256))
                     },
                     modifier = Modifier.heightIn(min = 48.dp),
                   ) {
@@ -451,7 +469,7 @@ fun SignatureMigrationDialog(
               Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                   onClick = {
-                    ClipboardSafetyHelper.copySensitive(context, "kimvu_encrypted_backup", payload, clearAfterMs = 60_000L)
+                    ClipboardSafetyHelper.copySensitive(context, "vztool_encrypted_backup", payload, clearAfterMs = 60_000L)
                     copiedDone = true
                   },
                   modifier = Modifier.weight(1f).heightIn(min = 48.dp),

@@ -32,10 +32,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import com.example.R
+import com.example.data.local.AppMode
 import com.example.data.model.AppLanguage
 import com.example.ui.components.AutonovaGradientPillButton
 import com.example.ui.components.CyberCard
@@ -61,7 +63,7 @@ private data class OnboardingPage(
 fun OnboardingScreen(
   language: AppLanguage,
   onToggleLanguage: () -> Unit,
-  onFinish: () -> Unit,
+  onFinish: (AppMode) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val pages = listOf(
@@ -102,6 +104,7 @@ fun OnboardingScreen(
 
   val pagerState = rememberPagerState(pageCount = { pages.size })
   val scope = rememberCoroutineScope()
+  var selectedMode by remember { mutableStateOf(AppMode.NORMAL) }
   var showLegalDialog by remember { mutableStateOf(false) }
   val infiniteTransition = rememberInfiniteTransition(label = "onboarding_pulse")
   val iconScale by infiniteTransition.animateFloat(
@@ -130,7 +133,7 @@ fun OnboardingScreen(
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         LanguageToggleButton(language = language, onToggle = onToggleLanguage)
         TextButton(
-          onClick = onFinish,
+          onClick = { onFinish(AppMode.NORMAL) },
           modifier = Modifier.heightIn(min = 48.dp).testTag("onboarding_skip_button"),
         ) {
           Text(VuzStrings.t(language, "Bỏ qua", "Skip"), color = TextSecondary)
@@ -241,6 +244,48 @@ fun OnboardingScreen(
             }
           }
         }
+
+        if (pageIndex == pages.lastIndex) {
+          Spacer(Modifier.height(12.dp))
+          Text(
+            text = VuzStrings.t(language, "Chọn chế độ sử dụng ban đầu:", "Choose your starting mode:"),
+            style = MaterialTheme.typography.labelMedium,
+            color = NeonCyan,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Spacer(Modifier.height(8.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(
+              Triple(
+                AppMode.NORMAL,
+                VuzStrings.t(language, "Cơ bản (Khuyên dùng)", "Basic (Recommended)"),
+                VuzStrings.t(language, "Ghi chú, chi tiêu, QR, AI gọn nhẹ", "Notes, budget, QR & clean AI"),
+              ),
+              Triple(
+                AppMode.DEVELOPER,
+                VuzStrings.t(language, "Nâng cao (Dev)", "Advanced (Dev)"),
+                VuzStrings.t(language, "Mở Termux, Vuz Kit, X11, Shizuku", "Termux, Vuz Kit, X11 & Shizuku"),
+              ),
+            ).forEach { (modeOption, title, sub) ->
+              val isChosen = selectedMode == modeOption
+              Surface(
+                onClick = { selectedMode = modeOption },
+                color = if (isChosen) NeonCyan.copy(alpha = 0.14f) else SurfaceDark,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(if (isChosen) 1.5.dp else 1.dp, if (isChosen) NeonCyan else SurfaceBorder),
+                modifier = Modifier
+                  .weight(1f)
+                  .heightIn(min = 64.dp)
+                  .testTag("onboarding_mode_${modeOption.code}"),
+              ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  Text(title, style = MaterialTheme.typography.labelLarge, color = if (isChosen) NeonCyan else TextPrimary, fontWeight = FontWeight.Bold)
+                  Text(sub, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 2)
+                }
+              }
+            }
+          }
+        }
       }
     }
 
@@ -272,7 +317,7 @@ fun OnboardingScreen(
       },
       onClick = {
         if (isLast) {
-          onFinish()
+          onFinish(selectedMode)
         } else {
           scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
         }

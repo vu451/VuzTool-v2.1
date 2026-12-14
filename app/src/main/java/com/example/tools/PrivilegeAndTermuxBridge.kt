@@ -139,6 +139,7 @@ object PrivilegeAndTermuxBridge {
     "/data/data/com.termux/files/usr/bin/python3",
     "/data/data/com.termux/files/usr/bin/vuz",
     "/data/data/com.termux/files/usr/bin/vuz-kit",
+    "/data/data/com.termux/files/usr/bin/vx",
     "/data/data/com.termux/files/usr/bin/ping",
     "/data/data/com.termux/files/usr/bin/dig",
     "/data/data/com.termux/files/usr/bin/ip",

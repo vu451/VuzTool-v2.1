@@ -41,6 +41,7 @@ data class OtaReleaseInfo(
   val releaseNotesEn: String = "",
   val sizeBytes: Long = 0L,
   val minSdk: Int = 26,
+  val signerCertSha256: String = "",
 )
 
 data class AppUpdateInfo(
@@ -60,6 +61,7 @@ data class AppUpdateInfo(
   val releaseNotesEn: String = "",
   val sizeBytes: Long = 0L,
   val minSdk: Int = 26,
+  val signerCertSha256: String = "",
 )
 
 class VuzServerClient(
@@ -526,7 +528,7 @@ class VuzServerClient(
             channel = rel.optCleanString("channel", channel),
             version = ver,
             apkUrl = rel.optCleanString("apk_url"),
-            apkSha256 = rel.optCleanString("apk_sha256").lowercase(),
+            apkSha256 = com.example.tools.HashVerifier.normalizeSha256(rel.optCleanString("apk_sha256")),
             termuxVersion = rel.optCleanString("termux_version", "1.0.0"),
             releaseNotes = notesVi,
             isPaused = rel.optInt("is_paused", 0) == 1,
@@ -536,6 +538,9 @@ class VuzServerClient(
             releaseNotesEn = notesEn,
             sizeBytes = rel.optLong("size_bytes", 0L).coerceAtLeast(0L),
             minSdk = rel.optInt("min_sdk", 26).coerceAtLeast(21),
+            signerCertSha256 = com.example.tools.HashVerifier.normalizeSha256(
+              rel.optCleanString("signer_cert_sha256").ifBlank { rel.optCleanString("signerCertSha256") },
+            ),
           )
         }
       }
@@ -576,30 +581,39 @@ class VuzServerClient(
         val body = VersionComparator.sanitizeReleaseNotes(json.optCleanString("body")).take(1200)
         val assets = json.optJSONArray("assets")
 
+        var releaseManifestUrl = ""
         var updateJsonUrl = ""
         var sumsUrl = ""
         if (assets != null) {
           for (i in 0 until assets.length()) {
             val a = assets.optJSONObject(i) ?: continue
             val name = a.optCleanString("name")
-            if (name.equals("update.json", ignoreCase = true)) {
-              updateJsonUrl = a.optCleanString("browser_download_url")
-            } else if (name.equals("SHA256SUMS.txt", ignoreCase = true)) {
-              sumsUrl = a.optCleanString("browser_download_url")
+            when {
+              name.equals("release-manifest.json", ignoreCase = true) -> {
+                releaseManifestUrl = a.optCleanString("browser_download_url")
+              }
+              name.equals("update.json", ignoreCase = true) -> {
+                updateJsonUrl = a.optCleanString("browser_download_url")
+              }
+              name.equals("SHA256SUMS.txt", ignoreCase = true) -> {
+                sumsUrl = a.optCleanString("browser_download_url")
+              }
             }
           }
         }
 
-        val manifest = if (updateJsonUrl.isNotBlank()) {
-          fetchTextResource(updateJsonUrl)?.let { VersionComparator.parseUpdateJson(it, supportedAbis) }
+        val manifestUrlToRead = releaseManifestUrl.ifBlank { updateJsonUrl }
+        val manifest = if (manifestUrlToRead.isNotBlank()) {
+          fetchTextResource(manifestUrlToRead)?.let { VersionComparator.parseUpdateJson(it, supportedAbis) }
         } else null
 
         val bestApk = VersionComparator.selectBestApkAsset(assets, supportedAbis)
         var resolvedApkUrl = manifest?.apkUrl?.takeIf { it.isNotBlank() }
           ?: bestApk?.downloadUrl
           ?: htmlUrl
-        var resolvedSha = manifest?.sha256?.takeIf { it.isNotBlank() }
-          ?: bestApk?.sha256.orEmpty()
+        var resolvedSha = com.example.tools.HashVerifier.normalizeSha256(
+          manifest?.sha256?.takeIf { it.isNotBlank() } ?: bestApk?.sha256.orEmpty(),
+        )
         if (resolvedSha.isBlank() && sumsUrl.isNotBlank() && bestApk != null) {
           val sumsText = fetchTextResource(sumsUrl).orEmpty()
           resolvedSha = VersionComparator.parseSha256FromSumsText(sumsText, bestApk.name)
@@ -620,7 +634,7 @@ class VuzServerClient(
           channel = "GitHub",
           version = resolvedVersionName,
           apkUrl = resolvedApkUrl,
-          apkSha256 = resolvedSha.lowercase(),
+          apkSha256 = resolvedSha,
           termuxVersion = resolvedVersionName,
           releaseNotes = notesVi,
           isPaused = false,
@@ -630,6 +644,7 @@ class VuzServerClient(
           releaseNotesEn = notesEn,
           sizeBytes = resolvedSize,
           minSdk = manifest?.minSdk ?: 26,
+          signerCertSha256 = manifest?.signerCertSha256.orEmpty(),
         )
       }
     }
@@ -680,6 +695,7 @@ class VuzServerClient(
         releaseNotesEn = cleanNotesEn,
         sizeBytes = rel.sizeBytes,
         minSdk = rel.minSdk,
+        signerCertSha256 = rel.signerCertSha256,
       )
     )
   }

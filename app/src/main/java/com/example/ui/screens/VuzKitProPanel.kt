@@ -48,6 +48,9 @@ internal fun VuzAiKitProPanel(
 
   var routerStatus by remember { mutableStateOf<NineRouterStatus?>(null) }
   var probingRouter by remember { mutableStateOf(false) }
+  var endpointReport by remember { mutableStateOf<NineRouterDiagnosticReport?>(null) }
+  var testingEndpoints by remember { mutableStateOf(false) }
+  var routerKeyProbeInput by remember { mutableStateOf("") }
   var selectedProfile by remember { mutableStateOf(VuzTokenProfile.ULTRA_SAVE) }
   var consoleCmd by remember { mutableStateOf("vuz --kit-status --json") }
   var commandHistory by remember { mutableStateOf(listOf("vuz --kit-status --json", "vuz --diag --json", "vuz --kit-pack .")) }
@@ -56,6 +59,18 @@ internal fun VuzAiKitProPanel(
   var jobsList by remember { mutableStateOf<List<LocalJobSummary>>(emptyList()) }
   var loadingJobs by remember { mutableStateOf(false) }
   var pendingConfirm by remember { mutableStateOf<Pair<String, AiRiskAssessment>?>(null) }
+
+  fun runEndpointTest() {
+    scope.launch {
+      testingEndpoints = true
+      val model = routerStatus?.models?.firstOrNull() ?: "auto-code"
+      endpointReport = VuzKitManager.testNineRouterEndpoints(
+        apiKey = routerKeyProbeInput,
+        model = model,
+      )
+      testingEndpoints = false
+    }
+  }
 
   fun refreshRouter() {
     scope.launch {
@@ -113,7 +128,7 @@ internal fun VuzAiKitProPanel(
         ) {
           Column(modifier = Modifier.weight(1f)) {
             Text(
-              "VUZ AI KIT PRO v2.0 • 9Router",
+              "VUZ AI KIT PRO v3.1 • 9Router & X11",
               style = MaterialTheme.typography.titleMedium,
               color = TextPrimary,
               fontWeight = FontWeight.Bold,
@@ -188,6 +203,27 @@ internal fun VuzAiKitProPanel(
           Text(VuzStrings.t(language, "Mở Termux (chạy: vuz --kit)", "Open Termux (run: vuz --kit)"), maxLines = 1)
         }
       }
+    }
+
+    // 1b. 4-Endpoint 9Router Diagnostic & Auto-Detect Key (v3.1)
+    item {
+      NineRouterDiagnosticCard(
+        language = language,
+        report = endpointReport,
+        testing = testingEndpoints,
+        apiKeyHint = routerKeyProbeInput,
+        onApiKeyHintChange = { routerKeyProbeInput = it },
+        onRunEndpointTest = { runEndpointTest() },
+        onAutoDetectKey = { requestCommandConfirm("vuz --kit-detect-key --json") },
+      )
+    }
+
+    // 1c. Quick vx Controller (X11 / VS Code / VNC / Doctor)
+    item {
+      VuzKitVxControllerCard(
+        language = language,
+        onRunVxCommand = { vxCmd -> requestCommandConfirm(vxCmd) },
+      )
     }
 
     // 2. Token Profile Card

@@ -1,6 +1,6 @@
 # Danh mục 150 tính năng Vuz Tool (`F001–F150`)
 
-> Tài liệu chuẩn hóa danh mục `F001–F150` cho ứng dụng **Kim Vũ / Vuz Tool** (Android Kotlin/Compose + Termux/Local Backend).  
+> Tài liệu chuẩn hóa danh mục `F001–F150` cho ứng dụng **Vz Tool (Vuz Tool)** (Android Kotlin/Compose + Termux/Local Backend).  
 > Ký hiệu mức ưu tiên: `[N]` Bắt buộc / Nền tảng (`Must Have`), `[S]` Nên có (`Should Have`), `[D]` Mở rộng (`Deferred / Nice to Have`).
 
 ---

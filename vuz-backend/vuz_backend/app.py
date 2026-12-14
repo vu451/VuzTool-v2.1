@@ -13,6 +13,7 @@ import re
 import secrets
 import time
 import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -620,6 +621,7 @@ class VuzBackendApp:
             if row is None:
                 raise HttpError(404, f"No OTA release found for {ch}", "NOT_FOUND")
             vc = int(row["version_code"]) if "version_code" in row.keys() and int(row["version_code"]) > 0 else int(row["min_version_code"])
+            keys = row.keys()
             return self._json_resp(
                 200,
                 {
@@ -627,10 +629,16 @@ class VuzBackendApp:
                     "latestVersionCode": vc,
                     "apkUrl": row["apk_url"],
                     "sha256": row["apk_sha256"],
-                    "mandatory": bool(row["is_mandatory"]) if "is_mandatory" in row.keys() else False,
+                    "signerCertSha256": row["signer_cert_sha256"] if "signer_cert_sha256" in keys else "",
+                    "sizeBytes": int(row["size_bytes"]) if "size_bytes" in keys else 0,
+                    "minSdk": int(row["min_sdk"]) if "min_sdk" in keys else 26,
+                    "mandatory": bool(row["is_mandatory"]) if "is_mandatory" in keys else False,
                     "minVersionCode": int(row["min_version_code"]),
-                    "rolloutPct": int(row["rollout_pct"]) if "rollout_pct" in row.keys() else 100,
+                    "rolloutPct": int(row["rollout_pct"]) if "rollout_pct" in keys else 100,
                     "paused": bool(row["is_paused"]),
+                    "lastVerifiedAt": int(row["last_verified_at"]) if "last_verified_at" in keys else 0,
+                    "lastVerifyOk": bool(row["last_verify_ok"]) if "last_verify_ok" in keys else False,
+                    "lastVerifyDetail": row["last_verify_detail"] if "last_verify_detail" in keys else "",
                     "releaseNotes": row["release_notes"] or "",
                     "releaseNotesVi": row["release_notes"] or "",
                     "releaseNotesEn": row["release_notes"] or "",
@@ -895,6 +903,17 @@ class VuzBackendApp:
                 plan_code = req["plan_code"]
             self._grant_license(uid, plan_code, "", "bank_webhook")
             return self._json_resp(200, {"ok": True, "approved_ref": ref})
+
+        # ---- CI Token OTA Manifest Sync (optional pre-auth when X-Vuz-Ci-Token header is provided) ----
+        if path == "/api/admin/ota/import-manifest" and method == "POST":
+            ci_token = headers.get("x-vuz-ci-token", "").strip()
+            if ci_token:
+                expected_ci = os.environ.get("VUZ_CI_OTA_TOKEN", "").strip()
+                if not expected_ci or not hmac.compare_digest(ci_token, expected_ci):
+                    self.db.audit("ci_webhook", "ota.ci_auth_failed", path, "Invalid or unconfigured X-Vuz-Ci-Token", "ALERT")
+                    raise HttpError(401, "Invalid CI OTA token", "INVALID_CI_TOKEN")
+                data = self._parse_json(body)
+                return self._json_resp(200, self._import_ota_manifest(data, "github-actions-ci"))
 
         # ---- Authenticated User Routes ----
         actor = self._require_auth(headers)
@@ -1176,6 +1195,11 @@ class VuzBackendApp:
             if path == "/api/admin/overview" and method == "GET":
                 self._require_perm(actor, "monitoring.view")
                 with self.db.connect() as conn:
+                    ota_stable = conn.execute("SELECT * FROM ota_releases WHERE channel='Stable'").fetchone()
+                    last_backup_row = conn.execute("SELECT MAX(timestamp) FROM audit_logs WHERE action='backup.export'").fetchone()
+                    super_admin_exists = conn.execute("SELECT 1 FROM users WHERE role='super_admin' LIMIT 1").fetchone() is not None
+                    ota_dict = dict(ota_stable) if ota_stable else {}
+                    ota_sha = str(ota_dict.get("apk_sha256") or "").strip().lower()
                     stats = {
                         "users": conn.execute("SELECT COUNT(*) FROM users").fetchone()[0],
                         "active_licenses": conn.execute("SELECT COUNT(*) FROM user_licenses WHERE is_revoked=0 AND plan_code!='FREE'").fetchone()[0],
@@ -1186,7 +1210,19 @@ class VuzBackendApp:
                         "alerts": conn.execute("SELECT COUNT(*) FROM audit_logs WHERE severity='ALERT'").fetchone()[0],
                         "telemetry_recent": [dict(r) for r in conn.execute("SELECT * FROM telemetry_events ORDER BY id DESC LIMIT 20").fetchall()],
                     }
-                return self._json_resp(200, {"ok": True, "stats": stats})
+                    setup_status = {
+                        "has_super_admin": super_admin_exists,
+                        "actor_totp_enabled": bool(actor.get("totp_enabled", False)),
+                        "ota_channel": "Stable",
+                        "ota_version": ota_dict.get("version", ""),
+                        "ota_sha256_valid": bool(re.fullmatch(r"[0-9a-f]{64}", ota_sha)),
+                        "ota_paused": bool(ota_dict.get("is_paused", 0)),
+                        "ota_verify_ok": bool(ota_dict.get("last_verify_ok", 0)),
+                        "ota_verified_at": int(ota_dict.get("last_verified_at") or 0),
+                        "ota_verify_detail": ota_dict.get("last_verify_detail", ""),
+                        "last_backup_at": int(last_backup_row[0] or 0) if last_backup_row else 0,
+                    }
+                return self._json_resp(200, {"ok": True, "stats": stats, "setup": setup_status})
 
             if path == "/api/admin/metrics/ai-health" and method == "GET":
                 self._require_perm(actor, "monitoring.view")
@@ -1624,7 +1660,7 @@ class VuzBackendApp:
                             str(data.get("version", __version__)),
                             ver_code,
                             min_vc,
-                            str(data.get("apk_url", "https://github.com/vu451/VuzTool-v2.1/releases/latest/download/kim-vu-universal.apk")),
+                            str(data.get("apk_url", "https://github.com/vu451/VuzTool-v2.1/releases/latest")),
                             str(data.get("apk_sha256", "")),
                             str(data.get("termux_version", __version__)),
                             str(data.get("release_notes", "")),
@@ -1651,6 +1687,19 @@ class VuzBackendApp:
                         raise HttpError(404, f"OTA channel not found: {ch}", "NOT_FOUND")
                 self.db.audit(actor["username"], "ota.revoke", ch, f"paused={paused}", "ALERT" if paused else "INFO")
                 return self._json_resp(200, {"ok": True, "channel": ch, "is_paused": bool(paused)})
+
+            if path == "/api/admin/ota/import-manifest" and method == "POST":
+                self._require_perm(actor, "ota.manage")
+                data = self._parse_json(body)
+                return self._json_resp(200, self._import_ota_manifest(data, actor["username"]))
+
+            if path == "/api/admin/ota/verify-url" and method == "POST":
+                self._require_perm(actor, "ota.manage")
+                data = self._parse_json(body)
+                ch = str(data.get("channel", "Stable")).capitalize()
+                if ch not in ("Stable", "Beta", "Dev"):
+                    raise HttpError(400, "Invalid OTA channel", "BAD_CHANNEL")
+                return self._json_resp(200, self._verify_ota_release_url(ch, actor["username"]))
 
             if path == "/api/admin/2fa/setup" and method == "POST":
                 secret = generate_totp_secret()
@@ -1981,3 +2030,139 @@ class VuzBackendApp:
                 for r in flags
             },
         }
+
+    def _import_ota_manifest(self, data: Dict[str, Any], actor_name: str) -> Dict[str, Any]:
+        ch = str(data.get("channel", "Stable")).strip().capitalize()
+        if ch not in ("Stable", "Beta", "Dev"):
+            raise HttpError(400, "Invalid OTA channel", "BAD_CHANNEL")
+        version_name = str(data.get("versionName") or data.get("version") or __version__).strip()
+        min_vc = max(1, int(data.get("minVersionCode", data.get("min_version_code", 1)) or 1))
+        ver_code = max(min_vc, int(data.get("versionCode", data.get("version_code", min_vc)) or min_vc))
+        apk_url = str(data.get("apkUrl") or data.get("apk_url") or "").strip()
+        if not apk_url:
+            assets = data.get("assets") or {}
+            if isinstance(assets, dict):
+                uni = assets.get("universal") or assets.get("arm64-v8a") or (next(iter(assets.values())) if assets else None)
+                if isinstance(uni, dict):
+                    apk_url = str(uni.get("url") or "").strip()
+        if not apk_url or not (
+            apk_url.startswith("https://")
+            or apk_url.startswith("http://127.0.0.1")
+            or apk_url.startswith("http://localhost")
+        ):
+            raise HttpError(400, "Manifest apkUrl must be HTTPS (or localhost in tests)", "INVALID_OTA_URL")
+        if "debug" in apk_url.lower() and apk_url.lower().endswith(".apk"):
+            raise HttpError(400, "Refusing to import a debug APK into OTA release manifest", "DEBUG_APK_FORBIDDEN")
+
+        raw_sha = str(data.get("sha256") or data.get("apk_sha256") or "").strip().replace(":", "").lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", raw_sha):
+            raise HttpError(400, "Manifest sha256 must be 64 lowercase hex characters", "INVALID_SHA256")
+
+        signer_sha = str(data.get("signerCertSha256") or data.get("signer_cert_sha256") or "").strip().replace(":", "").lower()
+        if signer_sha and not re.fullmatch(r"[0-9a-f]{64}", signer_sha):
+            raise HttpError(400, "signerCertSha256 must be 64 hex characters", "INVALID_SIGNER_SHA256")
+
+        size_bytes = max(0, int(data.get("sizeBytes", data.get("size_bytes", 0)) or 0))
+        min_sdk = max(21, int(data.get("minSdk", data.get("min_sdk", 26)) or 26))
+        mandatory = 1 if data.get("mandatory") else 0
+        rollout_pct = min(100, max(0, int(data.get("rolloutPct", data.get("rollout_pct", 100)) or 100)))
+        notes = str(data.get("releaseNotesVi") or data.get("releaseNotes") or data.get("release_notes") or "").strip()
+        manifest_str = json.dumps(data, ensure_ascii=False)
+        ts = now_ms()
+
+        with self.db.connect() as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO ota_releases(
+                    channel, version, version_code, min_version_code, apk_url, apk_sha256,
+                    termux_version, release_notes, is_paused, rollout_pct, is_mandatory,
+                    signer_cert_sha256, size_bytes, min_sdk, manifest_json,
+                    last_verified_at, last_verify_ok, last_verify_detail, published_at, published_by
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 0, 0, '', ?, ?)""",
+                (
+                    ch,
+                    version_name,
+                    ver_code,
+                    min_vc,
+                    apk_url,
+                    raw_sha,
+                    version_name,
+                    notes,
+                    rollout_pct,
+                    mandatory,
+                    signer_sha,
+                    size_bytes,
+                    min_sdk,
+                    manifest_str,
+                    ts,
+                    actor_name,
+                ),
+            )
+        self.db.audit(actor_name, "ota.import_manifest", ch, f"ver={version_name},vc={ver_code},sha={raw_sha[:12]}", "INFO")
+        return {
+            "ok": True,
+            "channel": ch,
+            "version": version_name,
+            "version_code": ver_code,
+            "apk_url": apk_url,
+            "apk_sha256": raw_sha,
+            "signer_cert_sha256": signer_sha,
+            "size_bytes": size_bytes,
+            "min_sdk": min_sdk,
+        }
+
+    def _verify_ota_release_url(self, channel: str, actor_name: str) -> Dict[str, Any]:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM ota_releases WHERE channel=?", (channel,)).fetchone()
+        if row is None:
+            raise HttpError(404, f"OTA channel not found: {channel}", "NOT_FOUND")
+        rdict = dict(row)
+        url = str(rdict.get("apk_url") or "").strip()
+        exp_sha = str(rdict.get("apk_sha256") or "").strip().replace(":", "").lower()
+        exp_size = int(rdict.get("size_bytes") or 0)
+        ts = now_ms()
+        ok = False
+        detail = ""
+        got_sha = ""
+        got_size = 0
+        try:
+            if not (url.startswith("https://") or url.startswith("http://127.0.0.1") or url.startswith("http://localhost")):
+                raise ValueError("Unsupported non-HTTPS URL")
+            req = urllib.request.Request(url, headers={"User-Agent": "VuzBackend-OTA-Verifier/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"HTTP {resp.status}")
+                h = hashlib.sha256()
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+                    got_size += len(chunk)
+                    if got_size > 250 * 1024 * 1024:
+                        raise RuntimeError("Artifact exceeds 250 MB safety limit")
+                got_sha = h.hexdigest().lower()
+            if exp_size > 0 and got_size != exp_size:
+                detail = f"Size mismatch: expected {exp_size} bytes, got {got_size} bytes"
+            elif re.fullmatch(r"[0-9a-f]{64}", exp_sha) and got_sha != exp_sha:
+                detail = f"SHA-256 mismatch: expected {exp_sha[:12]}..., got {got_sha[:12]}..."
+            else:
+                ok = True
+                detail = f"Verified HTTP 200 ({got_size} bytes, sha256={got_sha[:12]}...)"
+        except Exception as exc:
+            detail = f"Verify failed: {exc}"
+
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE ota_releases SET last_verified_at=?, last_verify_ok=?, last_verify_detail=? WHERE channel=?",
+                (ts, 1 if ok else 0, detail[:300], channel),
+            )
+        self.db.audit(actor_name, "ota.verify_url", channel, f"ok={ok}; {detail[:180]}", "INFO" if ok else "WARN")
+        return {
+            "ok": ok,
+            "channel": channel,
+            "verified_at": ts,
+            "detail": detail,
+            "actual_sha256": got_sha,
+            "actual_size_bytes": got_size,
+        }
+

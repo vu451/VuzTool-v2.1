@@ -24,6 +24,7 @@ data class UpdateManifest(
   val apkUrl: String,
   val sizeBytes: Long,
   val minSdk: Int,
+  val signerCertSha256: String = "",
 )
 
 object VersionComparator {
@@ -94,7 +95,8 @@ object VersionComparator {
     val versionCode = obj.optLong("versionCode", 0L)
       .takeIf { it > 0L } ?: obj.optLong("version_code", 0L)
     val versionName = obj.optCleanString("versionName")
-      .ifBlank { obj.optCleanString("version_name", "1.0.0") }
+      .ifBlank { obj.optCleanString("version_name") }
+      .ifBlank { obj.optCleanString("version", "1.0.0") }
     val mandatory = obj.optBoolean("mandatory", false) || obj.optInt("mandatory", 0) == 1
     val minVersionCode = obj.optLong("minVersionCode", 1L)
       .takeIf { it > 0L } ?: obj.optLong("min_version_code", 1L)
@@ -107,7 +109,12 @@ object VersionComparator {
         .ifBlank { notesVi },
     )
     var apkUrl = obj.optCleanString("apkUrl").ifBlank { obj.optCleanString("apk_url") }
-    var sha256 = obj.optCleanString("sha256").ifBlank { obj.optCleanString("apk_sha256") }.lowercase()
+    var sha256 = com.example.tools.HashVerifier.normalizeSha256(
+      obj.optCleanString("sha256").ifBlank { obj.optCleanString("apk_sha256") },
+    )
+    var signerCertSha256 = com.example.tools.HashVerifier.normalizeSha256(
+      obj.optCleanString("signerCertSha256").ifBlank { obj.optCleanString("signer_cert_sha256") },
+    )
     var sizeBytes = obj.optLong("sizeBytes", 0L).takeIf { it > 0L } ?: obj.optLong("size_bytes", 0L)
     val minSdk = obj.optInt("minSdk", 26).takeIf { it > 0 } ?: 26
 
@@ -124,7 +131,12 @@ object VersionComparator {
       }
       if (matchedAsset != null) {
         apkUrl = matchedAsset.optCleanString("url", apkUrl)
-        sha256 = matchedAsset.optCleanString("sha256", sha256).lowercase()
+        val aSha = com.example.tools.HashVerifier.normalizeSha256(matchedAsset.optCleanString("sha256"))
+        if (aSha.isNotBlank()) sha256 = aSha
+        val aSigner = com.example.tools.HashVerifier.normalizeSha256(
+          matchedAsset.optCleanString("signerCertSha256").ifBlank { matchedAsset.optCleanString("signer_cert_sha256") },
+        )
+        if (aSigner.isNotBlank()) signerCertSha256 = aSigner
         val aSize = matchedAsset.optLong("sizeBytes", 0L)
         if (aSize > 0L) sizeBytes = aSize
       }
@@ -141,6 +153,7 @@ object VersionComparator {
       apkUrl = apkUrl,
       sizeBytes = sizeBytes.coerceAtLeast(0L),
       minSdk = minSdk,
+      signerCertSha256 = signerCertSha256,
     )
   }.getOrNull()
 
@@ -156,7 +169,9 @@ object VersionComparator {
         if (!name.endsWith(".apk", ignoreCase = true)) continue
         val url = a.optCleanString("browser_download_url")
         if (url.isBlank()) continue
-        val sha = a.optCleanString("digest").removePrefix("sha256:").lowercase()
+        val sha = com.example.tools.HashVerifier.normalizeSha256(
+          a.optCleanString("digest").removePrefix("sha256:"),
+        )
         val size = a.optLong("size", 0L).coerceAtLeast(0L)
         add(SelectedApkAsset(name = name, downloadUrl = url, sha256 = sha, sizeBytes = size))
       }
@@ -166,9 +181,9 @@ object VersionComparator {
     fun score(asset: SelectedApkAsset): Int {
       val lname = asset.name.lowercase()
       var s = 0
-      // Prefer release APKs over debug APKs
+      // Prefer signed release APKs over debug APKs
       if ("release" in lname && "unsigned" !in lname) s += 1000
-      else if ("debug" in lname) s -= 200
+      else if ("debug" in lname) s -= 2000
       // ABI priority
       var abiMatched = false
       supportedAbis.forEachIndexed { idx, abi ->
@@ -189,12 +204,14 @@ object VersionComparator {
     val lines = rawSums.lineSequence()
     for (line in lines) {
       val trimmed = line.trim()
-      if (trimmed.isEmpty()) continue
+      if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
       val parts = trimmed.split(Regex("\\s+"), limit = 2)
       if (parts.size == 2) {
-        val hash = parts[0].trim().lowercase()
+        val hash = com.example.tools.HashVerifier.normalizeSha256(parts[0])
         val file = parts[1].trim().removePrefix("*").substringAfterLast('/')
-        if (file.equals(targetFileName, ignoreCase = true) && hash.matches(Regex("[0-9a-f]{64}"))) {
+        if (file.equals(targetFileName, ignoreCase = true) &&
+          com.example.tools.HashVerifier.isValidSha256Hex(hash)
+        ) {
           return hash
         }
       }

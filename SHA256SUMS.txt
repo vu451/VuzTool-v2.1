@@ -1,1 +1,2 @@
-a8e64d6ba87e46bdc76f9221d17839f1f44863857fe04dff0a7f2350ddca2bd1  app/build/outputs/apk/debug/app-debug.apk
+# Checksums for official Vz Tool Release APKs are generated during CI release signing
+# and published in SHA256SUMS.txt alongside release-manifest.json on GitHub Releases.

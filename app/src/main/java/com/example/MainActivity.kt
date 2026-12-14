@@ -65,6 +65,7 @@ import com.example.tools.SharedPayload
 import com.example.tools.ToolDefinitions
 import com.example.ui.PersonalSyncViewModel
 import com.example.ui.VuzViewModel
+import com.example.ui.components.ApkCheckerDialog
 import com.example.ui.components.AppTopBar
 import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.CommandPaletteActions
@@ -243,6 +244,8 @@ fun VuzToolApp(
   val backendUsername by vm.backendUsername.collectAsStateWithLifecycle()
   val licenseSyncing by vm.licenseSyncing.collectAsStateWithLifecycle()
   val appMode = settings.appMode
+  var apkCheckerExpectedSha by remember { mutableStateOf<String?>(null) }
+  var showSetupCenterSheet by remember { mutableStateOf(false) }
 
   val lifecycleOwner = LocalLifecycleOwner.current
   DisposableEffect(lifecycleOwner) {
@@ -688,6 +691,7 @@ fun VuzToolApp(
                     currentDest = MainDestination.AI
                   },
                   onAuditBridgeCommand = vm::auditBridgeCommand,
+                  onOpenSetupCenter = { showSetupCenterSheet = true },
                 )
 
                 MainDestination.PERSONAL -> PersonalScreen(
@@ -898,6 +902,7 @@ fun VuzToolApp(
                     onSwitchToLocalAuth = { vm.leaveGuestToAuth() },
                     onNavigateSettings = { currentDest = MainDestination.SETTINGS },
                     onNavigateLicenses = { currentDest = MainDestination.LICENSES },
+                    onOpenSetupCenter = { showSetupCenterSheet = true },
                   )
                 }
 
@@ -1000,6 +1005,7 @@ fun VuzToolApp(
                   onSetAppLockTimeout = vm::setAppLockTimeout,
                   onSignOutGoogle = { syncVm.signOutGoogle(context) },
                   onLogout = vm::logout,
+                  onOpenSetupCenter = { showSetupCenterSheet = true },
                 )
               }
             }
@@ -1153,7 +1159,16 @@ fun VuzToolApp(
       onCancelDownload = vm::cancelOtaDownload,
       onDismissLater = vm::dismissUpdateDialog,
       onOpenMigrationWizard = vm::openSignatureMigrationWizard,
+      onOpenApkChecker = { expectedSha -> apkCheckerExpectedSha = expectedSha },
       onDismissFailure = vm::dismissOtaFailure,
+    )
+  }
+
+  apkCheckerExpectedSha?.let { defaultSha ->
+    ApkCheckerDialog(
+      language = language,
+      defaultExpectedSha = defaultSha,
+      onDismiss = { apkCheckerExpectedSha = null },
     )
   }
 
@@ -1445,6 +1460,25 @@ fun VuzToolApp(
       otaSignerSha = mismatch?.otaSignerSha256.orEmpty(),
       onExportEncryptedBackup = vm::exportBackup,
       onDismiss = vm::dismissSignatureMigrationWizard,
+    )
+  }
+
+  if (showSetupCenterSheet) {
+    SetupCenterSheet(
+      language = language,
+      appMode = appMode,
+      settings = settings,
+      networkStatus = networkStatus,
+      backendProbe = backendProbe,
+      hasGoogleSignIn = firebaseUser != null,
+      onDismiss = { showSetupCenterSheet = false },
+      onNavigateSettings = { currentDest = MainDestination.SETTINGS },
+      onOpenDevTab = { studioTab ->
+        pendingStudioTab = studioTab
+        currentDest = MainDestination.DEV_STUDIO
+      },
+      onShowBanner = vm::postBanner,
+      onAuditAction = vm::auditBridgeCommand,
     )
   }
 }

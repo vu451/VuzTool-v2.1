@@ -29,9 +29,12 @@ jobs:
       - name: Prepare Android debug & release keystores
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -f debug.keystore.base64 ]; then
@@ -41,7 +44,7 @@ jobs:
             echo "Using DEBUG_KEYSTORE_BASE64 GitHub secret"
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n\t ' | base64 -d > debug.keystore
           elif [ ! -f debug.keystore ]; then
-            echo "Generating temporary debug.keystore"
+            echo "Generating temporary debug.keystore for debug unit verification"
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -52,34 +55,45 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-          keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:" || true
 
-          REL_B64="${KEYSTORE_BASE64:-$RELEASE_KEYSTORE_BASE64}"
+          REL_B64="${RELEASE_KEYSTORE_BASE64:-$KEYSTORE_BASE64}"
+          EFF_STORE_PW="${RELEASE_STORE_PASSWORD:-$STORE_PASSWORD}"
+          EFF_KEY_PW="${RELEASE_KEY_PASSWORD:-$KEY_PASSWORD}"
+          EFF_ALIAS="${RELEASE_KEY_ALIAS:-upload}"
+
           if [ -n "$REL_B64" ]; then
-            echo "Release secret lengths -> KEYSTORE_BASE64:${#REL_B64}, STORE_PASSWORD:${#STORE_PASSWORD}, KEY_PASSWORD:${#KEY_PASSWORD}"
             python3 .github/scripts/decode_keystore.py
 
-            if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
-              echo "::error::STORE_PASSWORD or KEY_PASSWORD GitHub Secret is missing while KEYSTORE_BASE64 is set."
+            if [ -z "$EFF_STORE_PW" ] || [ -z "$EFF_KEY_PW" ]; then
+              echo "::error::RELEASE_STORE_PASSWORD or RELEASE_KEY_PASSWORD secret is missing while RELEASE_KEYSTORE_BASE64 is configured."
               exit 1
             fi
 
-            if ! KEYTOOL_OUT=$(keytool -list -keystore my-upload-key.jks -storepass:env STORE_PASSWORD 2>&1); then
-              echo "::error::Could not open my-upload-key.jks with STORE_PASSWORD. Details: $KEYTOOL_OUT"
+            export EFF_STORE_PW
+            if ! KEYTOOL_OUT=$(keytool -list -v -keystore my-upload-key.jks -storepass:env EFF_STORE_PW 2>&1); then
+              echo "::error::Could not open my-upload-key.jks with RELEASE_STORE_PASSWORD."
               exit 1
             fi
 
-            if ! printf '%s\n' "$KEYTOOL_OUT" | grep -qiE '^upload,'; then
-              echo "::error::Keystore opened successfully, but alias 'upload' was not found. Recreate keystore with '-alias upload'. Available entries:"
-              printf '%s\n' "$KEYTOOL_OUT"
+            if ! printf '%s\n' "$KEYTOOL_OUT" | grep -qiE "Alias name:\s*$EFF_ALIAS"; then
+              echo "::error::Keystore alias '$EFF_ALIAS' not found in my-upload-key.jks."
               exit 1
             fi
 
+            SIGNER_SHA256=$(printf '%s\n' "$KEYTOOL_OUT" | awk '/SHA256:/ {gsub(/:/, "", $2); print tolower($2); exit}')
+            echo "STORE_PASSWORD=$EFF_STORE_PW" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$EFF_KEY_PW" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_ALIAS=$EFF_ALIAS" >> "$GITHUB_ENV"
+            echo "SIGNER_CERT_SHA256=$SIGNER_SHA256" >> "$GITHUB_ENV"
             echo "HAS_RELEASE_KEYSTORE=true" >> "$GITHUB_ENV"
-            echo "Verified release keystore my-upload-key.jks (alias: upload)"
+            echo "Verified release keystore (alias: $EFF_ALIAS, cert sha256: ${SIGNER_SHA256:0:12}...)"
           else
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+              echo "::error::RELEASE_KEYSTORE_BASE64 secret is missing. Release builds refuse to fall back to a debug keystore."
+              exit 1
+            fi
             echo "HAS_RELEASE_KEYSTORE=false" >> "$GITHUB_ENV"
-            echo "NOTICE: KEYSTORE_BASE64 not set; Release APK step will fall back to Debug APK."
+            echo "NOTICE: RELEASE_KEYSTORE_BASE64 not set on branch push; running debug tests only (no GitHub Release will be published)."
           fi
 
       - name: Accept Android SDK licenses
@@ -125,17 +139,17 @@ jobs:
             -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
             -Pkotlin.compiler.execution.strategy=in-process
 
-      - name: Run Backend & Version Sync Tests
+      - name: Run Backend, Termux, Version Sync & Manifest Self-Tests
         run: |
           python3 .github/scripts/verify_version_sync.py
+          python3 .github/scripts/release_manifest_tool.py --self-test
           python3 -m unittest discover -s vuz-backend/tests -v
           python3 -m unittest discover -s vuz-tool-termux/tests -v
 
-      - name: Build Signed Release APKs & App Bundle (when KEYSTORE_BASE64 is configured)
+      - name: Build Signed Release APKs & App Bundle
         if: env.HAS_RELEASE_KEYSTORE == 'true'
         env:
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          RELEASE_SIGNER_CERT_SHA256: ${{ secrets.RELEASE_SIGNER_CERT_SHA256 }}
         run: |
           GRADLE_CMD="gradle"
           if [ -x ./gradlew ]; then
@@ -161,16 +175,28 @@ jobs:
 
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           APKSIGNER=$(ls -1 "$SDK_DIR"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
-            for apk in app/build/outputs/apk/release/*.apk; do
-              echo "Verifying APK signature: $apk"
-              "$APKSIGNER" verify --print-certs "$apk"
-            done
-          else
-            echo "WARNING: apksigner not found in $SDK_DIR/build-tools"
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in $SDK_DIR/build-tools"
+            exit 1
           fi
+          PIN_CLEAN=$(printf '%s' "${RELEASE_SIGNER_CERT_SHA256}" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          for apk in app/build/outputs/apk/release/*.apk; do
+            echo "Verifying signed APK: $apk"
+            CERT_OUT=$("$APKSIGNER" verify --print-certs "$apk")
+            printf '%s\n' "$CERT_OUT"
+            ACTUAL_CERT=$(printf '%s\n' "$CERT_OUT" | awk '/SHA-256 digest:/ {print tolower($NF); exit}')
+            if [ -z "$ACTUAL_CERT" ]; then
+              echo "::error::Could not extract SHA-256 certificate digest from $apk"
+              exit 1
+            fi
+            if [ -n "$PIN_CLEAN" ] && [ "$ACTUAL_CERT" != "$PIN_CLEAN" ]; then
+              echo "::error::Signer cert mismatch for $apk: expected pinned $PIN_CLEAN, got $ACTUAL_CERT"
+              exit 1
+            fi
+            echo "SIGNER_CERT_SHA256=$ACTUAL_CERT" >> "$GITHUB_ENV"
+          done
 
-      - name: Build Debug APKs (CI Verification)
+      - name: Build Debug APKs (CI Verification Only)
         run: |
           GRADLE_CMD="gradle"
           if [ -x ./gradlew ]; then
@@ -184,134 +210,103 @@ jobs:
             -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
             -Pkotlin.compiler.execution.strategy=in-process
 
-      - name: Collect APKs, Generate update.json, Changelog & SHA256SUMS.txt
+      - name: Package Signed Release Manifest & Checksums
+        if: env.HAS_RELEASE_KEYSTORE == 'true'
         env:
-          RUN_NUMBER: ${{ github.run_number }}
           REPO_SLUG: ${{ github.repository }}
-          HAS_REL: ${{ env.HAS_RELEASE_KEYSTORE }}
         run: |
-          mkdir -p release_assets gh_release_assets
-          if ls app/build/outputs/apk/release/*.apk 1>/dev/null 2>&1; then
-            cp app/build/outputs/apk/release/*.apk release_assets/
-            cp app/build/outputs/apk/release/*.apk gh_release_assets/
-          fi
+          mkdir -p gh_release_assets release_assets
+          cp app/build/outputs/apk/release/*.apk gh_release_assets/
+          cp app/build/outputs/apk/release/*.apk release_assets/
           if ls app/build/outputs/bundle/release/*.aab 1>/dev/null 2>&1; then
             cp app/build/outputs/bundle/release/*.aab release_assets/
           fi
           if [ -f app/build/outputs/mapping/release/mapping.txt ]; then
             cp app/build/outputs/mapping/release/mapping.txt release_assets/mapping.txt
           fi
-          if ls app/build/outputs/apk/debug/*.apk 1>/dev/null 2>&1; then
-            cp app/build/outputs/apk/debug/*.apk release_assets/
-            if [ "$HAS_REL" != "true" ]; then
-              cp app/build/outputs/apk/debug/*.apk gh_release_assets/
-            fi
+
+          VER_NAME=$(awk -F= '/^\s*VUZ_VERSION_NAME/{gsub(/[ \t\r]/,"",$2); print $2}' gradle.properties)
+          BASE_CODE=$(awk -F= '/^\s*VUZ_VERSION_CODE/{gsub(/[ \t\r]/,"",$2); print $2}' gradle.properties)
+          VER_NAME="${VER_NAME:-3.0.0}"
+          BASE_CODE="${BASE_CODE:-5}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+          else
+            TAG_NAME="v${VER_NAME}"
           fi
-          (cd gh_release_assets && sha256sum *.apk > ../SHA256SUMS.txt)
-          cp SHA256SUMS.txt release_assets/SHA256SUMS.txt
-          cp SHA256SUMS.txt gh_release_assets/SHA256SUMS.txt
 
           PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
-          if [ -n "$PREV_TAG" ]; then
+          if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "$TAG_NAME" ]; then
             RAW_LOG=$(git log "${PREV_TAG}..HEAD" --pretty=format:"- %s" -n 12 2>/dev/null || true)
           else
             RAW_LOG=$(git log -n 8 --pretty=format:"- %s" 2>/dev/null || true)
           fi
           if [ -z "$RAW_LOG" ]; then
-            RAW_LOG="- Cải thiện hiệu năng, sửa lỗi OTA & tăng cường bảo mật."
+            RAW_LOG="- Signed Release v${VER_NAME} (Build ${BASE_CODE})."
           fi
-          export RELEASE_LOG="$RAW_LOG"
+          printf '### Vz Tool %s (Build %s)\n\n%s\n' "$TAG_NAME" "$BASE_CODE" "$RAW_LOG" > release_notes_gen.md
 
-          python3 - <<'PY'
-          import hashlib, json, os, pathlib, re
+          python3 .github/scripts/release_manifest_tool.py \
+            --generate-dir gh_release_assets \
+            --out-manifest gh_release_assets/release-manifest.json \
+            --out-update-json gh_release_assets/update.json \
+            --out-sums gh_release_assets/SHA256SUMS.txt \
+            --version-name "$VER_NAME" \
+            --version-code "$BASE_CODE" \
+            --channel Stable \
+            --repo "$REPO_SLUG" \
+            --tag "$TAG_NAME" \
+            --signer-sha256 "${SIGNER_CERT_SHA256}" \
+            --git-sha "${GITHUB_SHA}" \
+            --notes-file release_notes_gen.md
 
-          props = pathlib.Path("gradle.properties").read_text(encoding="utf-8")
-          ver_match = re.search(r"^\s*VUZ_VERSION_NAME\s*=\s*([^\s#]+)", props, re.MULTILINE)
-          code_match = re.search(r"^\s*VUZ_VERSION_CODE\s*=\s*(\d+)", props, re.MULTILINE)
-          ver_name = ver_match.group(1).strip() if ver_match else "3.0.0"
-          base_code = int(code_match.group(1)) if code_match else 5
-          run_no = int(os.environ.get("RUN_NUMBER") or str(base_code))
-          version_code = max(run_no, base_code)
-          tag = f"v{ver_name}-{version_code}"
-          repo = os.environ.get("REPO_SLUG") or "vu451/VuzTool-v2.1"
-          log_text = os.environ.get("RELEASE_LOG", "").strip()
-          if not log_text:
-              log_text = "- Cải thiện hiệu năng và sửa lỗi OTA."
+          cp gh_release_assets/release-manifest.json release_assets/
+          cp gh_release_assets/update.json release_assets/
+          cp gh_release_assets/SHA256SUMS.txt release_assets/
 
-          gh_dir = pathlib.Path("gh_release_assets")
-          apks = sorted(gh_dir.glob("*.apk"))
-          assets_map = {}
-          default_asset = None
+          echo "VUZ_RELEASE_TAG=$TAG_NAME" >> "$GITHUB_ENV"
+          echo "VUZ_VERSION_NAME=$VER_NAME" >> "$GITHUB_ENV"
+          echo "VUZ_BUILD_CODE=$BASE_CODE" >> "$GITHUB_ENV"
+          cat gh_release_assets/SHA256SUMS.txt
 
-          for apk in apks:
-              h = hashlib.sha256(apk.read_bytes()).hexdigest()
-              sz = apk.stat().st_size
-              url = f"https://github.com/{repo}/releases/download/{tag}/{apk.name}"
-              entry = {"name": apk.name, "url": url, "sha256": h, "sizeBytes": sz}
-              lname = apk.name.lower()
-              if "arm64-v8a" in lname:
-                  assets_map["arm64-v8a"] = entry
-              elif "armeabi-v7a" in lname:
-                  assets_map["armeabi-v7a"] = entry
-              elif "x86_64" in lname:
-                  assets_map["x86_64"] = entry
-              elif "universal" in lname:
-                  assets_map["universal"] = entry
-              if default_asset is None and ("universal" in lname or "arm64-v8a" in lname):
-                  default_asset = entry
-
-          if default_asset is None and apks:
-              apk = apks[0]
-              default_asset = {
-                  "name": apk.name,
-                  "url": f"https://github.com/{repo}/releases/download/{tag}/{apk.name}",
-                  "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
-                  "sizeBytes": apk.stat().st_size,
-              }
-
-          notes_vi = f"Phiên bản {ver_name} (Build {version_code})\n{log_text}"
-          notes_en = f"Release {ver_name} (Build {version_code})\n{log_text}"
-          manifest = {
-              "versionCode": version_code,
-              "versionName": f"{ver_name}-{version_code}",
-              "mandatory": False,
-              "minVersionCode": base_code,
-              "releaseNotesVi": notes_vi,
-              "releaseNotesEn": notes_en,
-              "sha256": default_asset["sha256"] if default_asset else "",
-              "apkUrl": default_asset["url"] if default_asset else "",
-              "sizeBytes": default_asset["sizeBytes"] if default_asset else 0,
-              "minSdk": 26,
-              "assets": assets_map,
-          }
-          payload = json.dumps(manifest, ensure_ascii=False, indent=2)
-          pathlib.Path("gh_release_assets/update.json").write_text(payload, encoding="utf-8")
-          pathlib.Path("release_assets/update.json").write_text(payload, encoding="utf-8")
-          pathlib.Path("release_notes_gen.md").write_text(f"### Vz Tool {tag}\n\n{log_text}\n", encoding="utf-8")
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as gf:
-              gf.write(f"VUZ_RELEASE_TAG={tag}\n")
-              gf.write(f"VUZ_VERSION_NAME={ver_name}\n")
-              gf.write(f"VUZ_BUILD_CODE={version_code}\n")
-          print("Generated update.json for", tag, "assets:", list(assets_map.keys()))
-          PY
-          cat SHA256SUMS.txt
-
-      - name: Upload Build Artifacts (APKs, AAB, update.json)
+      - name: Upload Build Artifacts (Signed Release Only)
+        if: env.HAS_RELEASE_KEYSTORE == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: vz-tool-apks
+          name: vz-tool-release-artifacts
           path: release_assets/*
 
       - name: Publish GitHub Release
+        if: env.HAS_RELEASE_KEYSTORE == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.VUZ_RELEASE_TAG }}
-          name: Vz Tool v${{ env.VUZ_VERSION_NAME }} (Build ${{ env.VUZ_BUILD_CODE }})
+          name: Vz Tool v${{ env.VUZ_VERSION_NAME }}
           body_path: release_notes_gen.md
           draft: false
           prerelease: false
           make_latest: true
           files: |
             gh_release_assets/*.apk
+            gh_release_assets/release-manifest.json
             gh_release_assets/update.json
             gh_release_assets/SHA256SUMS.txt
+
+      - name: Verify Published Release URLs & Sync Backend OTA
+        if: env.HAS_RELEASE_KEYSTORE == 'true'
+        env:
+          VUZ_BACKEND_URL: ${{ secrets.VUZ_BACKEND_URL }}
+          VUZ_CI_OTA_TOKEN: ${{ secrets.VUZ_CI_OTA_TOKEN }}
+        run: |
+          python3 .github/scripts/release_manifest_tool.py --verify-urls gh_release_assets/release-manifest.json
+          if [ -n "$VUZ_BACKEND_URL" ] && [ -n "$VUZ_CI_OTA_TOKEN" ]; then
+            python3 - <<'PY'
+          import json, os, pathlib
+          import sys
+          sys.path.insert(0, ".github/scripts")
+          from release_manifest_tool import push_manifest_to_backend
+          m = json.loads(pathlib.Path("gh_release_assets/release-manifest.json").read_text(encoding="utf-8"))
+          res = push_manifest_to_backend(m, os.environ["VUZ_BACKEND_URL"], os.environ["VUZ_CI_OTA_TOKEN"])
+          print("Backend OTA synced:", res)
+          PY
+          fi

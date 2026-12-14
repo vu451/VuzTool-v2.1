@@ -54,6 +54,7 @@ fun ProfileScreen(
   onSwitchToLocalAuth: () -> Unit,
   onNavigateSettings: () -> Unit,
   onNavigateLicenses: () -> Unit,
+  onOpenSetupCenter: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val fmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
@@ -279,13 +280,23 @@ fun ProfileScreen(
     }
 
     item {
-      OutlinedButton(
-        onClick = onNavigateSettings,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-      ) {
-        Icon(Icons.Filled.Settings, contentDescription = null)
-        Spacer(Modifier.width(8.dp))
-        Text(VuzStrings.t(language, "Cài đặt & Sao lưu", "Settings & Backup"))
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+          onClick = onOpenSetupCenter,
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("profile_setup_center_button"),
+        ) {
+          Icon(Icons.Filled.VerifiedUser, contentDescription = null)
+          Spacer(Modifier.width(8.dp))
+          Text(VuzStrings.t(language, "Trung tâm Thiết lập & Kiểm tra", "Setup & Diagnostics Center"))
+        }
+        OutlinedButton(
+          onClick = onNavigateSettings,
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("profile_settings_button"),
+        ) {
+          Icon(Icons.Filled.Settings, contentDescription = null)
+          Spacer(Modifier.width(8.dp))
+          Text(VuzStrings.t(language, "Cài đặt & Sao lưu", "Settings & Backup"))
+        }
       }
     }
   }

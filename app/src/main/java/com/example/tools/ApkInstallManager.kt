@@ -128,8 +128,15 @@ object ApkInstallManager {
     return md.digest().joinToString("") { "%02x".format(it) }
   }
 
+  data class ApkArchiveDetails(
+    val packageName: String,
+    val signerCertSha256: String,
+    val versionName: String = "",
+    val versionCode: Long = 0L,
+  )
+
   @Suppress("DEPRECATION")
-  fun extractApkSignerSha256(pm: PackageManager, apkFile: File): Pair<String, String> {
+  fun extractApkDetails(pm: PackageManager, apkFile: File): ApkArchiveDetails {
     val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
       PackageManager.GET_SIGNING_CERTIFICATES
     } else {
@@ -141,6 +148,8 @@ object ApkInstallManager {
       pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
     }
     val pkgName = pkgInfo?.packageName.orEmpty()
+    val versionName = pkgInfo?.versionName.orEmpty()
+    val versionCode = pkgInfo?.let { androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(it) } ?: 0L
     val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
       pkgInfo?.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
     } else {
@@ -149,7 +158,18 @@ object ApkInstallManager {
     val certSha = if (certBytes != null) {
       MessageDigest.getInstance("SHA-256").digest(certBytes).joinToString("") { "%02x".format(it) }
     } else ""
-    return pkgName to certSha
+    return ApkArchiveDetails(
+      packageName = pkgName,
+      signerCertSha256 = certSha,
+      versionName = versionName,
+      versionCode = versionCode,
+    )
+  }
+
+  @Suppress("DEPRECATION")
+  fun extractApkSignerSha256(pm: PackageManager, apkFile: File): Pair<String, String> {
+    val details = extractApkDetails(pm, apkFile)
+    return details.packageName to details.signerCertSha256
   }
 
   @Suppress("DEPRECATION")
@@ -179,35 +199,77 @@ object ApkInstallManager {
     val ok: Boolean,
     val reason: String,
     val mismatchDetected: Boolean = false,
+    val downgradeDetected: Boolean = false,
     val runningSignerSha256: String = "",
     val otaSignerSha256: String = "",
+    val apkVersionCode: Long = 0L,
+    val runningVersionCode: Long = 0L,
   )
 
-  fun checkOtaSignature(context: Context, otaApkFile: File): OtaSignatureCheck {
-    if (!otaApkFile.exists()) return OtaSignatureCheck(false, "Không tìm thấy tệp APK OTA.")
-    val (pkgName, apkCertSha) = extractApkSignerSha256(context.packageManager, otaApkFile)
+  fun checkOtaSignature(
+    context: Context,
+    otaApkFile: File,
+    expectedSignerSha256: String = "",
+  ): OtaSignatureCheck {
+    if (!otaApkFile.exists()) return OtaSignatureCheck(false, "[VZ-3006] Không tìm thấy tệp APK OTA.")
+    val details = extractApkDetails(context.packageManager, otaApkFile)
+    val pkgName = details.packageName
+    val apkCertSha = HashVerifier.normalizeSha256(details.signerCertSha256)
+    val runningVersionCode = com.example.data.remote.VersionComparator.getRunningVersionCode(context)
+
     if (pkgName.isNotBlank() && pkgName != context.packageName) {
       return OtaSignatureCheck(
         ok = false,
-        reason = "Package name APK OTA ($pkgName) không khớp ứng dụng hiện tại (${context.packageName}).",
+        reason = "[VZ-3003] Package name APK OTA ($pkgName) không khớp ứng dụng hiện tại (${context.packageName}).",
+        apkVersionCode = details.versionCode,
+        runningVersionCode = runningVersionCode,
       )
     }
-    val runningCertSha = getRunningAppSignerSha256(context)
-    if (runningCertSha.isNotBlank() && apkCertSha.isNotBlank() && !runningCertSha.equals(apkCertSha, ignoreCase = true)) {
+    if (runningVersionCode > 0L && details.versionCode in 1L until runningVersionCode) {
       return OtaSignatureCheck(
         ok = false,
-        reason = "Chữ ký APK OTA không khớp chữ ký bản đang chạy. Bạn cần sao lưu dữ liệu, gỡ bản cũ rồi cài bản Release mới.",
+        reason = "[VZ-3004] Chặn hạ cấp phiên bản: APK OTA (code ${details.versionCode}) cũ hơn bản đang chạy (code $runningVersionCode).",
+        downgradeDetected = true,
+        apkVersionCode = details.versionCode,
+        runningVersionCode = runningVersionCode,
+      )
+    }
+    val normalizedExpected = HashVerifier.normalizeSha256(expectedSignerSha256)
+    val runningCertSha = HashVerifier.normalizeSha256(getRunningAppSignerSha256(context))
+    if (HashVerifier.isValidSha256Hex(normalizedExpected) &&
+      apkCertSha.isNotBlank() &&
+      !apkCertSha.equals(normalizedExpected, ignoreCase = true)
+    ) {
+      return OtaSignatureCheck(
+        ok = false,
+        reason = "[VZ-3003] Chứng chỉ ký APK OTA không khớp dấu vân tay release-manifest chính thức.",
         mismatchDetected = true,
         runningSignerSha256 = runningCertSha,
         otaSignerSha256 = apkCertSha,
+        apkVersionCode = details.versionCode,
+        runningVersionCode = runningVersionCode,
+      )
+    }
+    if (runningCertSha.isNotBlank() && apkCertSha.isNotBlank() && !runningCertSha.equals(apkCertSha, ignoreCase = true)) {
+      return OtaSignatureCheck(
+        ok = false,
+        reason = "[VZ-3003] Chữ ký APK OTA không khớp chữ ký bản đang chạy. Bạn cần sao lưu dữ liệu, gỡ bản cũ rồi cài bản Release mới.",
+        mismatchDetected = true,
+        runningSignerSha256 = runningCertSha,
+        otaSignerSha256 = apkCertSha,
+        apkVersionCode = details.versionCode,
+        runningVersionCode = runningVersionCode,
       )
     }
     return OtaSignatureCheck(
       ok = true,
       reason = "Chữ ký APK OTA hợp lệ.",
       mismatchDetected = false,
+      downgradeDetected = false,
       runningSignerSha256 = runningCertSha,
       otaSignerSha256 = apkCertSha,
+      apkVersionCode = details.versionCode,
+      runningVersionCode = runningVersionCode,
     )
   }
 
@@ -217,6 +279,98 @@ object ApkInstallManager {
   fun verifyOtaApkMatchesRunningAppSignature(context: Context, otaApkFile: File): Pair<Boolean, String> {
     val res = checkOtaSignature(context, otaApkFile)
     return res.ok to res.reason
+  }
+
+  data class ApkInspectionReport(
+    val ok: Boolean,
+    val fileName: String,
+    val sizeBytes: Long,
+    val sha256: String,
+    val packageName: String,
+    val versionName: String,
+    val versionCode: Long,
+    val signerCertSha256: String,
+    val runningSignerSha256: String,
+    val matchesRunningCert: Boolean?,
+    val expectedShaResolved: String,
+    val matchesExpectedSha: Boolean?,
+    val sha256sumCommand: String,
+    val error: String = "",
+  )
+
+  fun inspectUserPickedApk(
+    context: Context,
+    contentUri: Uri,
+    expectedShaRaw: String = "",
+    sha256SumsText: String = "",
+  ): ApkInspectionReport {
+    val cacheDir = File(context.cacheDir, "apk_checker").apply { mkdirs() }
+    val displayName = runCatching {
+      context.contentResolver.query(
+        contentUri,
+        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+        null,
+        null,
+        null,
+      )?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
+      }
+    }.getOrNull().orEmpty().replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "selected.apk" }
+    val tempFile = File(cacheDir, "inspect_${System.currentTimeMillis()}_$displayName")
+    return try {
+      context.contentResolver.openInputStream(contentUri)?.use { input ->
+        FileOutputStream(tempFile).use { output -> input.copyTo(output) }
+      } ?: error("Không đọc được tệp APK từ bộ nhớ.")
+      val sha256 = HashVerifier.computeFileSha256(tempFile)
+      val details = extractApkDetails(context.packageManager, tempFile)
+      val runningCert = HashVerifier.normalizeSha256(getRunningAppSignerSha256(context))
+      val certMatchesRunning = if (details.packageName == context.packageName &&
+        runningCert.isNotBlank() && details.signerCertSha256.isNotBlank()
+      ) {
+        runningCert.equals(details.signerCertSha256, ignoreCase = true)
+      } else null
+      val fromSums = if (sha256SumsText.isNotBlank()) {
+        com.example.data.remote.VersionComparator.parseSha256FromSumsText(sha256SumsText, displayName)
+      } else ""
+      val expectedResolved = HashVerifier.normalizeSha256(expectedShaRaw).ifBlank { fromSums }
+      val expectedMatch = if (HashVerifier.isValidSha256Hex(expectedResolved)) {
+        HashVerifier.verifySha256(sha256, expectedResolved)
+      } else null
+      ApkInspectionReport(
+        ok = true,
+        fileName = displayName,
+        sizeBytes = tempFile.length(),
+        sha256 = sha256,
+        packageName = details.packageName,
+        versionName = details.versionName,
+        versionCode = details.versionCode,
+        signerCertSha256 = details.signerCertSha256,
+        runningSignerSha256 = runningCert,
+        matchesRunningCert = certMatchesRunning,
+        expectedShaResolved = expectedResolved,
+        matchesExpectedSha = expectedMatch,
+        sha256sumCommand = "sha256sum \"$displayName\"",
+      )
+    } catch (t: Throwable) {
+      ApkInspectionReport(
+        ok = false,
+        fileName = displayName,
+        sizeBytes = 0L,
+        sha256 = "",
+        packageName = "",
+        versionName = "",
+        versionCode = 0L,
+        signerCertSha256 = "",
+        runningSignerSha256 = "",
+        matchesRunningCert = null,
+        expectedShaResolved = "",
+        matchesExpectedSha = null,
+        sha256sumCommand = "sha256sum \"$displayName\"",
+        error = t.message ?: "Không thể kiểm tra tệp APK.",
+      )
+    } finally {
+      runCatching { tempFile.delete() }
+    }
   }
 
   /**
@@ -327,7 +481,7 @@ object ApkInstallManager {
       params.setSize(apkFile.length())
       val sessionId = pi.createSession(params)
       pi.openSession(sessionId).use { session ->
-        session.openWrite("kimvu.apk", 0, apkFile.length()).use { out ->
+        session.openWrite("vztool.apk", 0, apkFile.length()).use { out ->
           FileInputStream(apkFile).use { input -> input.copyTo(out) }
           session.fsync(out)
         }

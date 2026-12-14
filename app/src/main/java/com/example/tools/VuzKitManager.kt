@@ -73,6 +73,24 @@ data class NineRouterStatus(
   val statusMessage: String,
 )
 
+data class NineRouterEndpointResult(
+  val label: String,
+  val method: String,
+  val path: String,
+  val statusCode: Int,
+  val ok: Boolean,
+  val latencyMs: Long,
+  val detail: String,
+)
+
+data class NineRouterDiagnosticReport(
+  val ok: Boolean,
+  val baseUrl: String,
+  val model: String,
+  val endpoints: List<NineRouterEndpointResult>,
+  val diagnosis: String,
+)
+
 data class LocalJobSummary(
   val jobId: String,
   val command: String,
@@ -212,6 +230,164 @@ object VuzKitManager {
         statusMessage = "Offline (127.0.0.1:20128)",
       )
     }
+  }
+
+  suspend fun testNineRouterEndpoints(
+    baseUrl: String = DEFAULT_NINE_ROUTER_BASE,
+    apiKey: String = "",
+    model: String = "auto-code",
+  ): NineRouterDiagnosticReport = withContext(Dispatchers.IO) {
+    val cleanBase = baseUrl.trim().trimEnd('/').ifEmpty { DEFAULT_NINE_ROUTER_BASE }
+    val targetBase = if (PrivilegeAndTermuxBridge.isLocalLoopbackUrl(cleanBase)) cleanBase else DEFAULT_NINE_ROUTER_BASE
+    val cleanKey = apiKey.trim()
+    val cleanModel = model.trim().ifEmpty { "auto-code" }
+    val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    val chatBody = JSONObject()
+      .put("model", cleanModel)
+      .put("max_tokens", 16)
+      .put("stream", false)
+      .put(
+        "messages",
+        org.json.JSONArray().put(
+          JSONObject().put("role", "user").put("content", "hi"),
+        ),
+      )
+      .toString()
+    val gemBody = JSONObject()
+      .put(
+        "contents",
+        org.json.JSONArray().put(
+          JSONObject()
+            .put("role", "user")
+            .put("parts", org.json.JSONArray().put(JSONObject().put("text", "hi"))),
+        ),
+      )
+      .toString()
+
+    data class Spec(val label: String, val method: String, val path: String, val headers: Map<String, String>, val body: String?)
+
+    val authBearer = if (cleanKey.isNotEmpty()) mapOf("Authorization" to "Bearer $cleanKey") else emptyMap()
+    val claudeHdrs = buildMap {
+      if (cleanKey.isNotEmpty()) put("x-api-key", cleanKey)
+      put("anthropic-version", "2023-06-01")
+    }
+    val gemHdrs = if (cleanKey.isNotEmpty()) mapOf("x-goog-api-key" to cleanKey) else emptyMap()
+
+    val specs = listOf(
+      Spec("OpenAI /v1/models (Bearer)", "GET", "/v1/models", authBearer, null),
+      Spec("OpenAI /v1/chat/completions (Bearer)", "POST", "/v1/chat/completions", authBearer, chatBody),
+      Spec("Claude /v1/messages (x-api-key)", "POST", "/v1/messages", claudeHdrs, chatBody),
+      Spec("Gemini generateContent (x-goog-api-key)", "POST", "/v1beta/models/$cleanModel:generateContent", gemHdrs, gemBody),
+    )
+
+    val results = specs.map { spec ->
+      val t0 = System.currentTimeMillis()
+      runCatching {
+        val builder = Request.Builder()
+          .url("$targetBase${spec.path}")
+          .header("Accept", "application/json")
+        spec.headers.forEach { (k, v) -> builder.header(k, v) }
+        val req = if (spec.method == "POST") {
+          builder.post((spec.body ?: "{}").toRequestBody(jsonMedia)).build()
+        } else {
+          builder.get().build()
+        }
+        client.newCall(req).execute().use { resp ->
+          val latency = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+          val raw = resp.body?.string().orEmpty()
+          val ok = resp.code in 200..299
+          val detail = if (ok) "" else extractErrorBrief(raw, resp.code)
+          NineRouterEndpointResult(
+            label = spec.label,
+            method = spec.method,
+            path = spec.path,
+            statusCode = resp.code,
+            ok = ok,
+            latencyMs = latency,
+            detail = detail,
+          )
+        }
+      }.getOrElse { err ->
+        NineRouterEndpointResult(
+          label = spec.label,
+          method = spec.method,
+          path = spec.path,
+          statusCode = 0,
+          ok = false,
+          latencyMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
+          detail = err.message?.take(90) ?: "Unreachable",
+        )
+      }
+    }
+
+    val r0 = results[0].ok
+    val r1 = results[1].ok
+    val r3 = results[3].ok
+    val allReachableFailed = results.all { it.statusCode == 0 }
+    val diagnosis = when {
+      allReachableFailed -> "9Router chưa chạy tại $targetBase (bấm 9on hoặc vuz --kit-start)."
+      !r0 && !r1 -> "Key bị từ chối ở /v1: lấy key tại $targetBase rồi chạy 'vuz --kit-detect-key --json'."
+      r1 && !r3 -> "/v1 OK nhưng route Gemini thất bại: dùng OpenCode / Claude / Qwen đi qua /v1."
+      r0 && !r1 -> "Key hợp lệ nhưng model '$cleanModel' lỗi: đổi model hoặc kiểm tra provider trong 9Router."
+      results.all { it.ok } -> "Tất cả 4 endpoint OK ($cleanModel)."
+      else -> "Một số endpoint lỗi — xem chi tiết từng dòng."
+    }
+    NineRouterDiagnosticReport(
+      ok = results.all { it.ok },
+      baseUrl = targetBase,
+      model = cleanModel,
+      endpoints = results,
+      diagnosis = diagnosis,
+    )
+  }
+
+  private fun extractErrorBrief(raw: String, code: Int): String {
+    val parsed = runCatching {
+      val j = JSONObject(raw)
+      if (j.has("error")) {
+        val err = j.opt("error")
+        when (err) {
+          is JSONObject -> err.optString("message", err.toString())
+          else -> err?.toString().orEmpty()
+        }
+      } else {
+        j.optString("message", "")
+      }
+    }.getOrDefault("")
+    val clean = parsed.ifBlank { raw }.replace(Regex("""\s+"""), " ").trim()
+    return clean.ifBlank { "HTTP $code" }.take(90)
+  }
+
+  fun parseNineRouterTestJson(rawJson: String): NineRouterDiagnosticReport? {
+    return runCatching {
+      val root = JSONObject(rawJson.trim())
+      val arr = root.optJSONArray("endpoints")
+      val eps = buildList {
+        if (arr != null) {
+          for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            add(
+              NineRouterEndpointResult(
+                label = o.optString("label", o.optString("path", "endpoint")),
+                method = o.optString("method", "GET"),
+                path = o.optString("path", ""),
+                statusCode = o.optInt("status_code", 0),
+                ok = o.optBoolean("ok", false),
+                latencyMs = o.optLong("latency_ms", 0L),
+                detail = o.optString("detail", ""),
+              ),
+            )
+          }
+        }
+      }
+      NineRouterDiagnosticReport(
+        ok = root.optBoolean("ok", false),
+        baseUrl = root.optString("base_url", DEFAULT_NINE_ROUTER_BASE),
+        model = root.optString("model", "auto-code"),
+        endpoints = eps,
+        diagnosis = root.optString("diagnosis", ""),
+      )
+    }.getOrNull()
   }
 
   suspend fun fetchLocalJobs(

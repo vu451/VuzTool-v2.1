@@ -122,7 +122,7 @@ object SignedPluginManager {
             }
           }
           val manifest = p.optString("manifest_json", "{}")
-          val sha = p.optString("sha256", "").trim().ifBlank { CryptoVault.sha256Hex(manifest) }
+          val sha = HashVerifier.normalizeSha256(p.optString("sha256", "")).ifBlank { CryptoVault.sha256Hex(manifest) }
           fun normalizeBrand(s: String): String =
             s.replace("Kim Vũ", "Vz Tool").replace("Kim Vu", "Vz Tool")
           val fallbackName = p.optString("name", id)
@@ -140,7 +140,7 @@ object SignedPluginManager {
               pluginType = VuzPluginType.fromCode(p.optString("plugin_type", "DECLARATIVE")),
               downloadUrl = p.optString("download_url", ""),
               sha256 = sha,
-              signerCertSha256 = p.optString("signer_cert_sha256", ""),
+              signerCertSha256 = HashVerifier.normalizeSha256(p.optString("signer_cert_sha256", "")),
               permissions = perms,
               accentHex = p.optString("accent_hex", "#00F0FF"),
               manifestJson = manifest,

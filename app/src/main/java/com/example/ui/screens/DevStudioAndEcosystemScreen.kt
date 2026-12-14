@@ -78,6 +78,7 @@ fun DevStudioAndEcosystemScreen(
   onConsumeStudioPrefill: () -> Unit = {},
   onAskAiWithContext: (prompt: String) -> Unit = {},
   onAuditBridgeCommand: (target: String, details: String, severity: String) -> Unit = { _, _, _ -> },
+  onOpenSetupCenter: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -114,6 +115,14 @@ fun DevStudioAndEcosystemScreen(
             )
           },
           modifier = Modifier.testTag("studio_tab_${tab.name.lowercase()}"),
+        )
+      }
+      item {
+        AssistChip(
+          onClick = onOpenSetupCenter,
+          leadingIcon = { Icon(Icons.Filled.Checklist, contentDescription = null, modifier = Modifier.size(16.dp), tint = NeonCyan) },
+          label = { Text(VuzStrings.t(language, "Thiết lập", "Setup"), maxLines = 1) },
+          modifier = Modifier.testTag("dev_setup_center_button"),
         )
       }
     }
@@ -1119,6 +1128,14 @@ private fun ApkAndExifPrivacyPanel(
   var appQuery by remember { mutableStateOf("") }
   var exifSummary by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
   var safSummary by remember { mutableStateOf<String?>(null) }
+  var showApkChecker by remember { mutableStateOf(false) }
+
+  if (showApkChecker) {
+    com.example.ui.components.ApkCheckerDialog(
+      language = language,
+      onDismiss = { showApkChecker = false },
+    )
+  }
 
   LaunchedEffect(Unit) {
     apps = withContext(Dispatchers.IO) { AdvancedAndroidTools.listInstalledPackages(context, includeSystem = false) }
@@ -1178,7 +1195,7 @@ private fun ApkAndExifPrivacyPanel(
   ) {
     item {
       CyberCard(accentColor = ElectricPurple) {
-        Text(VuzStrings.t(language, "Xóa EXIF Ảnh & Dọn Thư Mục Rỗng (SAF)", "Zero-Permission Photo EXIF Stripper & SAF Cleaner"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Text(VuzStrings.t(language, "Xóa EXIF Ảnh, Kiểm tra APK & Dọn Thư Mục Rỗng", "Photo EXIF Stripper, APK Checker & SAF Cleaner"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           Button(
@@ -1199,6 +1216,15 @@ private fun ApkAndExifPrivacyPanel(
             Spacer(Modifier.width(4.dp))
             Text(VuzStrings.t(language, "Dọn thư mục", "Clean Empty"), maxLines = 1)
           }
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+          onClick = { showApkChecker = true },
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("dev_open_apk_checker_button"),
+        ) {
+          Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text(VuzStrings.t(language, "Kiểm tra SHA-256 & Chữ ký File APK (.apk)", "Inspect APK SHA-256 & Signer Cert"))
         }
         safSummary?.let {
           Spacer(Modifier.height(6.dp))

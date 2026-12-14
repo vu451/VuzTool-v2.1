@@ -305,6 +305,13 @@ class Database:
                 "ALTER TABLE ota_releases ADD COLUMN version_code INTEGER NOT NULL DEFAULT 1",
                 "ALTER TABLE ota_releases ADD COLUMN rollout_pct INTEGER NOT NULL DEFAULT 100",
                 "ALTER TABLE ota_releases ADD COLUMN is_mandatory INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE ota_releases ADD COLUMN signer_cert_sha256 TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE ota_releases ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE ota_releases ADD COLUMN min_sdk INTEGER NOT NULL DEFAULT 26",
+                "ALTER TABLE ota_releases ADD COLUMN manifest_json TEXT NOT NULL DEFAULT '{}'",
+                "ALTER TABLE ota_releases ADD COLUMN last_verified_at INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE ota_releases ADD COLUMN last_verify_ok INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE ota_releases ADD COLUMN last_verify_detail TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE plugins ADD COLUMN plugin_type TEXT NOT NULL DEFAULT 'DECLARATIVE'",
                 "ALTER TABLE plugins ADD COLUMN download_url TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE plugins ADD COLUMN signer_cert_sha256 TEXT NOT NULL DEFAULT ''",
@@ -368,7 +375,7 @@ class Database:
 
             if conn.execute("SELECT 1 FROM ota_releases").fetchone() is None:
                 ts = now_ms()
-                rel_url = "https://github.com/vu451/VuzTool-v2.1/releases/latest/download/app-debug.apk"
+                rel_url = "https://github.com/vu451/VuzTool-v2.1/releases/latest"
                 for ch, ver, notes in [
                     ("Stable", __version__, "Ecosystem 3.0.0: Unified version sync, hardened backup rules, channel-gated permissions & structured logging"),
                     ("Beta", f"{__version__}-beta", "Pre-release channel for Web Admin & Termux X11 validation"),

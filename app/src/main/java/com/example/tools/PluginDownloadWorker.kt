@@ -19,11 +19,14 @@ class PluginDownloadWorker(
   override suspend fun doWork(): Result {
     val pluginId = inputData.getString(KEY_PLUGIN_ID).orEmpty().trim()
     val downloadUrl = inputData.getString(KEY_URL).orEmpty().trim()
-    val expectedSha = inputData.getString(KEY_EXPECTED_SHA256).orEmpty().trim().lowercase()
+    val expectedSha = HashVerifier.normalizeSha256(inputData.getString(KEY_EXPECTED_SHA256))
     val fileExt = inputData.getString(KEY_EXT).orEmpty().ifBlank { "bin" }
 
     if (pluginId.isBlank() || !SignedPluginManager.isAllowedHttpsUrl(downloadUrl)) {
       return Result.failure(workDataOf(KEY_ERROR to "Chỉ cho phép tải plugin qua HTTPS hợp lệ."))
+    }
+    if (inputData.getString(KEY_EXPECTED_SHA256)?.isNotBlank() == true && !HashVerifier.isValidSha256Hex(expectedSha)) {
+      return Result.failure(workDataOf(KEY_ERROR to "Mã SHA-256 kỳ vọng của gói không đúng định dạng 64 ký tự hex."))
     }
 
     val safeName = pluginId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -38,6 +41,11 @@ class PluginDownloadWorker(
         .build()
       val req = Request.Builder().url(downloadUrl).get().build()
       client.newCall(req).execute().use { resp ->
+        val finalUrl = resp.request.url.toString()
+        if (!SignedPluginManager.isAllowedHttpsUrl(finalUrl)) {
+          tempFile.delete()
+          return Result.failure(workDataOf(KEY_ERROR to "URL sau chuyển hướng không thuộc HTTPS hợp lệ."))
+        }
         if (!resp.isSuccessful) {
           tempFile.delete()
           return Result.failure(workDataOf(KEY_ERROR to "HTTP ${resp.code} khi tải plugin."))
@@ -74,7 +82,7 @@ class PluginDownloadWorker(
         }
 
         val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-        if (expectedSha.isNotBlank() && actualSha != expectedSha) {
+        if (expectedSha.isNotBlank() && !HashVerifier.verifySha256(actualSha, expectedSha)) {
           tempFile.delete()
           return Result.failure(
             workDataOf(

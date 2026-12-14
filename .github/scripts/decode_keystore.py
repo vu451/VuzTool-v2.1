@@ -5,19 +5,19 @@ import sys
 
 
 def main() -> int:
-    raw = os.environ.get("KEYSTORE_BASE64") or os.environ.get("RELEASE_KEYSTORE_BASE64") or ""
+    raw = os.environ.get("RELEASE_KEYSTORE_BASE64") or os.environ.get("KEYSTORE_BASE64") or ""
     cleaned = re.sub(r"\s+", "", raw).strip("\"'`")
     cleaned = cleaned.replace("-", "+").replace("_", "/")
 
     if not cleaned:
-        print("::error::KEYSTORE_BASE64 secret is empty after trimming whitespace.")
+        print("::error::RELEASE_KEYSTORE_BASE64 / KEYSTORE_BASE64 secret is empty after trimming whitespace.")
         return 1
 
     bad_chars = re.findall(r"[^A-Za-z0-9+/=]", cleaned)
     if bad_chars:
         sample = "".join(bad_chars[:8])
         print(
-            f"::error::KEYSTORE_BASE64 contains invalid non-base64 characters (sample: {sample}). "
+            f"::error::Release keystore base64 contains invalid characters (sample: {sample}). "
             "Paste ONLY the base64 output of my-upload-key.jks."
         )
         return 1

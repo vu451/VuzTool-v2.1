@@ -314,8 +314,27 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
   fun dismissRecoveryCodes() { _recoveryCodesOnce.value = null }
   fun clearToolResult() { _toolRunState.value = ToolRunUiState() }
 
-  fun completeOnboarding() {
-    viewModelScope.launch { repo.prefs.setOnboardingCompleted(true) }
+  fun completeOnboarding(chosenMode: AppMode? = null) {
+    viewModelScope.launch {
+      if (chosenMode == AppMode.DEVELOPER) {
+        val curSession = effectiveWorkspaceSession()
+        val lic = _licenseSummary.value
+        val isPro = lic?.planCode != PlanType.FREE.code && lic?.isActive == true
+        val runtimeCode = VersionComparator.getRunningVersionCode(getApplication())
+          .takeIf { it > 0L } ?: BuildConfig.VERSION_CODE.toLong()
+        val canUnlock = FeatureGate.canUnlockDeveloperMode(
+          config = _remoteConfigState.value,
+          versionCode = runtimeCode,
+          isProUser = isPro,
+          distributionChannel = DistributionPolicy.channel.id,
+          rolloutSeed = curSession.username,
+        )
+        repo.prefs.setAppMode(if (canUnlock) AppMode.DEVELOPER else AppMode.NORMAL)
+      } else if (chosenMode == AppMode.NORMAL) {
+        repo.prefs.setAppMode(AppMode.NORMAL)
+      }
+      repo.prefs.setOnboardingCompleted(true)
+    }
   }
 
   fun enterGuestOfflineMode() {
@@ -1122,6 +1141,8 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
       .putString(OtaDownloadWorker.KEY_URL, upd.downloadUrl)
       .putString(OtaDownloadWorker.KEY_EXPECTED_SHA256, upd.sha256)
       .putLong(OtaDownloadWorker.KEY_EXPECTED_SIZE, upd.sizeBytes)
+      .putLong(OtaDownloadWorker.KEY_EXPECTED_VERSION_CODE, upd.latestVersionCode)
+      .putString(OtaDownloadWorker.KEY_EXPECTED_SIGNER_SHA256, upd.signerCertSha256)
       .putString(OtaDownloadWorker.KEY_VERSION, upd.latestVersion)
       .build()
     val req = OneTimeWorkRequestBuilder<OtaDownloadWorker>()

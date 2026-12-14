@@ -532,7 +532,7 @@ fun PasswordVaultCard(
               OutlinedButton(
                 onClick = {
                   val secret = decryptSecret(e)
-                  ClipboardSafetyHelper.copySensitive(context, "kimvu_vault_secret", secret, clearAfterMs = 30_000L)
+                  ClipboardSafetyHelper.copySensitive(context, "vztool_vault_secret", secret, clearAfterMs = 30_000L)
                   onShowBanner(
                     VuzStrings.t(
                       language,
@@ -775,7 +775,7 @@ fun DevWorkbenchUtilityCard(
         OutlinedButton(
           onClick = {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("kimvu_workbench", output))
+            cm.setPrimaryClip(ClipData.newPlainText("vztool_workbench", output))
             onShowBanner(VuzStrings.t(language, "Đã sao chép kết quả.", "Copied output."))
           },
           modifier = Modifier.weight(1f),

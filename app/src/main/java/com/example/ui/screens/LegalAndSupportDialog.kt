@@ -212,7 +212,7 @@ fun LegalAndSupportDialog(
                   OutlinedButton(
                     onClick = {
                       val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                      cm.setPrimaryClip(ClipData.newPlainText("kim_vu_support_email", KIM_VU_SUPPORT_EMAIL))
+                      cm.setPrimaryClip(ClipData.newPlainText("vztool_support_email", KIM_VU_SUPPORT_EMAIL))
                       onShowBanner(VuzStrings.t(language, "Đã sao chép $KIM_VU_SUPPORT_EMAIL", "Copied $KIM_VU_SUPPORT_EMAIL"))
                     },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("support_copy_email_button"),

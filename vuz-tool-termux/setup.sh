@@ -17,10 +17,14 @@ PYTHONPATH="$SCRIPT_DIR:\${PYTHONPATH:-}" exec python3 -m vuz_termux.vuz_kit "\$
 EOF
 chmod +x "$BIN_DIR/vuz-kit"
 
-mkdir -p "$HOME/.ai-kit" "$HOME/.ai-kit/exports" "$HOME/.config/opencode"
+cp "$SCRIPT_DIR/vuz_termux/vx.sh" "$BIN_DIR/vx"
+chmod +x "$BIN_DIR/vx"
+
+mkdir -p "$HOME/.ai-kit" "$HOME/.ai-kit/exports" "$HOME/.config/opencode" "$HOME/Desktop"
 cat > "$HOME/.ai-kit/kit.sh" <<'VUZ_SH_EOF'
-# VUZ AI KIT PRO v2.0 - Thin Shell Shim (zero hardcoded secrets; uses ROUTER_KEY env)
+# VUZ AI KIT PRO v3.1 - Thin Shell Shim (zero hardcoded secrets; uses ROUTER_KEY env or 9Router detect)
 [ -f "$HOME/.ai-kit/env.sh" ] && source "$HOME/.ai-kit/env.sh"
+export USE_BUILTIN_RIPGREP=0
 
 9on() {
   vuz --kit-start
@@ -41,11 +45,53 @@ ai() {
       9on
       return
       ;;
+    key)
+      local _k="${2:-}"
+      if [ -z "$_k" ]; then
+        read -r -p "Dan API key 9Router (sk-..., de trong = tu do tim): " _k
+      fi
+      if [ -n "$_k" ]; then
+        vuz-kit --set-key "$_k"
+      else
+        vuz-kit --detect-key
+      fi
+      [ -f "$HOME/.ai-kit/env.sh" ] && source "$HOME/.ai-kit/env.sh"
+      vuz --kit-check
+      return
+      ;;
     status)
-      vuz --kit-status --json
+      vuz --kit-check
+      vx status
+      return
+      ;;
+    test)
+      vuz --kit-test
+      return
+      ;;
+    x11|desktop)
+      vx start
+      return
+      ;;
+    dev)
+      shift
+      vx dev "$@"
+      return
+      ;;
+    code)
+      vx code "${2:-}"
+      return
+      ;;
+    doctor)
+      vx doctor
       return
       ;;
     claude|gemini|qwen|opencode|codex|agy)
+      if ! vuz-kit --has-key; then
+        vuz-kit --detect-key >/dev/null 2>&1 || {
+          printf "\033[38;2;244;63;94m✖ Chua co ROUTER_KEY (se bi 'Invalid API key'). Chay: ai key\033[0m\n"
+          return 1
+        }
+      fi
       9on >/dev/null 2>&1 || true
       [ -f "$HOME/.ai-kit/env.sh" ] && source "$HOME/.ai-kit/env.sh"
       local cmd="$1"
@@ -99,5 +145,5 @@ fi
 
 VUZ_VER="$(grep -E '^VUZ_VERSION_NAME=' "$SCRIPT_DIR/../gradle.properties" 2>/dev/null | head -n1 | cut -d= -f2 | tr -d '\r ' || true)"
 VUZ_VER="${VUZ_VER:-3.0.0}"
-echo "[Vuz Tool Termux v${VUZ_VER}] Installed launchers: $BIN_DIR/vuz and $BIN_DIR/vuz-kit"
+echo "[Vuz Tool Termux v${VUZ_VER} / AI Kit Pro v3.1] Installed launchers: $BIN_DIR/vuz, $BIN_DIR/vuz-kit, $BIN_DIR/vx"
 echo "Load AI Kit shell shim via: source \"$HOME/.ai-kit/kit.sh\" && ai"

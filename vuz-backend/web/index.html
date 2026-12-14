@@ -62,29 +62,30 @@
     </section>
 
     <section class="card stack-sm">
-      <h2 class="section-title">Kênh Tải APK Trực Tiếp (Direct Distribution &amp; OTA)</h2>
-      <p class="muted small-text">Luôn đối chiếu mã băm SHA-256 trước khi cài APK ngoài Play Store.</p>
-      <div id="otaGrid" class="grid"></div>
+      <h2 class="section-title">Tải Vz Tool Chính Thức (Single Verified Release)</h2>
+      <p class="muted small-text">Chỉ hiển thị bản Release có chữ ký chính thức. Luôn đối chiếu mã băm SHA-256 và dấu vân tay chứng chỉ trước khi cài đặt.</p>
+      <div id="otaPrimaryCard" class="stack-sm"></div>
+      <div id="otaOtherChannels" class="muted small-text"></div>
     </section>
 
     <section class="grid">
       <div class="card stack-sm">
         <h3 class="section-title">Hướng dẫn Cài đặt từ Nguồn không xác định</h3>
         <ol class="step-list small-text">
-          <li>Tải file APK từ kênh Stable phía trên (hoặc GitHub Releases chính thức).</li>
-          <li>Kiểm tra toàn vẹn SHA-256 khớp với <code>SHA256SUMS.txt</code> phát hành kèm theo.</li>
+          <li>Nhấn nút tải duy nhất phía trên để lấy bản <strong>Release chính thức</strong>.</li>
+          <li>Kiểm tra toàn vẹn SHA-256 khớp với giá trị công bố hoặc dùng tính năng <em>Kiểm tra APK</em> ngay trong Vz Tool.</li>
           <li>Mở tệp APK → Android yêu cầu bật <strong>Cài đặt ứng dụng không xác định</strong> cho trình duyệt hoặc Trình quản lý tệp → Nhấn Cài đặt.</li>
-          <li>Đối với Termux &amp; Termux:X11 Desktop, tải bộ Termux từ F-Droid / GitHub (không dùng bản Play Store cũ).</li>
+          <li>Nếu nâng cấp từ bản thử nghiệm cũ khác chữ ký, hãy sao lưu mã hóa trong Hồ sơ trước khi gỡ bản cũ.</li>
         </ol>
       </div>
       <div class="card stack-sm">
         <h3 class="section-title">Lệnh Kiểm tra SHA-256 trước khi cài</h3>
-        <pre class="pre-box mono small-text"># Linux / Termux / macOS:
-sha256sum vuztool-direct-release.apk
-shasum -a 256 vuztool-direct-release.apk
+        <pre id="shaCmdPreview" class="pre-box mono small-text"># Linux / Termux / macOS:
+sha256sum app-universal-release.apk
+shasum -a 256 app-universal-release.apk
 
 # Windows PowerShell:
-Get-FileHash .\vuztool-direct-release.apk -Algorithm SHA256</pre>
+Get-FileHash .\app-universal-release.apk -Algorithm SHA256</pre>
       </div>
     </section>
   </main>

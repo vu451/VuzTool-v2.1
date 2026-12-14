@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-VUZ AI KIT PRO v2.0 — Integrated Deep Architecture & Dark Neon TUI for Termux
-Integrated cleanly with Vuz Tool (zero hardcoded API keys; uses ROUTER_KEY env or user input).
+VUZ AI KIT PRO v3.1 — Integrated Deep Architecture & Dark Neon TUI for Termux
+Integrated cleanly with Vuz Tool (zero hardcoded API keys; uses ROUTER_KEY env, 9Router auto-detect, or user input).
 
 Architecture:
   1. Theme & BoxRenderer    : 24-bit TrueColor Cyan/Purple Neon on Pure Black
-  2. SystemTelemetry        : Device RAM, Battery, Installed CLI & Binary Audit
-  3. ConfigStore            : Atomic JSON State, Env Sync, OpenCode Sync, Token Profiles
-  4. RouterSupervisor       : Real TCP Probe, 9Router Live API Client, Log Inspector
+  2. SystemTelemetry        : Device RAM, Battery, X11/Code/VNC status, CLI Audit
+  3. ConfigStore            : Atomic JSON State (0o600), Env Sync, OpenCode Sync, Token Profiles, 9Router Key Auto-Detect
+  4. RouterSupervisor       : Real TCP Probe, 9Router Live API Client, 4-Endpoint Diagnostic Test, Log Inspector
   5. WorkspaceEngine        : Space-safe Scanner, Prompt Detector, Token Estimator, Packer
-  6. NeonDashboardApp       : 4-Tab Interactive TUI (Arrow Keys + Hotkeys) + Headless CLI
+  6. NeonDashboardApp       : 5-Tab Interactive TUI (LAUNCH / 9ROUTER / CONTEXT / SYSTEM / X11) + Headless CLI
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import re
 import select
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,9 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX fallback
     termios = None  # type: ignore[assignment]
     tty = None  # type: ignore[assignment]
+
+
+KIT_VERSION = "3.1.0"
 
 
 # ==============================================================================
@@ -153,7 +157,7 @@ class BoxRenderer:
 
 
 # ==============================================================================
-# 2. SYSTEM & CLI TELEMETRY
+# 2. SYSTEM, X11 & CLI TELEMETRY
 # ==============================================================================
 
 
@@ -209,6 +213,24 @@ class SystemTelemetry:
             pass
         return ""
 
+    @staticmethod
+    def x11_status() -> Dict[str, bool]:
+        def alive(pattern: str) -> bool:
+            if not shutil.which("pgrep"):
+                return False
+            return subprocess.run(["pgrep", "-f", pattern], capture_output=True).returncode == 0
+
+        code = False
+        if shutil.which("tmux"):
+            code = subprocess.run(["tmux", "has-session", "-t", "code"], capture_output=True).returncode == 0
+        vnc = False
+        try:
+            with socket.create_connection(("127.0.0.1", 5901), timeout=0.2):
+                vnc = True
+        except OSError:
+            pass
+        return {"x11": alive("termux.x11") and alive("xfce4-session"), "code": code, "vnc": vnc}
+
     @classmethod
     def audit_clis(cls) -> List[Dict[str, Any]]:
         results = []
@@ -233,6 +255,8 @@ class SystemTelemetry:
 
 
 class ConfigStore:
+    PLACEHOLDER_KEYS = ("", "sk-key-9router-cua-ban", "sk-key-lay-tu-9router", "CHANGE_ME")
+
     TOKEN_PROFILES: Dict[str, Dict[str, Any]] = {
         "ultra-save": {
             "label": "Ultra-Save (-65% token)",
@@ -267,6 +291,7 @@ class ConfigStore:
         self.kit_dir = Path(kit_dir) if kit_dir else Path.home() / ".ai-kit"
         self.state_file = self.kit_dir / "state.json"
         self.env_file = self.kit_dir / "env.sh"
+        self.x11_conf = self.kit_dir / "x11.conf"
         self.export_dir = self.kit_dir / "exports"
         self.opencode_config = (
             Path(opencode_config)
@@ -277,10 +302,10 @@ class ConfigStore:
         self.export_dir.mkdir(parents=True, exist_ok=True)
         self.state = self._load_or_init()
 
-    @staticmethod
-    def _sanitize_router_key(raw: str) -> str:
+    @classmethod
+    def _sanitize_router_key(cls, raw: str) -> str:
         val = (raw or "").strip()
-        if val in ("", "sk-key-9router-cua-ban", "sk-key-lay-tu-9router"):
+        if val in cls.PLACEHOLDER_KEYS:
             return ""
         return val
 
@@ -325,6 +350,93 @@ class ConfigStore:
         self._sync_env_file()
         self._sync_opencode_config()
 
+    def has_key(self) -> bool:
+        k = self._sanitize_router_key(str(self.state.get("router_key", "")))
+        return len(k) >= 8
+
+    def set_key(self, key: str) -> None:
+        self.state["router_key"] = self._sanitize_router_key(key)
+        self.save()
+
+    @staticmethod
+    def _find_api_keys(node: Any) -> List[str]:
+        found: List[str] = []
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k == "apiKeys" and isinstance(v, list):
+                    for it in v:
+                        if isinstance(it, dict) and isinstance(it.get("key"), str):
+                            if it.get("isActive", True):
+                                found.append(it["key"])
+                else:
+                    found.extend(ConfigStore._find_api_keys(v))
+        elif isinstance(node, list):
+            for it in node:
+                found.extend(ConfigStore._find_api_keys(it))
+        return found
+
+    @classmethod
+    def detect_router_key(cls, home_dir: Optional[Path] = None) -> str:
+        """Best-effort read of 9Router API key from local JSON/SQLite stores (returns '' if unavailable)."""
+        home = Path(home_dir) if home_dir else Path.home()
+        cands = [
+            home / ".9router" / "db.json",
+            home / ".9router" / "data.json",
+            home / ".config" / "9router" / "db.json",
+            home / ".local" / "share" / "9router" / "db.json",
+        ]
+        for p in cands:
+            try:
+                if p.exists():
+                    with open(p, "r", encoding="utf-8") as f:
+                        keys = cls._find_api_keys(json.load(f))
+                    for k in keys:
+                        clean = cls._sanitize_router_key(k)
+                        if len(clean) >= 8:
+                            return clean
+            except Exception:
+                continue
+
+        base = home / ".9router"
+        files: List[Path] = []
+        try:
+            for pat in ("*.sqlite", "*.sqlite3", "*.db"):
+                files.extend(base.glob(pat))
+        except Exception:
+            pass
+        for p in files:
+            try:
+                con = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=1)
+                try:
+                    tabs = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+                    for t in tabs:
+                        if t.lower().replace("_", "") not in ("apikeys", "apikey"):
+                            continue
+                        cols = [r[1] for r in con.execute(f'PRAGMA table_info("{t}")')]
+                        if "key" not in cols:
+                            continue
+                        for (k,) in con.execute(f'SELECT key FROM "{t}"'):
+                            if isinstance(k, str):
+                                clean = cls._sanitize_router_key(k)
+                                if len(clean) >= 8:
+                                    return clean
+                finally:
+                    con.close()
+            except Exception:
+                continue
+        return ""
+
+    def read_x11_conf(self) -> Dict[str, str]:
+        conf = {"GPU": "off", "DPI": "120"}
+        try:
+            for ln in self.x11_conf.read_text(encoding="utf-8").splitlines():
+                if "=" in ln:
+                    k, v = ln.split("=", 1)
+                    conf[k.strip()] = v.strip()
+        except Exception:
+            pass
+        return conf
+
     @staticmethod
     def _atomic_write_json(target: Path, data: Dict[str, Any]) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -359,6 +471,7 @@ class ConfigStore:
 
         lines = [
             "# Auto-generated by Vuz AI Kit Pro - Do not edit manually",
+            "export USE_BUILTIN_RIPGREP=0",
             f"export ROUTER_KEY={self._sh_quote(key)}",
             f"export DEFAULT_MODEL={self._sh_quote(model)}",
             f"export ANTHROPIC_BASE_URL={self._sh_quote(base_url)}",
@@ -505,7 +618,7 @@ class RouterSupervisor:
 
     def probe_api(self) -> Dict[str, Any]:
         if not self.is_port_open():
-            return {"ok": False, "status": "OFFLINE", "latency_ms": 0, "models": [], "error": "Port 20128 closed"}
+            return {"ok": False, "status": "OFFLINE", "latency_ms": 0, "models": [], "error": f"Port {self.port} closed"}
 
         url = f"{self.base_url}/v1/models"
         key = str(self.config.state.get("router_key", "") or "")
@@ -533,6 +646,95 @@ class RouterSupervisor:
             return {"ok": False, "status": "KEY ERROR", "latency_ms": latency, "models": [], "error": msg}
         except Exception as e:
             return {"ok": False, "status": "UNREACHABLE", "latency_ms": 0, "models": [], "error": str(e)[:40]}
+
+    def probe_all_endpoints(self, timeout: float = 15.0) -> Dict[str, Any]:
+        """Run 4-endpoint diagnostic matrix against active 9Router."""
+        key = str(self.config.state.get("router_key", "")).strip()
+        model = str(self.config.state.get("default_model", "auto-code") or "auto-code")
+        if not self.config.has_key():
+            return {
+                "ok": False,
+                "error": "NO_ROUTER_KEY",
+                "diagnosis": "Chua co ROUTER_KEY -> chay: ai key",
+                "endpoints": [],
+            }
+        if not self.is_port_open():
+            return {
+                "ok": False,
+                "error": "ROUTER_OFFLINE",
+                "diagnosis": "9Router dang tat -> chay: ai on",
+                "endpoints": [],
+            }
+
+        def call(method: str, path: str, headers: Dict[str, str], body: Optional[Dict[str, Any]] = None) -> Tuple[int, str, int]:
+            data = json.dumps(body).encode("utf-8") if body is not None else None
+            hdrs = {"Accept": "application/json"}
+            if body is not None:
+                hdrs["Content-Type"] = "application/json"
+            hdrs.update(headers)
+            req = urllib.request.Request(self.base_url + path, data=data, headers=hdrs, method=method)
+            t0 = time.perf_counter()
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    return r.status, r.read().decode("utf-8", errors="replace"), int((time.perf_counter() - t0) * 1000)
+            except urllib.error.HTTPError as e:
+                return e.code, e.read().decode("utf-8", errors="replace"), int((time.perf_counter() - t0) * 1000)
+            except Exception as e:
+                return 0, str(e), int((time.perf_counter() - t0) * 1000)
+
+        def brief(txt: str) -> str:
+            try:
+                j = json.loads(txt)
+                if isinstance(j, dict) and "error" in j:
+                    err = j["error"]
+                    return str(err.get("message", err) if isinstance(err, dict) else err)[:90]
+            except Exception:
+                pass
+            return " ".join(txt.split())[:90]
+
+        chat_body = {"model": model, "max_tokens": 16, "stream": False, "messages": [{"role": "user", "content": "hi"}]}
+        gem_body = {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}
+        specs = [
+            ("OpenAI /v1/models (Bearer)", "GET", "/v1/models", {"Authorization": f"Bearer {key}"}, None),
+            ("OpenAI /v1/chat/completions (Bearer)", "POST", "/v1/chat/completions", {"Authorization": f"Bearer {key}"}, chat_body),
+            ("Claude /v1/messages (x-api-key)", "POST", "/v1/messages", {"x-api-key": key, "anthropic-version": "2023-06-01"}, chat_body),
+            ("Gemini generateContent (x-goog-api-key)", "POST", f"/v1beta/models/{model}:generateContent", {"x-goog-api-key": key}, gem_body),
+        ]
+        results: List[Dict[str, Any]] = []
+        for label, method, path, headers, body in specs:
+            code, txt, latency = call(method, path, headers, body)
+            ok = 200 <= code < 300
+            results.append(
+                {
+                    "label": label,
+                    "method": method,
+                    "path": path,
+                    "status_code": code,
+                    "ok": ok,
+                    "latency_ms": latency,
+                    "detail": "" if ok else brief(txt),
+                }
+            )
+
+        r_ok = [bool(r["ok"]) for r in results]
+        if not r_ok[0] and not r_ok[1]:
+            diag = "Key bi tu choi o /v1: lay lai key trong dashboard 9Router roi chay 'ai key'."
+        elif r_ok[1] and not r_ok[3]:
+            diag = "/v1 OK nhung route Gemini that bai: dung 'ai opencode' / 'ai claude' / 'ai qwen' (di qua /v1)."
+        elif r_ok[0] and not r_ok[1]:
+            diag = f"Key hop le nhung model '{model}' loi: doi model hoac kiem tra provider trong 9Router."
+        elif all(r_ok):
+            diag = "Tat ca 4 endpoint OK."
+        else:
+            diag = "Mot so endpoint loi — xem chi tiet tung dong."
+
+        return {
+            "ok": all(r_ok),
+            "base_url": self.base_url,
+            "model": model,
+            "endpoints": results,
+            "diagnosis": diag,
+        }
 
 
 # ==============================================================================
@@ -719,7 +921,7 @@ class WorkspaceEngine:
 
 
 # ==============================================================================
-# 6. INTERACTIVE DARK NEON TUI CONTROLLER
+# 6. INTERACTIVE 5-TAB DARK NEON TUI CONTROLLER
 # ==============================================================================
 
 
@@ -769,6 +971,7 @@ class NeonDashboardApp:
         ("2", "9ROUTER"),
         ("3", "CONTEXT"),
         ("4", "SYSTEM"),
+        ("5", "X11"),
     ]
 
     def __init__(self, action_file: Optional[str] = None, config: Optional[ConfigStore] = None):
@@ -788,6 +991,7 @@ class NeonDashboardApp:
         self.cli_audit: List[Dict[str, Any]] = []
         self.ram_str = SystemTelemetry.get_ram_summary()
         self.bat_str = SystemTelemetry.get_battery_pct()
+        self.x11: Dict[str, bool] = {"x11": False, "code": False, "vnc": False}
 
     def refresh_all(self, auto_start_router: bool = False) -> None:
         if auto_start_router:
@@ -805,6 +1009,7 @@ class NeonDashboardApp:
         self.dir_info = WorkspaceEngine.inspect_dir(self.current_dir)
         self.cli_audit = SystemTelemetry.audit_clis()
         self.ram_str = SystemTelemetry.get_ram_summary()
+        self.x11 = SystemTelemetry.x11_status()
 
     def set_status(self, msg: str, tone: str = Theme.CYAN_SOFT) -> None:
         self.status_msg = msg
@@ -852,7 +1057,7 @@ class NeonDashboardApp:
         else:
             r_badge = f"{Theme.RED}○ 9ROUTER OFF{Theme.RESET}"
 
-        lines.append(box.top("⚡ VUZ AI KIT PRO", r_badge, Theme.CYAN))
+        lines.append(box.top(f"⚡ VUZ AI KIT PRO v{KIT_VERSION}", r_badge, Theme.CYAN))
 
         model_name = self.config.state["default_model"]
         bat_part = f" {Theme.MUTED}│{Theme.RESET} {Theme.GREEN}BAT {self.bat_str}{Theme.RESET}" if self.bat_str else ""
@@ -861,6 +1066,27 @@ class NeonDashboardApp:
             f"{Theme.MUTED}│{Theme.RESET} {Theme.CYAN_SOFT}RAM {self.ram_str}{Theme.RESET}{bat_part}"
         )
         lines.append(box.row(meta, Theme.CYAN, Theme.BG_CARD))
+
+        xs = self.x11
+
+        def dot(on: bool) -> str:
+            return f"{Theme.GREEN}●{Theme.RESET}" if on else f"{Theme.MUTED}○{Theme.RESET}"
+
+        key_part = (
+            f"{Theme.GREEN}KEY ✔{Theme.RESET}"
+            if self.config.has_key()
+            else f"{Theme.RED}KEY ✖ bam [k]{Theme.RESET}"
+        )
+        sep = f" {Theme.MUTED}│{Theme.RESET} "
+        lines.append(
+            box.row(
+                f"{Theme.CYAN_SOFT}X11{Theme.RESET} {dot(xs['x11'])}{sep}"
+                f"{Theme.CYAN_SOFT}CODE{Theme.RESET} {dot(xs['code'])}{sep}"
+                f"{Theme.CYAN_SOFT}VNC{Theme.RESET} {dot(xs['vnc'])}{sep}{key_part}",
+                Theme.CYAN,
+                Theme.BG_CARD,
+            )
+        )
 
         stack = self.dir_info.get("stack", "Mixed")
         tok = self.dir_info.get("est_tokens", 0)
@@ -875,9 +1101,9 @@ class NeonDashboardApp:
         tab_cells = []
         for idx, (num, title) in enumerate(self.TABS):
             if idx == self.active_tab:
-                tab_cells.append(f"{Theme.BG_PURPLE_DIM}{Theme.BOLD}{Theme.CYAN} [{num}] {title} {Theme.RESET}")
+                tab_cells.append(f"{Theme.BG_PURPLE_DIM}{Theme.BOLD}{Theme.CYAN} {num}·{title} {Theme.RESET}")
             else:
-                tab_cells.append(f"{Theme.GRAY} [{num}] {title} {Theme.RESET}")
+                tab_cells.append(f"{Theme.GRAY} {num}·{title} {Theme.RESET}")
         lines.append(box.divider("", Theme.PURPLE))
         lines.append(box.row(" ".join(tab_cells), Theme.PURPLE))
         lines.append(box.divider("", Theme.PURPLE))
@@ -996,6 +1222,15 @@ class NeonDashboardApp:
                 )
 
         elif self.active_tab == 3:
+            items.append(
+                {
+                    "kind": "run_test",
+                    "hotkey": "z",
+                    "title": "Test ket noi 9Router (4 endpoint OpenAI/Claude/Gemini)",
+                    "meta": f"{Theme.AMBER}chan doan Invalid API key{Theme.RESET}",
+                    "payload": None,
+                }
+            )
             k_preview = self.config.state.get("router_key", "")
             k_label = f"{k_preview[:6]}••••" if k_preview else "(chua dat - bam k de nhap)"
             items.append(
@@ -1038,6 +1273,38 @@ class NeonDashboardApp:
                     }
                 )
 
+        elif self.active_tab == 4:
+            xs = self.x11
+            conf = self.config.read_x11_conf()
+            on = f"{Theme.GREEN}ON{Theme.RESET}"
+            off = f"{Theme.MUTED}OFF{Theme.RESET}"
+            items.append({"kind": "x11_cmd", "hotkey": "s", "title": "Bat desktop XFCE (Termux:X11)",
+                          "meta": f"[{on if xs['x11'] else off}]", "payload": ["start"]})
+            items.append({"kind": "x11_cmd", "hotkey": "d", "title": "Dev mode: XFCE + VS Code + Claude",
+                          "meta": f"{Theme.GRAY}1 cham vao lam viec{Theme.RESET}", "payload": ["dev", str(self.current_dir)]})
+            items.append({"kind": "x11_cmd", "hotkey": "w", "title": "Mo VS Code (code-server)",
+                          "meta": f"[{on if xs['code'] else off}] {Theme.GRAY}127.0.0.1:8080{Theme.RESET}",
+                          "payload": ["code", str(self.current_dir)]})
+            items.append({"kind": "x11_cmd", "hotkey": "e", "title": "Mo terminal trong X11",
+                          "meta": f"{Theme.GRAY}xfce4-terminal{Theme.RESET}", "payload": ["term", str(self.current_dir)]})
+            items.append({"kind": "x11_gpu", "hotkey": "u", "title": "Doi che do GPU (off > virgl > zink)",
+                          "meta": f"{Theme.AMBER}{conf.get('GPU', 'off').upper()}{Theme.RESET} {Theme.GRAY}ap dung lan bat sau{Theme.RESET}",
+                          "payload": conf.get("GPU", "off")})
+            items.append({"kind": "x11_exec", "hotkey": "v", "title": "Bat VNC (xem tu may tinh)",
+                          "meta": f"[{on if xs['vnc'] else off}] {Theme.GRAY}can mat khau lan dau{Theme.RESET}", "payload": ["vnc"]})
+            items.append({"kind": "x11_cmd", "hotkey": "x", "title": "Tat desktop X11",
+                          "meta": f"{Theme.RED}stop xfce + x11{Theme.RESET}", "payload": ["stop"]})
+            items.append({"kind": "x11_cmd", "hotkey": "o", "title": "Tat VS Code & VNC",
+                          "meta": f"{Theme.RED}code stop / vnc stop{Theme.RESET}", "payload": ["stopall"]})
+            items.append({"kind": "x11_cmd", "hotkey": "f", "title": "Sua loi X11 (xoa lock, reset)",
+                          "meta": f"{Theme.AMBER}man hinh den / khong len{Theme.RESET}", "payload": ["fix"]})
+            items.append({"kind": "x11_exec", "hotkey": "a", "title": "Cai them app (mousepad, chromium...)",
+                          "meta": f"{Theme.GRAY}chay trong terminal{Theme.RESET}", "payload": ["apps"]})
+            items.append({"kind": "x11_exec", "hotkey": "n", "title": "Cai extension VS Code (Open VSX)",
+                          "meta": f"{Theme.GRAY}hoac file .vsix{Theme.RESET}", "payload": ["ext", "recommended"]})
+            items.append({"kind": "x11_exec", "hotkey": "h", "title": "Doctor - kiem tra toan bo",
+                          "meta": f"{Theme.GRAY}vx doctor{Theme.RESET}", "payload": ["doctor"]})
+
         return items
 
     def render(self) -> None:
@@ -1057,6 +1324,7 @@ class NeonDashboardApp:
             "QUAN LY 9ROUTER & DANH SACH MODEL LIVE",
             "TOI UU TOKEN & DONG GOI NGU CANH DU AN",
             "BOOKMARK THU MUC, API KEY & HE THONG",
+            "DESKTOP X11, VS CODE, VNC & GPU",
         ]
         out.append(box.row(f"{Theme.BOLD}{Theme.PURPLE_SOFT}▸ {tab_titles[self.active_tab]}{Theme.RESET}", Theme.PURPLE))
 
@@ -1081,14 +1349,68 @@ class NeonDashboardApp:
         sys.stdout.write("\n".join(out) + "\n")
         sys.stdout.flush()
 
+    def _vx(self, args: List[str], timeout: int = 60) -> str:
+        if not shutil.which("vx"):
+            return "Chua co lenh vx - chay setup.sh de cai dat"
+        with tempfile.TemporaryFile("w+", encoding="utf-8") as f:
+            try:
+                subprocess.run(
+                    ["vx"] + args,
+                    stdout=f,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    timeout=timeout,
+                )
+            except subprocess.TimeoutExpired:
+                return "Qua thoi gian cho - thu lai hoac chay 'vx doctor'"
+            f.seek(0)
+            text = f.read()
+        rows = [ln.strip() for ln in Theme.strip_ansi(text).splitlines() if ln.strip()]
+        return rows[-1] if rows else "Xong."
+
+    def _execute_x11(self, kind: str, payload: Any) -> None:
+        if kind == "x11_exec":
+            self.emit_action_and_exit(target_dir=str(self.current_dir), exec_cmd="vx", args=list(payload))
+        if kind == "x11_gpu":
+            order = ["off", "virgl", "zink"]
+            nxt = order[(order.index(payload) + 1) % 3] if payload in order else "virgl"
+            self.set_status(self._vx(["gpu", nxt]), Theme.GREEN)
+        else:
+            self.set_status("Dang chay... (cho vai giay)", Theme.AMBER)
+            self.render()
+            if payload and payload[0] == "stopall":
+                self._vx(["code", "stop"])
+                msg = self._vx(["vnc", "stop"])
+            else:
+                msg = self._vx(list(payload))
+            self.set_status(msg, Theme.GREEN)
+        self.x11 = SystemTelemetry.x11_status()
+
     def execute_item(self, item: Dict[str, Any]) -> None:
         kind = item["kind"]
         payload = item["payload"]
+
+        if kind in ("x11_cmd", "x11_exec", "x11_gpu"):
+            self._execute_x11(kind, payload)
+            return
+
+        if kind == "run_test":
+            self.emit_action_and_exit(
+                target_dir=str(self.current_dir),
+                exec_cmd=sys.executable,
+                args=[str(Path(__file__).resolve()), "--test"],
+            )
 
         if kind == "launch_cli":
             cmd = payload["cmd"]
             if not payload["installed"]:
                 self.set_status(f"Chua cai '{cmd}' ({payload.get('runtime', 'Termux')}).", Theme.RED)
+                return
+            if not self.config.has_key():
+                self.set_status("Chua co ROUTER_KEY -> bam [k] de dan key (de trong = tu do tim).", Theme.RED)
+                return
+            if self.api_health.get("status") == "KEY ERROR":
+                self.set_status("9Router bao KEY SAI -> bam [k] de nhap lai key.", Theme.RED)
                 return
             ok, msg = self.router.ensure_running()
             if not ok:
@@ -1169,12 +1491,21 @@ class NeonDashboardApp:
             self.set_status(f"Da dong goi {count} file (~{est_tok:,} tok) -> {out_path}", Theme.GREEN)
 
         elif kind == "edit_key":
-            nk = self.prompt_text("Dan API Key noi bo tu 9Router (ROUTER_KEY):")
+            nk = self.prompt_text("Dan API Key noi bo tu 9Router (de trong = tu do tim):")
+            if not nk:
+                nk = self.config.detect_router_key()
             if nk:
-                self.config.state["router_key"] = self.config._sanitize_router_key(nk)
-                self.config.save()
+                self.config.set_key(nk)
                 self.api_health = self.router.probe_api()
-                self.set_status("Da luu ROUTER_KEY moi & kiem tra ket noi.", Theme.GREEN)
+                st = self.api_health.get("status")
+                if st == "AUTHENTICATED":
+                    self.set_status("Key OK - 9Router xac thuc thanh cong.", Theme.GREEN)
+                elif st == "KEY ERROR":
+                    self.set_status("Da luu nhung 9Router bao KEY SAI. Kiem tra lai key.", Theme.RED)
+                else:
+                    self.set_status("Da luu key (9Router dang OFF, bam [r] de bat roi kiem tra).", Theme.AMBER)
+            else:
+                self.set_status("Khong tu tim duoc. Mo http://127.0.0.1:20128 > API Keys > tao key.", Theme.AMBER)
 
         elif kind == "add_bookmark":
             bname = self.prompt_text("Ten hien thi cho thu muc nay:", self.current_dir.name)
@@ -1205,6 +1536,27 @@ class NeonDashboardApp:
                 self.cursor = idx
                 self.execute_item(items[idx])
                 return True
+        if key == "z":
+            self.execute_item({"kind": "run_test", "payload": None})
+            return True
+        if key == "+":
+            self.execute_item({"kind": "add_custom_model", "payload": None})
+            return True
+        if key == "g":
+            self.execute_item({"kind": "cd_custom", "payload": None})
+            return True
+        if key == "b":
+            self.execute_item({"kind": "add_bookmark", "payload": None})
+            return True
+        if key == "x" and self.active_tab != 4:
+            self.active_tab = 4
+            self.cursor = 0
+            return True
+        if self.active_tab == 4 and key in ("s", "d", "w", "e", "u", "v", "x", "o", "f", "a", "n", "h"):
+            for it in self._get_tab_items():
+                if it["hotkey"] == key:
+                    self.execute_item(it)
+                    return True
         if key == "0":
             msg = self.router.stop()
             self.api_health = self.router.probe_api()
@@ -1235,6 +1587,14 @@ class NeonDashboardApp:
 
     def run(self) -> None:
         self.refresh_all(auto_start_router=True)
+        if not self.config.has_key():
+            found = self.config.detect_router_key()
+            if found:
+                self.config.set_key(found)
+                self.api_health = self.router.probe_api()
+                self.set_status("Da tu do key tu 9Router.", Theme.GREEN)
+            else:
+                self.set_status("Chua co ROUTER_KEY -> bam [k] de dan key 9Router.", Theme.RED)
         try:
             while True:
                 self.render()
@@ -1274,21 +1634,50 @@ def collect_kit_status(config: Optional[ConfigStore] = None) -> Dict[str, Any]:
     probe = sup.probe_api()
     return {
         "ok": True,
-        "kit_version": "2.0.0",
+        "kit_version": KIT_VERSION,
         "router_url": sup.base_url,
         "router_open": sup.is_port_open(),
         "router_probe": probe,
         "default_model": cfg.state.get("default_model", "auto-code"),
         "token_profile": cfg.state.get("token_profile", "ultra-save"),
-        "router_key_configured": bool(cfg.state.get("router_key")),
+        "router_key_configured": cfg.has_key(),
+        "x11": SystemTelemetry.x11_status(),
         "clis": SystemTelemetry.audit_clis(),
         "ram": SystemTelemetry.get_ram_summary(),
         "battery": SystemTelemetry.get_battery_pct(),
     }
 
 
+def run_test(cfg: ConfigStore, as_json: bool = False) -> int:
+    report = RouterSupervisor(cfg).probe_all_endpoints()
+    if as_json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0 if report.get("ok") else 1
+
+    key = str(cfg.state.get("router_key", "")).strip()
+    model = cfg.state.get("default_model", "auto-code")
+    print(f"{Theme.CYAN}== VUZ TEST 9Router (v{KIT_VERSION}) =={Theme.RESET}")
+    print(f"  URL   : {RouterSupervisor(cfg).base_url}")
+    print(f"  Model : {model}")
+    print(f"  Key   : {(key[:8] + '...') if key else 'RONG'}")
+    if not report["endpoints"]:
+        print(f"{Theme.RED}  ✖ {report['diagnosis']}{Theme.RESET}")
+        return 1
+    for ep in report["endpoints"]:
+        code = ep["status_code"]
+        mark = f"{Theme.GREEN}✔ {code}{Theme.RESET}" if ep["ok"] else f"{Theme.RED}✖ {code}{Theme.RESET}"
+        print(f"  {mark} {ep['label']} ({ep['latency_ms']}ms)")
+        if not ep["ok"] and ep["detail"]:
+            print(f"      {Theme.GRAY}{ep['detail']}{Theme.RESET}")
+    print()
+    tone = Theme.GREEN if report["ok"] else Theme.AMBER
+    print(f"{tone}→ {report['diagnosis']}{Theme.RESET}")
+    return 0 if report["ok"] else 1
+
+
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Vuz AI Kit Pro TUI & CLI")
+    parser = argparse.ArgumentParser(description=f"Vuz AI Kit Pro v{KIT_VERSION} TUI & CLI")
+    parser.add_argument("--json", action="store_true", help="Machine-readable JSON output")
     parser.add_argument("--action-file", default="", help="JSON action bridge for parent shell")
     parser.add_argument("--headless-start", action="store_true", help="Start 9Router silently")
     parser.add_argument("--headless-stop", action="store_true", help="Stop 9Router silently")
@@ -1296,10 +1685,58 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--profile", choices=list(ConfigStore.TOKEN_PROFILES.keys()), help="Set Token Profile")
     parser.add_argument("--gen-ignore", metavar="DIR", nargs="?", const=".", help="Generate .claudeignore in DIR")
     parser.add_argument("--pack", metavar="DIR", nargs="?", const=".", help="Pack clean workspace into context_pack.txt")
+    parser.add_argument("--set-key", default=None, help="Set ROUTER_KEY and re-sync env/opencode")
+    parser.add_argument("--detect-key", action="store_true", help="Auto-detect key from 9Router db")
+    parser.add_argument("--has-key", action="store_true", help="Exit 0 if a usable key is set")
+    parser.add_argument("--check", action="store_true", help="Print key + 9Router status")
+    parser.add_argument("--test", action="store_true", help="Probe 9Router 4 endpoints (OpenAI/Claude/Gemini)")
     args = parser.parse_args(argv)
 
     cfg = ConfigStore()
     sup = RouterSupervisor(cfg)
+
+    if args.set_key is not None:
+        cfg.set_key(args.set_key)
+        if args.json:
+            print(json.dumps({"ok": cfg.has_key(), "kit_version": KIT_VERSION}, ensure_ascii=False))
+        else:
+            print(f"[Vuz AI Kit] Da luu key ({args.set_key[:8]}...)")
+        return 0
+
+    if args.detect_key:
+        if cfg.has_key():
+            if args.json:
+                print(json.dumps({"ok": True, "already_configured": True}, ensure_ascii=False))
+            else:
+                print("[Vuz AI Kit] Da co key.")
+            return 0
+        found = cfg.detect_router_key()
+        if found:
+            cfg.set_key(found)
+            if args.json:
+                print(json.dumps({"ok": True, "detected": True}, ensure_ascii=False))
+            else:
+                print(f"[Vuz AI Kit] Tu do key tu 9Router ({found[:8]}...)")
+            return 0
+        if args.json:
+            print(json.dumps({"ok": False, "detected": False}, ensure_ascii=False))
+        else:
+            print("[Vuz AI Kit] Chua tim thay key.")
+        return 1
+
+    if args.has_key:
+        return 0 if cfg.has_key() else 1
+
+    if args.test:
+        return run_test(cfg, as_json=args.json)
+
+    if args.check:
+        h = sup.probe_api()
+        if args.json:
+            print(json.dumps({"ok": bool(h["ok"]), "has_key": cfg.has_key(), "probe": h}, ensure_ascii=False))
+        else:
+            print(f"[Vuz AI Kit] key: {'co' if cfg.has_key() else 'CHUA CO'} | 9Router: {h['status']} {h['error']}")
+        return 0 if h["ok"] else 1
 
     if args.status:
         print(json.dumps(collect_kit_status(cfg), indent=2, ensure_ascii=False))

@@ -36,44 +36,71 @@ $("btnUnlockLocal").addEventListener("click", async () => {
   }
 });
 
-async function loadChannelCard(ch) {
-  try {
-    const ota = await apiFetch(`/api/ota/latest?channel=${encodeURIComponent(ch)}`, {
-      skipLocalHandler: true,
-    });
-    const rel = ota.release;
-    if (!rel) {
-      return el("div", { class: "item-card" }, el("strong", { text: ch }), el("div", { class: "muted", text: "No release" }));
-    }
-    const shaText = rel.apk_sha256 ? rel.apk_sha256 : "Pending CI checksum";
-    const safeUrl = typeof rel.apk_url === "string" && rel.apk_url.startsWith("https://") ? rel.apk_url : "";
-    return el(
+function formatMb(bytes) {
+  const n = Number(bytes || 0);
+  if (!n || n <= 0) return "";
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function buildStableDownloadCard(rel) {
+  if (!rel) {
+    return el("div", { class: "item-card muted", text: "Chưa có thông tin phát hành Stable." });
+  }
+  const safeUrl =
+    typeof rel.apk_url === "string" &&
+    rel.apk_url.startsWith("https://") &&
+    !/debug\.apk$/i.test(rel.apk_url)
+      ? rel.apk_url
+      : "https://github.com/vu451/VuzTool-v2.1/releases/latest";
+  const isDirectApk = safeUrl.toLowerCase().endsWith(".apk");
+  const fileName = isDirectApk ? safeUrl.split("/").pop() : "app-universal-release.apk";
+  const cmdBox = $("shaCmdPreview");
+  if (cmdBox) {
+    cmdBox.textContent =
+      `# Linux / Termux / macOS:\nsha256sum ${fileName}\nshasum -a 256 ${fileName}\n\n# Windows PowerShell:\nGet-FileHash .\\${fileName} -Algorithm SHA256`;
+  }
+  const sizeLabel = formatMb(rel.size_bytes);
+  const shaText = rel.apk_sha256 && rel.apk_sha256 !== "pending-ci-sha256"
+    ? rel.apk_sha256
+    : "Đang chờ CI Release ký phát hành";
+  const signerText = rel.signer_cert_sha256 ? rel.signer_cert_sha256 : "Khớp chứng chỉ Release GitHub";
+  const badgeText = rel.is_paused
+    ? "TẠM DỪNG"
+    : `v${rel.version} • Build ${rel.version_code || rel.min_version_code || 5}${sizeLabel ? ` • ${sizeLabel}` : ""}`;
+
+  return el(
+    "div",
+    { class: "item-card stack-sm" },
+    el(
       "div",
-      { class: "item-card stack-sm" },
-      el(
-        "div",
-        { class: "row-between" },
-        el("strong", { text: `${rel.channel} — v${rel.version}` }),
-        el("span", {
-          class: `badge ${rel.is_paused ? "badge-warn" : "badge-ok"}`,
-          text: rel.is_paused ? "PAUSED" : `vc ${rel.version_code || rel.min_version_code}`,
-        })
-      ),
-      el("div", { class: "muted small-text", text: rel.release_notes || "" }),
-      el("div", { class: "mono small-text", text: `SHA-256: ${shaText}` }),
-      safeUrl
+      { class: "row-between" },
+      el("strong", { text: `Vz Tool ${rel.version} (Stable Release)` }),
+      el("span", {
+        class: `badge ${rel.is_paused ? "badge-warn" : "badge-ok"}`,
+        text: badgeText,
+      })
+    ),
+    el("div", { class: "muted small-text", text: rel.release_notes || "" }),
+    el("div", { class: "mono small-text", text: `SHA-256: ${shaText}` }),
+    el("div", { class: "mono small-text", text: `Signer Cert SHA-256: ${signerText}` }),
+    el("div", {
+      class: "small-text muted",
+      text: rel.last_verify_ok ? `URL verified: ${rel.last_verify_detail || "OK"}` : `Min Android: API ${rel.min_sdk || 26} (Android 8.0+)`,
+    }),
+    el(
+      "div",
+      { class: "row-wrap" },
+      !rel.is_paused
         ? el("a", {
             href: safeUrl,
             target: "_blank",
             rel: "noopener noreferrer",
-            class: "btn btn-sm btn-primary",
-            text: `Tải APK (${rel.channel})`,
+            class: "btn btn-primary",
+            text: isDirectApk ? `Tải ngay ${fileName}` : "Mở trang phát hành chính thức (GitHub Releases)",
           })
-        : null
-    );
-  } catch {
-    return el("div", { class: "item-card muted", text: `${ch}: unavailable` });
-  }
+        : el("span", { class: "badge badge-warn", text: "Kênh phát hành đang tạm dừng để kiểm tra" })
+    )
+  );
 }
 
 async function loadHub() {
@@ -89,8 +116,15 @@ async function loadHub() {
       ? "Single Super Admin Active"
       : "Run CLI init-super-admin on server";
 
-    const cards = await Promise.all(["Stable", "Beta", "Dev"].map(loadChannelCard));
-    clearAndAppend($("otaGrid"), ...cards);
+    const [stableOta, betaOta] = await Promise.all([
+      apiFetch("/api/ota/latest?channel=Stable", { skipLocalHandler: true }).catch(() => null),
+      apiFetch("/api/ota/latest?channel=Beta", { skipLocalHandler: true }).catch(() => null),
+    ]);
+    clearAndAppend($("otaPrimaryCard"), buildStableDownloadCard(stableOta && stableOta.release));
+    const betaRel = betaOta && betaOta.release;
+    $("otaOtherChannels").textContent = betaRel && !betaRel.is_paused
+      ? `Kênh Beta hiện có: v${betaRel.version} (chỉ dùng kiểm thử nội bộ).`
+      : "";
   } catch (err) {
     if (err.code === "LOCAL_TOKEN_REQUIRED" || err.code === "LOCAL_TOKEN_EXPIRED") {
       $("localUnlockCard").classList.remove("hidden");

@@ -84,6 +84,7 @@ fun SettingsScreen(
   onSetAppLockTimeout: (Int) -> Unit = {},
   onSignOutGoogle: () -> Unit,
   onLogout: () -> Unit,
+  onOpenSetupCenter: () -> Unit = {},
 ) {
   val context = LocalContext.current
   var backendUrl by remember(settings.backendUrl) { mutableStateOf(settings.backendUrl) }
@@ -186,6 +187,37 @@ fun SettingsScreen(
     }
 
     item {
+      CyberCard(accentColor = NeonCyan.copy(alpha = 0.6f)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              VuzStrings.t(language, "Trung tâm Thiết lập & Sửa lỗi", "Setup & Diagnostics Center"),
+              style = MaterialTheme.typography.titleMedium,
+              color = TextPrimary,
+            )
+            Text(
+              VuzStrings.t(language, "Kiểm tra nhanh kết nối, quyền, PIN và chép báo cáo đã ẩn khóa.", "Check connectivity, permissions, PIN & copy redacted diagnostics."),
+              style = MaterialTheme.typography.labelSmall,
+              color = TextSecondary,
+            )
+          }
+          FilledTonalButton(
+            onClick = onOpenSetupCenter,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("settings_setup_center_button"),
+          ) {
+            Icon(Icons.Filled.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(VuzStrings.t(language, "Mở", "Open"))
+          }
+        }
+      }
+    }
+
+    item {
       CyberCard(accentColor = NeonCyan.copy(alpha = 0.5f)) {
         Text(VuzStrings.t(language, "Trợ lý AI & Đồng bộ", "AI & Cloud Sync"), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         Spacer(Modifier.height(6.dp))
@@ -259,7 +291,7 @@ fun SettingsScreen(
         Spacer(Modifier.height(10.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedButton(
-            onClick = { exportLauncher.launch("kim_vu_export_${System.currentTimeMillis()}.json") },
+            onClick = { exportLauncher.launch("vz_tool_export_${System.currentTimeMillis()}.json") },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("export_personal_json_button"),
           ) {
             Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))

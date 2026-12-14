@@ -150,7 +150,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--x11-enable-external", action="store_true", help="Safely enable allow-external-apps=true")
     p.add_argument("--x11-stop", action="store_true", help="Stop active X11/DE/VNC/code-server desktop processes")
     p.add_argument("--kit", action="store_true", help="Launch Vuz AI Kit Pro 24-bit Neon TUI")
-    p.add_argument("--kit-status", action="store_true", help="Inspect 9Router, Token Profile & installed AI CLIs")
+    p.add_argument("--kit-status", action="store_true", help="Inspect 9Router, X11, Token Profile & installed AI CLIs")
+    p.add_argument("--kit-check", action="store_true", help="Check 9Router key and probe API")
+    p.add_argument("--kit-test", action="store_true", help="Run 4-endpoint 9Router API diagnostic matrix")
+    p.add_argument("--kit-detect-key", action="store_true", help="Auto-detect 9Router key from local store")
+    p.add_argument("--kit-set-key", metavar="KEY", help="Save ROUTER_KEY and re-sync env")
     p.add_argument("--kit-start", action="store_true", help="Start 9Router supervisor in tmux (9r)")
     p.add_argument("--kit-stop", action="store_true", help="Stop 9Router supervisor & release wake-lock")
     p.add_argument("--kit-profile", choices=["ultra-save", "balanced", "deep-think"], help="Set AI Kit Token Profile")
@@ -222,6 +226,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.kit_status:
         _out(collect_kit_status(), args.json)
         return 0
+    if args.kit_check:
+        return kit_main(["--check"] + (["--json"] if args.json else []))
+    if args.kit_test:
+        return kit_main(["--test"] + (["--json"] if args.json else []))
+    if args.kit_detect_key:
+        return kit_main(["--detect-key"] + (["--json"] if args.json else []))
+    if args.kit_set_key is not None:
+        return kit_main(["--set-key", args.kit_set_key] + (["--json"] if args.json else []))
     if args.kit_start:
         return kit_main(["--headless-start"])
     if args.kit_stop:

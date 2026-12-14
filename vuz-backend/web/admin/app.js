@@ -335,12 +335,75 @@ async function renderOverview(container) {
       )
     : el("div", { class: "hidden" });
 
+  const setupInfo = ov.setup || {};
+  const isHttpsOrigin = window.location.protocol === "https:" || window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost";
+  const canOtaCheck = hasAnyPerm(state.user, ["ota.manage"]);
+  const setupRows = [
+    [t("setupSuperAdmin"), Boolean(setupInfo.has_super_admin), setupInfo.has_super_admin ? "OK" : "MISSING"],
+    [t("setupTotp"), Boolean(setupInfo.actor_totp_enabled), setupInfo.actor_totp_enabled ? "2FA ON" : "2FA OFF"],
+    [t("setupHttps"), isHttpsOrigin, window.location.protocol.replace(":", "").toUpperCase()],
+    [t("setupBackup"), Number(setupInfo.last_backup_at || 0) > 0, setupInfo.last_backup_at ? new Date(setupInfo.last_backup_at).toLocaleDateString() : "NONE"],
+    [
+      t("setupOta"),
+      Boolean(setupInfo.ota_sha256_valid && !setupInfo.ota_paused && setupInfo.ota_verify_ok),
+      `${setupInfo.ota_version || "—"} • ${setupInfo.ota_verify_ok ? "VERIFIED" : "UNVERIFIED"}`,
+    ],
+  ];
+  const setupVerifyStatus = el("div", {
+    class: "muted small-text",
+    text: setupInfo.ota_verify_detail ? `OTA: ${setupInfo.ota_verify_detail}` : "",
+  });
+  const btnVerifyOtaSetup = el("button", {
+    type: "button",
+    class: "btn btn-primary",
+    disabled: !canOtaCheck,
+    text: t("verifyOtaUrlBtn"),
+    onClick: async () => {
+      try {
+        const res = await apiFetch("/api/admin/ota/verify-url", {
+          method: "POST",
+          body: JSON.stringify({ channel: "Stable" }),
+        });
+        setupVerifyStatus.textContent = res.detail || (res.ok ? "OK" : "FAILED");
+        showToast(res.ok ? "OTA URL Verified" : res.detail || "Verify failed", res.ok ? "ok" : "error");
+        await renderActiveTab(false);
+      } catch (e) {
+        showToast(e.message, "error");
+      }
+    },
+  });
+  const btnRecheckSetup = el("button", {
+    type: "button",
+    class: "btn",
+    text: t("recheckSetupBtn"),
+    onClick: () => renderActiveTab(true),
+  });
+  const firstSetupCard = el(
+    "div",
+    { class: "card stack-sm", id: "firstTimeSetupCard" },
+    el("h3", { class: "section-title", text: t("firstTimeSetupTitle") }),
+    el("p", { class: "muted small-text", text: t("firstTimeSetupDesc") }),
+    el(
+      "div",
+      { class: "row-wrap" },
+      ...setupRows.map(([lbl, ok, val]) =>
+        el("span", {
+          class: `badge ${ok ? "badge-ok" : "badge-alert"}`,
+          text: `${ok ? "✔" : "⚠"} ${lbl}: ${val}`,
+        })
+      )
+    ),
+    setupVerifyStatus,
+    el("div", { class: "row-wrap" }, btnVerifyOtaSetup, btnRecheckSetup)
+  );
+
   clearAndAppend(
     container,
     el(
       "div",
       { class: "stack-md" },
       el("div", { class: "kpi-grid" }, ...kpiCards),
+      firstSetupCard,
       aiCard,
       el("div", { class: "card" }, el("h3", { class: "section-title", text: t("telemetryChart") }), chartSvg),
       el(
@@ -1283,6 +1346,46 @@ async function renderPlugins(container) {
       }
     },
   });
+  const otaManifestInput = el("textarea", {
+    rows: "3",
+    placeholder: '{"versionName":"3.0.0","versionCode":5,"apkUrl":"https://...","sha256":"..."}',
+  });
+  const btnImportManifest = el("button", {
+    type: "button",
+    class: "btn btn-violet",
+    disabled: !canOta,
+    text: t("importManifestBtn"),
+    onClick: async () => {
+      try {
+        const parsed = JSON.parse(otaManifestInput.value.trim() || "{}");
+        if (!parsed.channel) parsed.channel = otaCh.value;
+        await apiFetch("/api/admin/ota/import-manifest", {
+          method: "POST",
+          body: JSON.stringify(parsed),
+        });
+        showToast("Manifest imported", "ok");
+      } catch (e) {
+        showToast(e.message, "error");
+      }
+    },
+  });
+  const btnVerifyOtaUrl = el("button", {
+    type: "button",
+    class: "btn",
+    disabled: !canOta,
+    text: t("verifyOtaUrlBtn"),
+    onClick: async () => {
+      try {
+        const res = await apiFetch("/api/admin/ota/verify-url", {
+          method: "POST",
+          body: JSON.stringify({ channel: otaCh.value }),
+        });
+        showToast(res.detail || (res.ok ? "OTA verified" : "OTA check failed"), res.ok ? "ok" : "error");
+      } catch (e) {
+        showToast(e.message, "error");
+      }
+    },
+  });
 
   // Plugin review queue filter + items
   const plSearch = el("input", { type: "search", value: pq.q, placeholder: "Search plugin id, name, author..." });
@@ -1490,7 +1593,9 @@ async function renderPlugins(container) {
           el("div", { class: "grid" }, otaVer, otaVc, otaMinVc, otaPct),
           el("label", { class: "check-label" }, otaMand, el("span", { text: "is_mandatory" })),
           otaNotes,
-          el("div", { class: "row-wrap" }, btnPubOta, btnRevokeOta, btnResumeOta)
+          el("div", { class: "row-wrap" }, btnPubOta, btnVerifyOtaUrl, btnRevokeOta, btnResumeOta),
+          otaManifestInput,
+          btnImportManifest
         )
       ),
       el(
