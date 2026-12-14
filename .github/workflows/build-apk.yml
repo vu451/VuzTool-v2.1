@@ -295,10 +295,15 @@ jobs:
       - name: Verify Published Release URLs & Sync Backend OTA
         if: env.HAS_RELEASE_KEYSTORE == 'true'
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_SLUG: ${{ github.repository }}
           VUZ_BACKEND_URL: ${{ secrets.VUZ_BACKEND_URL }}
           VUZ_CI_OTA_TOKEN: ${{ secrets.VUZ_CI_OTA_TOKEN }}
         run: |
-          python3 .github/scripts/release_manifest_tool.py --verify-urls gh_release_assets/release-manifest.json
+          python3 .github/scripts/release_manifest_tool.py \
+            --verify-urls gh_release_assets/release-manifest.json \
+            --repo "$REPO_SLUG" \
+            --tag "$VUZ_RELEASE_TAG"
           if [ -n "$VUZ_BACKEND_URL" ] && [ -n "$VUZ_CI_OTA_TOKEN" ]; then
             python3 - <<'PY'
           import json, os, pathlib

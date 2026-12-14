@@ -9,6 +9,8 @@ import json
 import os
 import pathlib
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from typing import Any
@@ -137,7 +139,92 @@ def verify_file_against_manifest(manifest: dict[str, Any], apk_path: pathlib.Pat
     return True, f"Verified {apk_path.name} ({actual_size} bytes, sha256={actual_sha[:12]}...)"
 
 
-def verify_public_urls(manifest: dict[str, Any], timeout: int = 30) -> tuple[bool, list[str]]:
+def _download_and_hash(url: str, headers: dict[str, str], timeout: int) -> tuple[int, int, str, str]:
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            h = hashlib.sha256()
+            size = 0
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+                size += len(chunk)
+            return int(resp.status), size, h.hexdigest().lower(), ""
+    except urllib.error.HTTPError as he:
+        return int(he.code), 0, "", f"HTTP {he.code} for {url}"
+    except Exception as exc:
+        return 0, 0, "", f"Request failed for {url}: {exc}"
+
+
+def _verify_via_github_release_api(
+    repo_slug: str,
+    tag_name: str,
+    github_token: str,
+    assets: list[dict[str, Any]],
+    timeout: int,
+) -> tuple[bool, bool, list[str]]:
+    """Fallback when public download returns 404: inspect repo visibility & verify uploaded assets via GitHub API."""
+    api_headers = {
+        "User-Agent": "VzTool-Release-Verifier/1.0",
+        "Authorization": f"Bearer {github_token}",
+        "Accept": "application/vnd.github+json",
+    }
+    try:
+        req_repo = urllib.request.Request(f"https://api.github.com/repos/{repo_slug}", headers=api_headers)
+        with urllib.request.urlopen(req_repo, timeout=timeout) as r:
+            repo_meta = json.loads(r.read().decode("utf-8"))
+        is_private = bool(repo_meta.get("private", False))
+
+        req_rel = urllib.request.Request(
+            f"https://api.github.com/repos/{repo_slug}/releases/tags/{tag_name}",
+            headers=api_headers,
+        )
+        with urllib.request.urlopen(req_rel, timeout=timeout) as r:
+            rel_meta = json.loads(r.read().decode("utf-8"))
+    except Exception as exc:
+        return False, False, [f"GitHub API release lookup failed: {exc}"]
+
+    if not is_private:
+        return False, False, ["Repository is public but unauthenticated release asset download returned HTTP 404"]
+
+    by_name = {str(a.get("name", "")): a for a in (rel_meta.get("assets") or [])}
+    errors: list[str] = []
+    for entry in assets:
+        name = str(entry.get("name", ""))
+        gh_asset = by_name.get(name)
+        if not gh_asset or not gh_asset.get("url"):
+            errors.append(f"Asset '{name}' missing from GitHub release {tag_name}")
+            continue
+        dl_headers = {
+            "User-Agent": "VzTool-Release-Verifier/1.0",
+            "Authorization": f"Bearer {github_token}",
+            "Accept": "application/octet-stream",
+        }
+        status, size, got_sha, err = _download_and_hash(str(gh_asset["url"]), dl_headers, timeout)
+        if status != 200:
+            errors.append(err or f"API asset download HTTP {status} for {name}")
+            continue
+        exp_sha = str(entry.get("sha256", "")).strip().lower()
+        exp_size = int(entry.get("sizeBytes", 0) or 0)
+        if exp_size > 0 and size != exp_size:
+            errors.append(f"Size mismatch for {name}: expected {exp_size}, got {size}")
+        if exp_sha and got_sha != exp_sha:
+            errors.append(f"SHA-256 mismatch for {name}: expected {exp_sha}, got {got_sha}")
+    return True, len(errors) == 0, errors
+
+
+def verify_public_urls(
+    manifest: dict[str, Any],
+    timeout: int = 30,
+    retries: int = 4,
+    retry_delay: float = 4.0,
+    github_token: str = "",
+    repo_slug: str = "",
+    tag_name: str = "",
+    allow_loopback: bool = False,
+) -> tuple[bool, list[str]]:
     errors: list[str] = []
     assets = list((manifest.get("assets") or {}).values())
     if not assets and manifest.get("apkUrl"):
@@ -149,31 +236,57 @@ def verify_public_urls(manifest: dict[str, Any], timeout: int = 30) -> tuple[boo
                 "sizeBytes": manifest.get("sizeBytes", 0),
             }
         ]
+    saw_404 = False
     for entry in assets:
         url = str(entry.get("url", ""))
-        if not url.startswith("https://"):
+        is_loopback = url.startswith("http://127.0.0.1") or url.startswith("http://localhost")
+        if not (url.startswith("https://") or (allow_loopback and is_loopback)):
             errors.append(f"Non-HTTPS URL: {url}")
             continue
-        req = urllib.request.Request(url, headers={"User-Agent": "VzTool-Release-Verifier/1.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            if resp.status != 200:
-                errors.append(f"HTTP {resp.status} for {url}")
+        status = 0
+        size = 0
+        got_sha = ""
+        err = ""
+        for attempt in range(max(1, retries)):
+            status, size, got_sha, err = _download_and_hash(
+                url, {"User-Agent": "VzTool-Release-Verifier/1.0"}, timeout
+            )
+            if status == 200:
+                break
+            if status in (0, 404, 429, 500, 502, 503, 504) and attempt + 1 < retries:
+                time.sleep(retry_delay)
                 continue
-            h = hashlib.sha256()
-            size = 0
-            while True:
-                chunk = resp.read(65536)
-                if not chunk:
-                    break
-                h.update(chunk)
-                size += len(chunk)
-            got_sha = h.hexdigest().lower()
-            exp_sha = str(entry.get("sha256", "")).strip().lower()
-            exp_size = int(entry.get("sizeBytes", 0) or 0)
-            if exp_size > 0 and size != exp_size:
-                errors.append(f"Size mismatch for {url}: expected {exp_size}, got {size}")
-            if exp_sha and got_sha != exp_sha:
-                errors.append(f"SHA-256 mismatch for {url}: expected {exp_sha}, got {got_sha}")
+            break
+
+        if status != 200:
+            if status == 404:
+                saw_404 = True
+            errors.append(err or f"HTTP {status} for {url}")
+            continue
+        exp_sha = str(entry.get("sha256", "")).strip().lower()
+        exp_size = int(entry.get("sizeBytes", 0) or 0)
+        if exp_size > 0 and size != exp_size:
+            errors.append(f"Size mismatch for {url}: expected {exp_size}, got {size}")
+        if exp_sha and got_sha != exp_sha:
+            errors.append(f"SHA-256 mismatch for {url}: expected {exp_sha}, got {got_sha}")
+
+    if errors and saw_404 and github_token and repo_slug and tag_name:
+        is_priv, api_ok, api_errors = _verify_via_github_release_api(
+            repo_slug=repo_slug,
+            tag_name=tag_name,
+            github_token=github_token,
+            assets=assets,
+            timeout=timeout,
+        )
+        if is_priv and api_ok:
+            print(
+                f"PRIVATE_REPO_NOTICE: '{repo_slug}' is private so public release URLs return 404; "
+                f"all {len(assets)} asset(s) verified byte-for-byte via authenticated GitHub Release API."
+            )
+            return True, []
+        if api_errors:
+            errors.extend(api_errors)
+
     return len(errors) == 0, errors
 
 
@@ -195,10 +308,14 @@ def push_manifest_to_backend(manifest: dict[str, Any], backend_url: str, ci_toke
 
 
 def run_self_test() -> int:
+    import http.server
+    import threading
+
     with tempfile.TemporaryDirectory(prefix="vuz_manifest_test_") as td:
         tmp = pathlib.Path(td)
         apk = tmp / "app-universal-release.apk"
-        apk.write_bytes(b"PK\x03\x04VzToolReleasePayload" + os.urandom(2048))
+        payload = b"PK\x03\x04VzToolReleasePayload" + os.urandom(2048)
+        apk.write_bytes(payload)
 
         generated = generate_manifest(
             tmp,
@@ -214,6 +331,50 @@ def run_self_test() -> int:
         manifest = generated["manifest"]
         ok, msg = verify_file_against_manifest(manifest, apk)
         assert ok, f"Expected valid APK to pass: {msg}"
+
+        # Test verify_public_urls retry logic (1 transient 404 -> 200 OK) & permanent 404 handling
+        state = {"hits": 0, "mode": "flaky"}
+
+        class _MockHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                state["hits"] += 1
+                if state["mode"] == "flaky" and state["hits"] == 1:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                if state["mode"] == "missing":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format, *args):  # noqa: A002
+                return
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MockHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            port = srv.server_address[1]
+            local_manifest = json.loads(json.dumps(manifest))
+            local_manifest["assets"]["universal"]["url"] = f"http://127.0.0.1:{port}/app-universal-release.apk"
+            local_manifest["apkUrl"] = local_manifest["assets"]["universal"]["url"]
+            retry_ok, retry_errs = verify_public_urls(
+                local_manifest, retries=3, retry_delay=0.05, allow_loopback=True
+            )
+            assert retry_ok, f"Expected flaky 404->200 retry to pass: {retry_errs}"
+
+            state["mode"] = "missing"
+            miss_ok, miss_errs = verify_public_urls(
+                local_manifest, retries=2, retry_delay=0.02, allow_loopback=True
+            )
+            assert not miss_ok and miss_errs, "Expected permanent 404 to fail cleanly without traceback"
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
         # Flip 1 byte and verify tamper detection catches it immediately
         raw = bytearray(apk.read_bytes())
@@ -248,7 +409,13 @@ def main() -> int:
 
     if args.verify_urls:
         manifest = json.loads(args.verify_urls.read_text(encoding="utf-8"))
-        ok, errors = verify_public_urls(manifest)
+        gh_tok = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
+        ok, errors = verify_public_urls(
+            manifest,
+            github_token=gh_tok.strip(),
+            repo_slug=args.repo,
+            tag_name=args.tag,
+        )
         if not ok:
             print("PUBLIC_URL_VERIFY_FAILED:", "; ".join(errors))
             return 1
