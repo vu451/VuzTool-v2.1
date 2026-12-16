@@ -18,6 +18,24 @@ import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import java.security.cert.X509Certificate
+
+data class AuthDiagnosticReport(
+  val ok: Boolean,
+  val diagnosisCode: String,
+  val httpStatus: Int,
+  val isHttps: Boolean,
+  val tlsProtocol: String = "",
+  val cipherSuite: String = "",
+  val certSubject: String = "",
+  val certExpiresInDays: Long? = null,
+  val clockSkewSec: Long? = null,
+  val tokenPresent: Boolean = false,
+  val tokenValid: Boolean = false,
+  val tokenExpired: Boolean = false,
+  val errorCode: String = "NONE",
+  val hints: List<String> = emptyList(),
+)
 
 data class BackendProbeResult(
   val reachable: Boolean,
@@ -172,6 +190,130 @@ class VuzServerClient(
       }
     }
     return primary to pRes
+  }
+
+  suspend fun diagnoseAuth401(
+    baseUrl: String,
+    accessToken: String? = null,
+    localSessionToken: String? = null,
+    nowMs: Long = System.currentTimeMillis(),
+  ): AuthDiagnosticReport = withContext(Dispatchers.IO) {
+    val (allowed, urlErr) = isAllowedBackendUrl(baseUrl)
+    val cleanBase = baseUrl.trimEnd('/')
+    val isHttps = cleanBase.lowercase().startsWith("https://")
+    if (!allowed) {
+      return@withContext AuthDiagnosticReport(
+        ok = false,
+        diagnosisCode = "URL_BLOCKED",
+        httpStatus = 0,
+        isHttps = isHttps,
+        errorCode = "VZ-4003",
+        hints = listOf(urlErr ?: "URL must use HTTPS or localhost"),
+      )
+    }
+
+    runCatching {
+      val req = Request.Builder()
+        .url("$cleanBase/api/diagnostics/auth")
+        .apply {
+          if (!localSessionToken.isNullOrBlank()) header("X-Vuz-Session-Token", localSessionToken.trim())
+          if (!accessToken.isNullOrBlank()) header("Authorization", "Bearer ${accessToken.trim()}")
+        }
+        .get()
+        .build()
+
+      httpClient.newCall(req).execute().use { resp ->
+        val body = resp.body?.string().orEmpty()
+        val hs = resp.handshake
+        val tlsProto = hs?.tlsVersion?.javaName.orEmpty()
+        val cipher = hs?.cipherSuite?.javaName.orEmpty()
+        val peerCert = hs?.peerCertificates?.firstOrNull() as? X509Certificate
+        val certSubject = peerCert?.subjectX500Principal?.name.orEmpty().take(120)
+        val certDays = peerCert?.notAfter?.time?.let { expMs ->
+          TimeUnit.MILLISECONDS.toDays(expMs - nowMs)
+        }
+
+        val json = runCatching { JSONObject(body) }.getOrNull()
+        val serverEpoch = json?.optLong("server_epoch_sec", 0L) ?: 0L
+        val skewSec = if (serverEpoch > 0L) kotlin.math.abs((nowMs / 1000L) - serverEpoch) else null
+        val jsonHints = buildList {
+          val arr = json?.optJSONArray("hints")
+          if (arr != null) {
+            for (i in 0 until arr.length()) {
+              arr.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+          }
+          if (skewSec != null && skewSec > 120L) {
+            add("Device clock differs from server by ${skewSec}s (anti-replay allows ±300s). Sync automatic date/time.")
+          }
+        }
+
+        if (resp.code == 401) {
+          val code = json?.optString("code", "UNAUTHORIZED").orEmpty()
+          val mappedErr = if (code == "LOCAL_TOKEN_REQUIRED" || code == "LOCAL_TOKEN_EXPIRED") "VZ-1002" else "VZ-1003"
+          return@use AuthDiagnosticReport(
+            ok = false,
+            diagnosisCode = code.ifBlank { "HTTP_401" },
+            httpStatus = 401,
+            isHttps = isHttps,
+            tlsProtocol = tlsProto,
+            cipherSuite = cipher,
+            certSubject = certSubject,
+            certExpiresInDays = certDays,
+            clockSkewSec = skewSec,
+            tokenPresent = !accessToken.isNullOrBlank(),
+            tokenValid = false,
+            tokenExpired = code == "TOKEN_EXPIRED",
+            errorCode = mappedErr,
+            hints = jsonHints.ifEmpty {
+              listOf(
+                json?.optString("error").orEmpty().ifBlank {
+                  "HTTP 401 Unauthorized — check X-Vuz-Session-Token or sign in again."
+                }
+              )
+            },
+          )
+        }
+
+        val diagCode = json?.optString("diagnosis_code", "HTTP_${resp.code}").orEmpty()
+        val tokValid = json?.optBoolean("token_valid", false) ?: false
+        val tokExpired = json?.optBoolean("token_expired", false) ?: false
+        val mappedErr = when {
+          !resp.isSuccessful -> "VZ-1001"
+          diagCode == "TOKEN_EXPIRED" || diagCode == "INVALID_TOKEN" || diagCode == "MISSING_CREDENTIALS" -> "VZ-1003"
+          else -> "NONE"
+        }
+        AuthDiagnosticReport(
+          ok = resp.isSuccessful && (tokValid || accessToken.isNullOrBlank()),
+          diagnosisCode = diagCode,
+          httpStatus = resp.code,
+          isHttps = isHttps,
+          tlsProtocol = tlsProto,
+          cipherSuite = cipher,
+          certSubject = certSubject,
+          certExpiresInDays = certDays,
+          clockSkewSec = skewSec,
+          tokenPresent = json?.optBoolean("token_present", !accessToken.isNullOrBlank()) ?: !accessToken.isNullOrBlank(),
+          tokenValid = tokValid,
+          tokenExpired = tokExpired,
+          errorCode = mappedErr,
+          hints = jsonHints,
+        )
+      }
+    }.getOrElse { exc ->
+      val msg = exc.message.orEmpty()
+      val isTlsFailure = msg.contains("SSL", ignoreCase = true) ||
+        msg.contains("Cert", ignoreCase = true) ||
+        msg.contains("Trust", ignoreCase = true)
+      AuthDiagnosticReport(
+        ok = false,
+        diagnosisCode = if (isTlsFailure) "TLS_HANDSHAKE_FAILED" else "CONNECTION_FAILED",
+        httpStatus = 0,
+        isHttps = isHttps,
+        errorCode = if (isTlsFailure) "VZ-4003" else "VZ-1001",
+        hints = listOf(msg.ifBlank { "Unable to reach diagnostic endpoint" }),
+      )
+    }
   }
 
   suspend fun remoteRegister(baseUrl: String, username: String, password: String, deviceId: String): Result<JSONObject> =

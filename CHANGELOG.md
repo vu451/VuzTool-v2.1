@@ -1,4 +1,11 @@
-# Changelog — Vuz Tool v3.0.0 Ecosystem
+# Changelog — VZ TOOL ULTRA Ecosystem (v1.0.0)
+
+## v1.0.0 (VZ TOOL ULTRA — Liquid Glass, Security Inspector, Load Tester, Link/Key & Watchtower)
+- **Version Re-baseline (`1.0.0`, `versionCode = 6`):** Synchronized `gradle.properties`, Android APK (`BuildConfig.VERSION_NAME`), `vuz-backend`, `vuz-tool-termux`, CI release manifests, and Web portals to `v1.0.0` while keeping monotonic Android `versionCode = 6`.
+- **P0 HTTP 401 & HTTPS Diagnostics:** Added `GET /api/diagnostics/auth` (secret-free header/cookie/token/clock inspection), `GET /api/system/host-metrics` (real host OS CPU/RAM/disk telemetry), and Android `VuzServerClient.diagnoseAuth401(...)` with HTTPS TLS chain & clock skew detection.
+- **Liquid Glass UI Redesign:** Upgraded Web Frontend (`styles.css`, `index.html`, `portal.html`, `admin.html`) and Android Compose Theme (`Color.kt`, `Theme.kt`, `CyberComponents.kt`) to VisionOS-inspired dark frosted Liquid Glass (`#070B16` / `#0D1424` / `#69A7FF` / `#A78BFA`) preserving WCAG AA/AAA contrast and `rememberReduceMotion()`.
+- **Core Real Security & Load Modules:** Added `WebSecurityInspector.kt` (real redirect chain, HSTS/CSP/CORS/Cookie flags, TLS expiry, mixed-content audit, 0–100 score) and `AuthorizedLoadTester.kt` (owner confirmation, allowlist enforcement, concurrency/RPS/duration caps, EMERGENCY STOP, and error/latency auto-abort).
+- **Lawful Link & Key Manager + Social Watchtower:** Added SQLite tables & authenticated CRUD APIs (`/api/links`, `/api/keys`, `/api/watchtower/sources`) with SSRF protection, SHA-256 hash-only owner API keys, safe RSS/Atom feed keyword monitoring, and full retention purge, wired into Android `OnlineCenterScreen` (`Ultra Lab`) & `DevStudioAndEcosystemScreen`.
 
 ## v3.0.0 (Master Upgrade — Stages 1–7)
 - **Single Source of Truth Versioning (`3.0.0`, `versionCode >= 5`):** Synchronized `gradle.properties`, `app/build.gradle.kts`, `vuz-backend`, `vuz-tool-termux`, OTA seed/API metadata, CI release workflows, and `CHANGELOG.md`, verified by `.github/scripts/verify_version_sync.py`.

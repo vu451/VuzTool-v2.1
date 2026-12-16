@@ -24,9 +24,9 @@ import java.util.Locale
 class Stage1FoundationTest {
 
   @Test
-  fun buildConfig_matchesSynchronizedV3Baseline() {
-    assertEquals("3.0.0", BuildConfig.VERSION_NAME)
-    assertTrue("VERSION_CODE should be >= 5", BuildConfig.VERSION_CODE >= 5)
+  fun buildConfig_matchesSynchronizedV1Baseline() {
+    assertEquals("1.0.0", BuildConfig.VERSION_NAME)
+    assertTrue("VERSION_CODE should be >= 6", BuildConfig.VERSION_CODE >= 6)
     assertTrue(
       "DISTRIBUTION_CHANNEL must be direct or store",
       BuildConfig.DISTRIBUTION_CHANNEL in setOf("direct", "store"),

@@ -37,8 +37,12 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.core.security.SecureByokStore
 import com.example.data.model.AppLanguage
 import com.example.data.model.RiskLevel
+import com.example.data.remote.HostMetricsSnapshot
+import com.example.data.remote.UltraEcosystemClient
+import com.example.data.remote.VuzServerClient
 import com.example.security.CryptoVault
 import com.example.security.DistributionPolicy
 import com.example.tools.*
@@ -218,6 +222,13 @@ private fun EcosystemPowerPanel(
   var pendingVpnConsentIntent by remember { mutableStateOf<android.content.Intent?>(null) }
   var showOverlayRationale by remember { mutableStateOf(false) }
   var pendingTermuxConfirm by remember { mutableStateOf<Pair<String, AiRiskAssessment>?>(null) }
+  val ecoScope = rememberCoroutineScope()
+  val ecoClient = remember { UltraEcosystemClient() }
+  val serverClient = remember { VuzServerClient() }
+  val byokStore = remember(context) { SecureByokStore(context.applicationContext) }
+  var hostSnapshot by remember { mutableStateOf<HostMetricsSnapshot?>(null) }
+  var hostStatusMsg by remember { mutableStateOf<String?>(null) }
+  var hostBusy by remember { mutableStateOf(false) }
 
   val vpnDeniedMsg = stringResource(R.string.perm_vpn_denied)
   val overlayDeniedMsg = stringResource(R.string.perm_overlay_denied)
@@ -491,6 +502,76 @@ private fun EcosystemPowerPanel(
               else VuzStrings.t(language, "Nâng cấp Pro để chạy Termux Bridge", "Upgrade Pro for Termux Bridge")
             )
           }
+        }
+      }
+    }
+
+    // 5. Companion Host OS Metrics & Auth 401 Probe
+    item {
+      CyberCard(accentColor = NeonCyan) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            VuzStrings.t(language, "Máy chủ Companion & Chẩn đoán 401", "Companion Host Telemetry & Auth Check"),
+            style = MaterialTheme.typography.titleMedium,
+            color = TextPrimary,
+            modifier = Modifier.weight(1f),
+          )
+          NeonBadge("HOST OS", NeonCyan)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text("Backend: $localServerUrl", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Button(
+            onClick = {
+              ecoScope.launch {
+                hostBusy = true
+                val tok = runCatching { byokStore.getBackendAccessToken() }.getOrDefault("")
+                ecoClient.fetchHostMetrics(localServerUrl, tok.ifBlank { null }, localSessionToken.ifBlank { null })
+                  .onSuccess { snap ->
+                    hostSnapshot = snap
+                    hostStatusMsg = "${snap.hostname} • ${snap.cpuCount} CPU • RAM ${snap.memUsedMb.toInt()}/${snap.memTotalMb.toInt()} MB"
+                  }
+                  .onFailure { hostStatusMsg = it.message }
+                hostBusy = false
+              }
+            },
+            enabled = !hostBusy,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("eco_host_metrics_btn"),
+          ) {
+            Text(VuzStrings.t(language, "Đọc Host Metrics", "Host Metrics"), maxLines = 1)
+          }
+          OutlinedButton(
+            onClick = {
+              ecoScope.launch {
+                hostBusy = true
+                val tok = runCatching { byokStore.getBackendAccessToken() }.getOrDefault("")
+                val rep = serverClient.diagnoseAuth401(
+                  baseUrl = localServerUrl,
+                  accessToken = tok.ifBlank { null },
+                  localSessionToken = localSessionToken.ifBlank { null },
+                )
+                hostStatusMsg = "${rep.diagnosisCode} (${rep.errorCode}): ${rep.hints.firstOrNull().orEmpty()}"
+                hostBusy = false
+              }
+            },
+            enabled = !hostBusy,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("eco_auth_401_btn"),
+          ) {
+            Text(VuzStrings.t(language, "Check 401", "Check 401"), maxLines = 1)
+          }
+        }
+        hostSnapshot?.let { snap ->
+          Spacer(Modifier.height(6.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            NeonBadge("${snap.cpuCount} Cores", NeonCyan)
+            if (snap.memTotalMb > 0) NeonBadge("RAM ${snap.memUsedMb.toInt()}/${snap.memTotalMb.toInt()}MB", ElectricPurple)
+            if (snap.diskTotalGb > 0) NeonBadge("Disk ${snap.diskFreeGb.toInt()}/${snap.diskTotalGb.toInt()}GB", EmeraldSuccess)
+          }
+        }
+        hostStatusMsg?.let { msg ->
+          Spacer(Modifier.height(6.dp))
+          Text(msg, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
         }
       }
     }

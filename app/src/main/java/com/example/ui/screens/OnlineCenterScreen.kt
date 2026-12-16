@@ -49,6 +49,7 @@ private enum class OnlineSubTab(val labelVi: String, val labelEn: String) {
   NET_TOOLS("Mạng & Tốc độ", "Speed & Net"),
   LAN_SCANNER("Quét LAN", "LAN Scan"),
   BOT_WEBHOOK("Bot & Webhook", "Bot & Webhook"),
+  ULTRA_LAB("Ultra Lab", "Ultra Lab"),
 }
 
 @Composable
@@ -620,7 +621,7 @@ fun OnlineCenterScreen(
                 FilledTonalButton(
                   onClick = {
                     onSendWebhookAlert(
-                      "Vuz Tool v3.0 Alert",
+                      "Vuz Tool v${com.example.BuildConfig.VERSION_NAME} Alert",
                       alertText,
                       webhookUrlInput.takeIf { it.isNotBlank() },
                     )
@@ -649,6 +650,10 @@ fun OnlineCenterScreen(
               }
             }
           }
+        }
+
+        OnlineSubTab.ULTRA_LAB -> {
+          ultraLabItems(language = language, settings = settings)
         }
       }
     }

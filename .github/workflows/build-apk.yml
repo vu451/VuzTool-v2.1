@@ -227,8 +227,8 @@ jobs:
 
           VER_NAME=$(awk -F= '/^\s*VUZ_VERSION_NAME/{gsub(/[ \t\r]/,"",$2); print $2}' gradle.properties)
           BASE_CODE=$(awk -F= '/^\s*VUZ_VERSION_CODE/{gsub(/[ \t\r]/,"",$2); print $2}' gradle.properties)
-          VER_NAME="${VER_NAME:-3.0.0}"
-          BASE_CODE="${BASE_CODE:-5}"
+          VER_NAME="${VER_NAME:-1.0.0}"
+          BASE_CODE="${BASE_CODE:-6}"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG_NAME="${GITHUB_REF#refs/tags/}"
           else

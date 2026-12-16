@@ -171,9 +171,10 @@ async function renderActiveTab(showLoader = true) {
 
 // ==================== OVERVIEW TAB ====================
 async function renderOverview(container) {
-  const [ov, aiHealth] = await Promise.all([
+  const [ov, aiHealth, hostMetrics] = await Promise.all([
     apiFetch("/api/admin/overview"),
     apiFetch("/api/admin/metrics/ai-health").catch(() => null),
+    apiFetch("/api/system/host-metrics").catch(() => null),
   ]);
   const s = ov.stats || {};
   const kpis = [
@@ -249,8 +250,8 @@ async function renderOverview(container) {
     svgEl(
       "linearGradient",
       { id: "vuzBarGrad", x1: "0", y1: "0", x2: "0", y2: "1" },
-      svgEl("stop", { offset: "0%", "stop-color": "#00d8f5" }),
-      svgEl("stop", { offset: "100%", "stop-color": "#8b5cf6" })
+      svgEl("stop", { offset: "0%", "stop-color": "#69a7ff" }),
+      svgEl("stop", { offset: "100%", "stop-color": "#a78bfa" })
     )
   );
   const svgNodes = [defs];
@@ -397,6 +398,57 @@ async function renderOverview(container) {
     el("div", { class: "row-wrap" }, btnVerifyOtaSetup, btnRecheckSetup)
   );
 
+  const diagOut = el("pre", { class: "pre-box mono hidden" });
+  const btnRunAuthDiag = el("button", {
+    type: "button",
+    class: "btn btn-primary",
+    text: t("runAuthDiagBtn"),
+    onClick: async () => {
+      diagOut.textContent = t("diagChecking");
+      diagOut.classList.remove("hidden");
+      try {
+        const res = await apiFetch("/api/diagnostics/auth");
+        diagOut.textContent = JSON.stringify(res, null, 2);
+        showToast(res.diagnosis_code || "OK", res.token_valid ? "ok" : "info");
+      } catch (e) {
+        diagOut.textContent = e.message;
+        showToast(e.message, "error");
+      }
+    },
+  });
+  const hm = hostMetrics || {};
+  const mem = hm.memory || {};
+  const dsk = hm.disk || {};
+  const hostBadges = hostMetrics
+    ? [
+        el("span", { class: "badge badge-ok", text: `Host: ${hm.hostname || "localhost"} (${hm.platform || "OS"})` }),
+        el("span", {
+          class: "badge",
+          text: `CPU: ${hm.cpu_count || 1} cores • Load ${Array.isArray(hm.load_avg) ? hm.load_avg.join("/") : "n/a"}`,
+        }),
+        el("span", {
+          class: "badge",
+          text: mem.total_mb ? `RAM: ${mem.used_mb}/${mem.total_mb} MB` : "RAM: N/A",
+        }),
+        el("span", {
+          class: "badge",
+          text: dsk.total_gb ? `Disk Free: ${dsk.free_gb}/${dsk.total_gb} GB` : "Disk: N/A",
+        }),
+        el("span", {
+          class: `badge ${Array.isArray(hm.listening_ports) && hm.listening_ports.length > 0 ? "badge-ok" : ""}`,
+          text: `Ports: ${Array.isArray(hm.listening_ports) && hm.listening_ports.length > 0 ? hm.listening_ports.join(", ") : "8787"}`,
+        }),
+      ]
+    : [];
+  const hostAndDiagCard = el(
+    "div",
+    { class: "card stack-sm", id: "hostAndDiagCard" },
+    el("h3", { class: "section-title", text: t("hostMetricsTitle") }),
+    el("div", { class: "row-wrap" }, ...hostBadges),
+    el("div", { class: "row-wrap" }, btnRunAuthDiag),
+    diagOut
+  );
+
   clearAndAppend(
     container,
     el(
@@ -404,6 +456,7 @@ async function renderOverview(container) {
       { class: "stack-md" },
       el("div", { class: "kpi-grid" }, ...kpiCards),
       firstSetupCard,
+      hostAndDiagCard,
       aiCard,
       el("div", { class: "card" }, el("h3", { class: "section-title", text: t("telemetryChart") }), chartSvg),
       el(

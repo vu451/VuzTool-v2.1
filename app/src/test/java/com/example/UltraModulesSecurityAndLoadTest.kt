@@ -1,0 +1,203 @@
+package com.example
+
+import com.example.data.model.AppLanguage
+import com.example.data.remote.VuzServerClient
+import com.example.tools.AuthorizedLoadTester
+import com.example.tools.LoadTestConfig
+import com.example.tools.WebSecurityInspector
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class UltraModulesSecurityAndLoadTest {
+  private lateinit var server: MockWebServer
+
+  @Before
+  fun setUp() {
+    server = MockWebServer()
+    server.start()
+  }
+
+  @After
+  fun tearDown() {
+    server.shutdown()
+  }
+
+  @Test
+  fun diagnoseAuth401_reportsLocalTokenRequiredAndMapsToVz1002() = runBlocking {
+    server.enqueue(
+      MockResponse()
+        .setResponseCode(401)
+        .setBody("""{"code":"LOCAL_TOKEN_REQUIRED","error":"Local token required","hints":["Copy X-Vuz-Session-Token"]}"""),
+    )
+    val client = VuzServerClient(OkHttpClient.Builder().readTimeout(5, TimeUnit.SECONDS).build())
+    val baseUrl = server.url("/").toString().trimEnd('/')
+    val rep = client.diagnoseAuth401(baseUrl = baseUrl, accessToken = null, localSessionToken = null)
+    assertFalse(rep.ok)
+    assertEquals(401, rep.httpStatus)
+    assertEquals("LOCAL_TOKEN_REQUIRED", rep.diagnosisCode)
+    assertEquals("VZ-1002", rep.errorCode)
+    assertTrue(rep.hints.any { it.contains("X-Vuz-Session-Token") })
+  }
+
+  @Test
+  fun diagnoseAuth401_detectsClockSkewAndValidToken() = runBlocking {
+    val skewEpoch = (System.currentTimeMillis() / 1000L) - 600L
+    server.enqueue(
+      MockResponse()
+        .setResponseCode(200)
+        .setBody(
+          """{"ok":true,"diagnosis_code":"AUTH_OK","server_epoch_sec":$skewEpoch,"token_present":true,"token_valid":true,"token_expired":false,"hints":[]}""",
+        ),
+    )
+    val client = VuzServerClient(OkHttpClient.Builder().readTimeout(5, TimeUnit.SECONDS).build())
+    val rep = client.diagnoseAuth401(
+      baseUrl = server.url("/").toString().trimEnd('/'),
+      accessToken = "header.payload.sig",
+      localSessionToken = "tok123",
+    )
+    assertTrue(rep.ok)
+    assertEquals("AUTH_OK", rep.diagnosisCode)
+    assertTrue((rep.clockSkewSec ?: 0L) >= 590L)
+    assertTrue(rep.hints.any { it.contains("clock", ignoreCase = true) })
+  }
+
+  @Test
+  fun webSecurityInspector_blocksPrivateIpSsrf() = runBlocking {
+    val inspector = WebSecurityInspector()
+    val rep = inspector.inspect("http://169.254.169.254/latest/meta-data/", allowLoopbackForTest = false)
+    assertFalse(rep.ok)
+    assertEquals(0, rep.score)
+    assertTrue(rep.findings.any { it.headerName == "URL-Validation" && it.status == "FAIL" })
+  }
+
+  @Test
+  fun webSecurityInspector_recordsRedirectChainAndScoresHeaders() = runBlocking {
+    server.dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        return when (request.path) {
+          "/start" -> MockResponse()
+            .setResponseCode(302)
+            .addHeader("Location", "/final")
+          "/final" -> MockResponse()
+            .setResponseCode(200)
+            .addHeader("Content-Type", "text/html")
+            .addHeader("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+            .addHeader("X-Frame-Options", "DENY")
+            .addHeader("X-Content-Type-Options", "nosniff")
+            .addHeader("Referrer-Policy", "no-referrer")
+            .addHeader("Permissions-Policy", "camera=(), microphone=()")
+            .addHeader("Access-Control-Allow-Origin", "*")
+            .addHeader("Access-Control-Allow-Credentials", "true")
+            .setBody("<html><body>OK</body></html>")
+          else -> MockResponse().setResponseCode(404)
+        }
+      }
+    }
+    val inspector = WebSecurityInspector()
+    val report = inspector.inspect(server.url("/start").toString(), allowLoopbackForTest = true)
+    assertTrue(report.ok)
+    assertEquals(200, report.finalStatusCode)
+    assertEquals(1, report.redirectChain.size)
+    assertEquals(302, report.redirectChain.first().statusCode)
+    assertTrue(report.findings.any { it.headerName == "Content-Security-Policy" && it.status == "PASS" })
+    assertTrue(report.findings.any { it.headerName == "CORS-Policy" && it.status == "FAIL" })
+    assertTrue(report.toMarkdownReport(AppLanguage.EN).contains("Redirect Chain"))
+    assertTrue(report.toJsonString().contains("redirect_chain"))
+  }
+
+  @Test
+  fun loadTester_enforcesOwnerConfirmationAllowlistAndClamping() = runBlocking {
+    val tester = AuthorizedLoadTester()
+    val rejectedOwner = tester.run(
+      LoadTestConfig(
+        targetUrl = server.url("/ping").toString(),
+        authorizedHostAllowlist = listOf("localhost", "127.0.0.1"),
+        ownerAuthorizationConfirmed = false,
+      ),
+    )
+    assertFalse(rejectedOwner.ok)
+    assertEquals("VALIDATION_REJECTED", rejectedOwner.stopReason)
+
+    val rejectedHost = tester.run(
+      LoadTestConfig(
+        targetUrl = server.url("/ping").toString(),
+        authorizedHostAllowlist = listOf("other.example.com"),
+        ownerAuthorizationConfirmed = true,
+      ),
+    )
+    assertFalse(rejectedHost.ok)
+    assertEquals("VALIDATION_REJECTED", rejectedHost.stopReason)
+
+    assertEquals(10, AuthorizedLoadTester.clampConcurrency(999))
+    assertEquals(20, AuthorizedLoadTester.clampRps(500))
+    assertEquals(30, AuthorizedLoadTester.clampDurationSec(3600))
+  }
+
+  @Test
+  fun loadTester_tripsCircuitBreakerOn5xxAndRespectsEmergencyStop() = runBlocking {
+    val count = AtomicInteger(0)
+    server.dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        val n = count.incrementAndGet()
+        return if (request.path == "/fail") {
+          MockResponse().setResponseCode(503).setBody("unavailable")
+        } else {
+          MockResponse().setResponseCode(200).setBody("ok-$n")
+        }
+      }
+    }
+    val tester = AuthorizedLoadTester()
+    val failRes = tester.run(
+      LoadTestConfig(
+        targetUrl = server.url("/fail").toString(),
+        authorizedHostAllowlist = listOf("localhost", "127.0.0.1"),
+        ownerAuthorizationConfirmed = true,
+        concurrency = 2,
+        requestsPerSecond = 20,
+        durationSeconds = 5,
+      ),
+    )
+    assertTrue(failRes.stoppedEarly)
+    assertTrue(failRes.stopReason.startsWith("CIRCUIT_BREAKER_"))
+    assertTrue(failRes.status5xx >= 5)
+
+    val stopSignal = AtomicBoolean(false)
+    val okRes = tester.run(
+      config = LoadTestConfig(
+        targetUrl = server.url("/ok").toString(),
+        authorizedHostAllowlist = listOf("localhost", "127.0.0.1"),
+        ownerAuthorizationConfirmed = true,
+        concurrency = 2,
+        requestsPerSecond = 10,
+        durationSeconds = 5,
+      ),
+      stopSignal = stopSignal,
+      onProgress = { prog ->
+        if (prog.completedRequests >= 3) {
+          stopSignal.set(true)
+        }
+      },
+    )
+    assertTrue(okRes.stoppedEarly)
+    assertEquals("USER_EMERGENCY_STOP", okRes.stopReason)
+    assertTrue(okRes.status2xx >= 3)
+  }
+}

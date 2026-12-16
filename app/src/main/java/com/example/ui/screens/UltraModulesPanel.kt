@@ -1,0 +1,822 @@
+package com.example.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.core.security.SecureByokStore
+import com.example.data.local.SystemSettingsState
+import com.example.data.model.AppLanguage
+import com.example.data.remote.AuthDiagnosticReport
+import com.example.data.remote.IssuedApiKeyCreated
+import com.example.data.remote.IssuedApiKeyItem
+import com.example.data.remote.ManagedLinkItem
+import com.example.data.remote.UltraEcosystemClient
+import com.example.data.remote.VuzServerClient
+import com.example.data.remote.WatchSourceItem
+import com.example.tools.AuthorizedLoadTester
+import com.example.tools.LoadTestConfig
+import com.example.tools.LoadTestProgress
+import com.example.tools.LoadTestResult
+import com.example.tools.WebSecurityInspector
+import com.example.tools.WebSecurityReport
+import com.example.ui.components.CyberCard
+import com.example.ui.components.NeonBadge
+import com.example.ui.theme.*
+import kotlinx.coroutines.launch
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
+
+fun LazyListScope.ultraLabItems(
+  language: AppLanguage,
+  settings: SystemSettingsState,
+) {
+  item(key = "ultra_lab_host_panel") {
+    UltraLabDashboard(language = language, settings = settings)
+  }
+}
+
+@Composable
+private fun UltraLabDashboard(
+  language: AppLanguage,
+  settings: SystemSettingsState,
+) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val byokStore = remember(context) { SecureByokStore(context.applicationContext) }
+  val serverClient = remember { VuzServerClient() }
+  val ecoClient = remember { UltraEcosystemClient() }
+  val secInspector = remember { WebSecurityInspector() }
+  val loadTester = remember { AuthorizedLoadTester() }
+
+  var statusBanner by remember { mutableStateOf<String?>(null) }
+  var accessToken by remember { mutableStateOf("") }
+
+  // 1. Auth 401 Diagnostics
+  var authDiagRunning by remember { mutableStateOf(false) }
+  var authDiagReport by remember { mutableStateOf<AuthDiagnosticReport?>(null) }
+
+  // 2. Web Security Inspector
+  var secUrl by remember { mutableStateOf("https://example.com") }
+  var secRunning by remember { mutableStateOf(false) }
+  var secReport by remember { mutableStateOf<WebSecurityReport?>(null) }
+
+  // 3. Authorized Load Tester
+  var loadUrl by remember { mutableStateOf("https://example.com") }
+  var loadAllowlist by remember { mutableStateOf("example.com") }
+  var loadOwnerConfirmed by remember { mutableStateOf(false) }
+  var loadConcurrency by remember { mutableFloatStateOf(2f) }
+  var loadRps by remember { mutableFloatStateOf(4f) }
+  var loadDurationSec by remember { mutableFloatStateOf(5f) }
+  var loadRunning by remember { mutableStateOf(false) }
+  var loadProgress by remember { mutableStateOf<LoadTestProgress?>(null) }
+  var loadResult by remember { mutableStateOf<LoadTestResult?>(null) }
+  var activeStopSignal by remember { mutableStateOf<AtomicBoolean?>(null) }
+
+  // 4. Links & API Keys
+  var links by remember { mutableStateOf<List<ManagedLinkItem>>(emptyList()) }
+  var linkSlug by remember { mutableStateOf("") }
+  var linkTarget by remember { mutableStateOf("https://example.com") }
+  var linkCampaign by remember { mutableStateOf("launch-v1") }
+  var keys by remember { mutableStateOf<List<IssuedApiKeyItem>>(emptyList()) }
+  var keyLabel by remember { mutableStateOf("") }
+  var keyScope by remember { mutableStateOf("read") }
+  var newlyIssuedKey by remember { mutableStateOf<IssuedApiKeyCreated?>(null) }
+  var ecoBusy by remember { mutableStateOf(false) }
+
+  // 5. Social Watchtower (RSS/Atom)
+  var watchSources by remember { mutableStateOf<List<WatchSourceItem>>(emptyList()) }
+  var watchPlatform by remember { mutableStateOf("rss") }
+  var watchHandle by remember { mutableStateOf("") }
+  var watchFeedUrl by remember { mutableStateOf("") }
+  var watchKeywords by remember { mutableStateOf("") }
+  var confirmPurgeAll by remember { mutableStateOf(false) }
+
+  fun copyText(label: String, content: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText(label, content))
+    statusBanner = VuzStrings.t(language, "Đã sao chép $label vào Clipboard.", "Copied $label to clipboard.")
+  }
+
+  suspend fun reloadBackendLists(tok: String) {
+    if (tok.isBlank()) return
+    ecoBusy = true
+    ecoClient.listLinks(settings.backendUrl, tok, settings.localServerToken).onSuccess { links = it }
+    ecoClient.listKeys(settings.backendUrl, tok, settings.localServerToken).onSuccess { keys = it }
+    ecoClient.listWatchSources(settings.backendUrl, tok, settings.localServerToken).onSuccess { watchSources = it }
+    ecoBusy = false
+  }
+
+  LaunchedEffect(settings.backendUrl) {
+    val tok = runCatching { byokStore.getBackendAccessToken() }.getOrDefault("")
+    accessToken = tok
+    if (tok.isNotBlank()) {
+      reloadBackendLists(tok)
+    }
+  }
+
+  Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    statusBanner?.let { msg ->
+      Surface(
+        color = SurfaceElevated,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          modifier = Modifier.padding(10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(msg, style = MaterialTheme.typography.bodySmall, color = TextPrimary, modifier = Modifier.weight(1f))
+          IconButton(onClick = { statusBanner = null }) {
+            Icon(Icons.Filled.Close, contentDescription = "Dismiss banner", tint = TextSecondary)
+          }
+        }
+      }
+    }
+
+    // 1. Auth 401 & HTTPS Diagnostic
+    CyberCard(accentColor = NeonCyan) {
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(
+          VuzStrings.t(language, "Chẩn đoán Auth 401 & TLS/HTTPS", "Auth 401 & TLS/HTTPS Diagnostic"),
+          style = MaterialTheme.typography.titleMedium,
+          color = TextPrimary,
+        )
+        NeonBadge(
+          text = if (accessToken.isNotBlank()) "TOKEN READY" else "NO SESSION",
+          color = if (accessToken.isNotBlank()) EmeraldSuccess else AmberWarning,
+        )
+      }
+      Spacer(Modifier.height(4.dp))
+      Text(
+        "Backend: ${settings.backendUrl}",
+        style = MaterialTheme.typography.labelSmall,
+        color = TextSecondary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      Spacer(Modifier.height(8.dp))
+      Button(
+        onClick = {
+          scope.launch {
+            authDiagRunning = true
+            val tok = runCatching { byokStore.getBackendAccessToken() }.getOrDefault("")
+            accessToken = tok
+            authDiagReport = serverClient.diagnoseAuth401(
+              baseUrl = settings.backendUrl,
+              accessToken = tok.ifBlank { null },
+              localSessionToken = settings.localServerToken.ifBlank { null },
+            )
+            authDiagRunning = false
+          }
+        },
+        enabled = !authDiagRunning,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ultra_auth_diag_btn"),
+      ) {
+        Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(
+          if (authDiagRunning) VuzStrings.t(language, "Đang chẩn đoán...", "Running Diagnostic...")
+          else VuzStrings.t(language, "Chẩn đoán 401 & HTTPS", "Run 401 & HTTPS Check"),
+        )
+      }
+      authDiagReport?.let { diag ->
+        Spacer(Modifier.height(8.dp))
+        Surface(
+          color = SurfaceElevated,
+          shape = RoundedCornerShape(10.dp),
+          border = BorderStroke(1.dp, (if (diag.ok) EmeraldSuccess else RoseDanger).copy(alpha = 0.5f)),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+              NeonBadge(diag.diagnosisCode, if (diag.ok) EmeraldSuccess else RoseDanger)
+              NeonBadge("Error: ${diag.errorCode}", NeonCyan)
+              if (diag.tlsProtocol.isNotBlank()) NeonBadge(diag.tlsProtocol, ElectricPurple)
+              diag.clockSkewSec?.let { NeonBadge("Skew: ${it}s", AmberWarning) }
+            }
+            if (diag.certSubject.isNotBlank()) {
+              Text(
+                "Cert: ${diag.certSubject} (${diag.certExpiresInDays?.let { "${it}d" } ?: "n/a"})",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+              )
+            }
+            diag.hints.forEach { hint ->
+              Text("• $hint", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Web Security & Header / CSP Inspector
+    CyberCard(accentColor = ElectricPurple) {
+      Text(
+        VuzStrings.t(language, "Kiểm tra Bảo mật Web (Header / CSP / TLS / Redirect)", "Web Security & Header/CSP Inspector"),
+        style = MaterialTheme.typography.titleMedium,
+        color = TextPrimary,
+      )
+      Spacer(Modifier.height(4.dp))
+      Text(
+        VuzStrings.t(
+          language,
+          "Phân tích chuỗi redirect (không tự bypass), TLS/HSTS, CSP, X-Frame-Options, CORS & Cookie.",
+          "Inspects redirect chain, TLS/HSTS, CSP directives, framing, CORS hazards, and Set-Cookie flags.",
+        ),
+        style = MaterialTheme.typography.bodySmall,
+        color = TextSecondary,
+      )
+      Spacer(Modifier.height(8.dp))
+      OutlinedTextField(
+        value = secUrl,
+        onValueChange = { secUrl = it },
+        label = { Text("HTTPS URL") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("ultra_sec_url_input"),
+      )
+      Spacer(Modifier.height(8.dp))
+      Button(
+        onClick = {
+          scope.launch {
+            secRunning = true
+            secReport = secInspector.inspect(secUrl)
+            secRunning = false
+          }
+        },
+        enabled = !secRunning && secUrl.isNotBlank(),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ultra_sec_run_btn"),
+      ) {
+        Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(
+          if (secRunning) VuzStrings.t(language, "Đang quét...", "Inspecting...")
+          else VuzStrings.t(language, "Quét Header & CSP", "Inspect Security Headers"),
+        )
+      }
+      secReport?.let { rep ->
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            NeonBadge(
+              "Grade ${rep.grade} (${rep.score}/100)",
+              if (rep.score >= 80) EmeraldSuccess else if (rep.score >= 60) AmberWarning else RoseDanger,
+            )
+            NeonBadge("HTTP ${rep.finalStatusCode}", NeonCyan)
+          }
+          Text("${rep.durationMs} ms", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        }
+        if (rep.redirectChain.isNotEmpty()) {
+          Spacer(Modifier.height(6.dp))
+          Text(
+            VuzStrings.t(language, "Chuỗi chuyển hướng (${rep.redirectChain.size}):", "Redirect chain (${rep.redirectChain.size}):"),
+            style = MaterialTheme.typography.labelMedium,
+            color = NeonCyan,
+          )
+          rep.redirectChain.forEachIndexed { idx, hop ->
+            Text(
+              "${idx + 1}. [${hop.statusCode}] ${hop.url} → ${hop.location ?: "-"}",
+              style = MaterialTheme.typography.labelSmall,
+              color = TextSecondary,
+            )
+          }
+        }
+        Spacer(Modifier.height(6.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          rep.findings.forEach { f ->
+            val badgeCol = when (f.status) {
+              "PASS" -> EmeraldSuccess
+              "WARN" -> AmberWarning
+              else -> RoseDanger
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              NeonBadge(f.status, badgeCol)
+              Text(
+                "${f.headerName}: ${if (language == AppLanguage.VI) f.detailVi else f.detailEn}",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextPrimary,
+                modifier = Modifier.weight(1f),
+              )
+            }
+          }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedButton(
+            onClick = { copyText("security_audit.md", rep.toMarkdownReport(language)) },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+          ) {
+            Text("Copy Markdown", maxLines = 1)
+          }
+          OutlinedButton(
+            onClick = { copyText("security_audit.json", rep.toJsonString()) },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+          ) {
+            Text("Copy JSON", maxLines = 1)
+          }
+        }
+      }
+    }
+
+    // 3. Authorized Load Tester (Strictly Bounded + Circuit Breaker + Stop)
+    CyberCard(accentColor = AmberWarning) {
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(
+          VuzStrings.t(language, "Kiểm thử Tải Có Ủy Quyền (HTTP Bench)", "Authorized HTTP Load Tester"),
+          style = MaterialTheme.typography.titleMedium,
+          color = TextPrimary,
+          modifier = Modifier.weight(1f),
+        )
+        NeonBadge("MAX 10W • 20 RPS • 30s", AmberWarning)
+      }
+      Spacer(Modifier.height(6.dp))
+      OutlinedTextField(
+        value = loadUrl,
+        onValueChange = { loadUrl = it },
+        label = { Text(VuzStrings.t(language, "URL mục tiêu (HTTPS hoặc localhost)", "Target URL (HTTPS or localhost)")) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("ultra_load_url_input"),
+      )
+      Spacer(Modifier.height(6.dp))
+      OutlinedTextField(
+        value = loadAllowlist,
+        onValueChange = { loadAllowlist = it },
+        label = { Text(VuzStrings.t(language, "Danh sách Host được phép (cách bởi dấu phẩy)", "Authorized Host Allowlist (comma-separated)")) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("ultra_load_allowlist_input"),
+      )
+      Spacer(Modifier.height(6.dp))
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Checkbox(
+          checked = loadOwnerConfirmed,
+          onCheckedChange = { loadOwnerConfirmed = it },
+          modifier = Modifier.testTag("ultra_load_owner_check"),
+        )
+        Text(
+          VuzStrings.t(
+            language,
+            "Tôi xác nhận đây là máy chủ tôi sở hữu hoặc được ủy quyền kiểm thử tải.",
+            "I confirm I own or hold explicit authorization to load-test this host.",
+          ),
+          style = MaterialTheme.typography.bodySmall,
+          color = TextPrimary,
+          modifier = Modifier.weight(1f),
+        )
+      }
+      val concInt = loadConcurrency.roundToInt().coerceIn(1, 10)
+      val rpsInt = loadRps.roundToInt().coerceIn(1, 20)
+      val durInt = loadDurationSec.roundToInt().coerceIn(1, 30)
+      Text("Workers: $concInt  •  Cap RPS: $rpsInt  •  Duration: ${durInt}s", style = MaterialTheme.typography.labelMedium, color = NeonCyan)
+      Slider(value = loadConcurrency, onValueChange = { loadConcurrency = it }, valueRange = 1f..10f, steps = 8)
+      Slider(value = loadRps, onValueChange = { loadRps = it }, valueRange = 1f..20f, steps = 18)
+      Slider(value = loadDurationSec, onValueChange = { loadDurationSec = it }, valueRange = 1f..30f, steps = 28)
+
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+          onClick = {
+            val stopSig = AtomicBoolean(false)
+            activeStopSignal = stopSig
+            loadResult = null
+            loadProgress = null
+            loadRunning = true
+            val allowlist = loadAllowlist.split(",").map { it.trim() }.filter { it.isNotBlank() }
+            scope.launch {
+              val res = loadTester.run(
+                config = LoadTestConfig(
+                  targetUrl = loadUrl,
+                  authorizedHostAllowlist = allowlist,
+                  ownerAuthorizationConfirmed = loadOwnerConfirmed,
+                  concurrency = concInt,
+                  requestsPerSecond = rpsInt,
+                  durationSeconds = durInt,
+                ),
+                stopSignal = stopSig,
+                onProgress = { prog -> loadProgress = prog },
+              )
+              loadResult = res
+              loadRunning = false
+              activeStopSignal = null
+            }
+          },
+          enabled = !loadRunning,
+          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ultra_load_start_btn"),
+        ) {
+          Text(VuzStrings.t(language, "Chạy Kiểm thử", "Start Load Test"))
+        }
+        Button(
+          onClick = { activeStopSignal?.set(true) },
+          enabled = loadRunning,
+          colors = ButtonDefaults.buttonColors(containerColor = RoseDanger),
+          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ultra_load_stop_btn"),
+        ) {
+          Text("EMERGENCY STOP", fontWeight = FontWeight.Bold)
+        }
+      }
+      loadProgress?.takeIf { loadRunning }?.let { prog ->
+        Spacer(Modifier.height(6.dp))
+        Text(
+          "Live: ${prog.completedRequests} req • ${prog.errorRequests} err • ${String.format(Locale.US, "%.1f", prog.currentRps)} rps • avg ${prog.avgLatencyMs.roundToInt()} ms",
+          style = MaterialTheme.typography.labelSmall,
+          color = NeonCyan,
+        )
+      }
+      loadResult?.let { res ->
+        Spacer(Modifier.height(8.dp))
+        Surface(
+          color = SurfaceElevated,
+          shape = RoundedCornerShape(10.dp),
+          border = BorderStroke(1.dp, (if (res.ok) EmeraldSuccess else AmberWarning).copy(alpha = 0.5f)),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (!res.errorMessage.isNullOrBlank()) {
+              Text(res.errorMessage, style = MaterialTheme.typography.bodySmall, color = RoseDanger)
+            } else {
+              Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                NeonBadge("Total ${res.totalRequests}", NeonCyan)
+                NeonBadge("2xx:${res.status2xx}", EmeraldSuccess)
+                NeonBadge("4xx:${res.status4xx} 5xx:${res.status5xx}", AmberWarning)
+                NeonBadge("NetErr:${res.networkErrors}", RoseDanger)
+              }
+              Text(
+                "Latency ms — min: ${res.minLatencyMs}, avg: ${String.format(Locale.US, "%.1f", res.avgLatencyMs)}, p95: ${res.p95LatencyMs}, max: ${res.maxLatencyMs}",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextPrimary,
+              )
+              Text(
+                "RPS: ${String.format(Locale.US, "%.2f", res.actualRps)} • Bytes: ${res.totalBytes} • Reason: ${res.stopReason}",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+              )
+            }
+          }
+        }
+      }
+    }
+
+    // 4. Managed Links & API Key Workflow Manager
+    CyberCard(accentColor = SurfaceBorder) {
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(
+          VuzStrings.t(language, "Quản lý Link & API Key Sở Hữu", "Managed Links & Scoped API Keys"),
+          style = MaterialTheme.typography.titleMedium,
+          color = TextPrimary,
+          modifier = Modifier.weight(1f),
+        )
+        IconButton(
+          onClick = { scope.launch { reloadBackendLists(accessToken) } },
+          enabled = accessToken.isNotBlank() && !ecoBusy,
+        ) {
+          Icon(Icons.Filled.Refresh, contentDescription = "Reload Links & Keys", tint = NeonCyan)
+        }
+      }
+      if (accessToken.isBlank()) {
+        Spacer(Modifier.height(6.dp))
+        Text(
+          VuzStrings.t(
+            language,
+            "Đăng nhập tài khoản Vuz Backend trong mục Gói Pro để đồng bộ Managed Links, API Keys & Social Watchtower.",
+            "Sign in to your Vuz Backend account in Licenses to sync Managed Links, API Keys & Social Watchtower.",
+          ),
+          style = MaterialTheme.typography.bodySmall,
+          color = AmberWarning,
+        )
+      } else {
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = linkSlug,
+            onValueChange = { linkSlug = it },
+            label = { Text("Slug") },
+            singleLine = true,
+            modifier = Modifier.weight(1f).testTag("ultra_link_slug_input"),
+          )
+          OutlinedTextField(
+            value = linkCampaign,
+            onValueChange = { linkCampaign = it },
+            label = { Text("Campaign") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+          )
+        }
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+          value = linkTarget,
+          onValueChange = { linkTarget = it },
+          label = { Text("Target URL") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(6.dp))
+        Button(
+          onClick = {
+            scope.launch {
+              ecoClient.createLink(settings.backendUrl, accessToken, linkSlug, linkTarget, linkCampaign, "android", settings.localServerToken)
+                .onSuccess {
+                  linkSlug = ""
+                  reloadBackendLists(accessToken)
+                  statusBanner = "Link created: ${it.slug}"
+                }
+                .onFailure { statusBanner = it.message }
+            }
+          },
+          enabled = !ecoBusy && linkSlug.isNotBlank(),
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ultra_create_link_btn"),
+        ) {
+          Text(VuzStrings.t(language, "Tạo Managed Link", "Create Managed Link"))
+        }
+        links.take(6).forEach { item ->
+          Spacer(Modifier.height(6.dp))
+          Surface(color = SurfaceElevated, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("${item.slug} (${item.lastStatus} ${item.lastHttpCode})", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                Text(item.targetUrl, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+              }
+              IconButton(onClick = {
+                scope.launch {
+                  ecoClient.checkLink(settings.backendUrl, accessToken, item.id, settings.localServerToken)
+                    .onSuccess { reloadBackendLists(accessToken) }
+                    .onFailure { statusBanner = it.message }
+                }
+              }) {
+                Icon(Icons.Filled.FactCheck, contentDescription = "Check Link", tint = NeonCyan)
+              }
+              IconButton(onClick = {
+                scope.launch {
+                  ecoClient.deleteLink(settings.backendUrl, accessToken, item.id, settings.localServerToken)
+                    .onSuccess { reloadBackendLists(accessToken) }
+                }
+              }) {
+                Icon(Icons.Filled.Delete, contentDescription = "Delete Link", tint = RoseDanger)
+              }
+            }
+          }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = SurfaceBorder)
+        OutlinedTextField(
+          value = keyLabel,
+          onValueChange = { keyLabel = it },
+          label = { Text(VuzStrings.t(language, "Nhãn API Key mới", "New API Key Label")) },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("ultra_key_label_input"),
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+          listOf("read", "read_write", "webhook", "analytics").forEach { sc ->
+            FilterChip(
+              selected = keyScope == sc,
+              onClick = { keyScope = sc },
+              label = { Text(sc) },
+            )
+          }
+        }
+        Spacer(Modifier.height(6.dp))
+        Button(
+          onClick = {
+            scope.launch {
+              ecoClient.issueKey(settings.backendUrl, accessToken, keyLabel, keyScope, 30, 0, settings.localServerToken)
+                .onSuccess { created ->
+                  keyLabel = ""
+                  newlyIssuedKey = created
+                  reloadBackendLists(accessToken)
+                }
+                .onFailure { statusBanner = it.message }
+            }
+          },
+          enabled = !ecoBusy && keyLabel.isNotBlank(),
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ultra_issue_key_btn"),
+        ) {
+          Text(VuzStrings.t(language, "Cấp API Key (Hiển thị 1 lần)", "Issue Scoped API Key (Shown Once)"))
+        }
+        newlyIssuedKey?.let { created ->
+          Spacer(Modifier.height(6.dp))
+          Surface(
+            color = SurfaceElevated,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.6f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("KEY_ONCE (${created.key.label}):", style = MaterialTheme.typography.labelSmall, color = EmeraldSuccess)
+                Text(created.keyOnce, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+              }
+              IconButton(onClick = { copyText("api_key", created.keyOnce) }) {
+                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy API Key", tint = NeonCyan)
+              }
+            }
+          }
+        }
+        keys.take(6).forEach { k ->
+          Spacer(Modifier.height(6.dp))
+          Surface(color = SurfaceElevated, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("${k.label} [${k.scope}]", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                Text(
+                  "${k.keyPreview} • ${if (k.isRevoked) "REVOKED" else "ACTIVE"}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = if (k.isRevoked) RoseDanger else EmeraldSuccess,
+                )
+              }
+              if (!k.isRevoked) {
+                TextButton(onClick = {
+                  scope.launch {
+                    ecoClient.revokeKey(settings.backendUrl, accessToken, k.id, settings.localServerToken)
+                      .onSuccess { reloadBackendLists(accessToken) }
+                  }
+                }) {
+                  Text(VuzStrings.t(language, "Thu hồi", "Revoke"), color = RoseDanger)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 5. Social Watchtower (Public RSS/Atom Only + Delete All Data)
+    CyberCard(accentColor = EmeraldSuccess) {
+      Text(
+        VuzStrings.t(language, "Social Watchtower (Nguồn RSS/Atom Công Khai)", "Social Watchtower (Public RSS/Atom Feeds)"),
+        style = MaterialTheme.typography.titleMedium,
+        color = TextPrimary,
+      )
+      Spacer(Modifier.height(4.dp))
+      Text(
+        VuzStrings.t(
+          language,
+          "Chỉ dùng nguồn RSS/Atom/API công khai theo cấu hình người dùng. Không auto-login, không vượt captcha.",
+          "Uses user-configured public RSS/Atom feeds only. Zero auto-login or anti-bot bypass.",
+        ),
+        style = MaterialTheme.typography.bodySmall,
+        color = TextSecondary,
+      )
+      if (accessToken.isNotBlank()) {
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+          listOf("rss", "youtube", "reddit", "github").forEach { plat ->
+            FilterChip(selected = watchPlatform == plat, onClick = { watchPlatform = plat }, label = { Text(plat) })
+          }
+        }
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+          value = watchHandle,
+          onValueChange = { watchHandle = it },
+          label = { Text(VuzStrings.t(language, "Tên / Kênh theo dõi", "Channel / Handle Label")) },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("ultra_watch_handle_input"),
+        )
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+          value = watchFeedUrl,
+          onValueChange = { watchFeedUrl = it },
+          label = { Text("RSS / Atom Feed HTTPS URL") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("ultra_watch_feed_input"),
+        )
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+          value = watchKeywords,
+          onValueChange = { watchKeywords = it },
+          label = { Text(VuzStrings.t(language, "Từ khóa lọc (cách dấu phẩy)", "Alert keywords (comma-separated)")) },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Button(
+            onClick = {
+              scope.launch {
+                ecoClient.addWatchSource(settings.backendUrl, accessToken, watchPlatform, watchHandle, watchFeedUrl, watchKeywords, settings.localServerToken)
+                  .onSuccess {
+                    watchHandle = ""
+                    watchFeedUrl = ""
+                    reloadBackendLists(accessToken)
+                    statusBanner = VuzStrings.t(language, "Đã thêm nguồn RSS/Atom.", "Added Watchtower feed source.")
+                  }
+                  .onFailure { statusBanner = it.message }
+              }
+            },
+            enabled = !ecoBusy && watchHandle.isNotBlank() && watchFeedUrl.isNotBlank(),
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ultra_watch_add_btn"),
+          ) {
+            Text(VuzStrings.t(language, "Theo dõi Feed", "Add Feed"))
+          }
+          OutlinedButton(
+            onClick = { confirmPurgeAll = true },
+            enabled = watchSources.isNotEmpty(),
+            modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_watch_purge_btn"),
+          ) {
+            Text(VuzStrings.t(language, "Xóa hết", "Delete All"), color = RoseDanger)
+          }
+        }
+        watchSources.forEach { src ->
+          Spacer(Modifier.height(8.dp))
+          Surface(color = SurfaceElevated, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text("[${src.platform}] ${src.handleOrLabel}", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                  Text("${src.lastStatus}${if (src.isPaused) " • PAUSED" else ""}", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
+                }
+                IconButton(onClick = {
+                  scope.launch {
+                    ecoClient.refreshWatchSource(settings.backendUrl, accessToken, src.id, settings.localServerToken)
+                      .onSuccess { reloadBackendLists(accessToken) }
+                      .onFailure { statusBanner = it.message }
+                  }
+                }) {
+                  Icon(Icons.Filled.Refresh, contentDescription = "Refresh Feed", tint = NeonCyan)
+                }
+                IconButton(onClick = {
+                  scope.launch {
+                    ecoClient.toggleWatchSource(settings.backendUrl, accessToken, src.id, settings.localServerToken)
+                      .onSuccess { reloadBackendLists(accessToken) }
+                  }
+                }) {
+                  Icon(if (src.isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, contentDescription = "Toggle Pause", tint = AmberWarning)
+                }
+                IconButton(onClick = {
+                  scope.launch {
+                    ecoClient.deleteWatchSource(settings.backendUrl, accessToken, src.id, settings.localServerToken)
+                      .onSuccess { reloadBackendLists(accessToken) }
+                  }
+                }) {
+                  Icon(Icons.Filled.Delete, contentDescription = "Delete Source", tint = RoseDanger)
+                }
+              }
+              src.items.take(3).forEach { post ->
+                Text("• ${post.title}", style = MaterialTheme.typography.bodySmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (confirmPurgeAll) {
+    AlertDialog(
+      onDismissRequest = { confirmPurgeAll = false },
+      containerColor = SurfaceDark,
+      title = { Text(VuzStrings.t(language, "Xóa toàn bộ Watchtower?", "Delete All Watchtower Data?"), color = RoseDanger) },
+      text = {
+        Text(
+          VuzStrings.t(
+            language,
+            "Thao tác này sẽ xóa toàn bộ nguồn RSS/Atom và cache bài viết đã lưu trên server.",
+            "This removes all RSS/Atom watch sources and cached feed items on the server.",
+          ),
+          color = TextPrimary,
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            confirmPurgeAll = false
+            scope.launch {
+              ecoClient.purgeAllWatchtower(settings.backendUrl, accessToken, settings.localServerToken)
+                .onSuccess {
+                  watchSources = emptyList()
+                  statusBanner = VuzStrings.t(language, "Đã xóa toàn bộ Watchtower.", "Purged all Watchtower data.")
+                }
+            }
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = RoseDanger),
+        ) {
+          Text(VuzStrings.t(language, "Xóa hết", "Delete All"))
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { confirmPurgeAll = false }) {
+          Text(VuzStrings.t(language, "Hủy", "Cancel"))
+        }
+      },
+    )
+  }
+}

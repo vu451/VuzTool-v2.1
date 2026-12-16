@@ -275,6 +275,54 @@ CREATE TABLE IF NOT EXISTS user_dev_overrides (
   updated_at INTEGER NOT NULL,
   updated_by TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS managed_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  slug TEXT NOT NULL,
+  target_url TEXT NOT NULL,
+  campaign TEXT NOT NULL DEFAULT '',
+  source_tag TEXT NOT NULL DEFAULT 'direct',
+  last_status TEXT NOT NULL DEFAULT 'UNCHECKED',
+  last_http_code INTEGER NOT NULL DEFAULT 0,
+  redirect_target TEXT NOT NULL DEFAULT '',
+  last_checked_at INTEGER NOT NULL DEFAULT 0,
+  click_count INTEGER NOT NULL DEFAULT 0,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  UNIQUE (owner_user_id, slug)
+);
+
+CREATE TABLE IF NOT EXISTS issued_api_keys (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  label TEXT NOT NULL,
+  key_hash TEXT NOT NULL UNIQUE,
+  key_preview TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'read',
+  usage_limit INTEGER NOT NULL DEFAULT 0,
+  usage_count INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER,
+  is_revoked INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS social_watch_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  platform TEXT NOT NULL,
+  handle_or_label TEXT NOT NULL,
+  feed_url TEXT NOT NULL,
+  keywords_json TEXT NOT NULL DEFAULT '[]',
+  last_post_title TEXT NOT NULL DEFAULT '',
+  last_post_url TEXT NOT NULL DEFAULT '',
+  last_post_at INTEGER NOT NULL DEFAULT 0,
+  items_json TEXT NOT NULL DEFAULT '[]',
+  is_paused INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 """
 
 
@@ -377,8 +425,8 @@ class Database:
                 ts = now_ms()
                 rel_url = "https://github.com/vu451/VuzTool-v2.1/releases/latest"
                 for ch, ver, notes in [
-                    ("Stable", __version__, "Ecosystem 3.0.0: Unified version sync, hardened backup rules, channel-gated permissions & structured logging"),
-                    ("Beta", f"{__version__}-beta", "Pre-release channel for Web Admin & Termux X11 validation"),
+                    ("Stable", __version__, "VZ TOOL ULTRA 1.0.0: Liquid Glass UI, P0 Auth/HTTPS Diagnostics, Web Security Inspector, Authorized Load Tester & Lawful Link/Watchtower"),
+                    ("Beta", f"{__version__}-beta", "Pre-release channel for VZ TOOL ULTRA Web Admin & Termux X11 validation"),
                     ("Dev", f"{__version__}-dev", "Nightly experimental build"),
                 ]:
                     conn.execute(

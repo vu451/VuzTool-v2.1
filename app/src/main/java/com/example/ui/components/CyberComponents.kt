@@ -323,20 +323,48 @@ fun CyberCard(
   accentColor: Color = Color.Unspecified,
   content: @Composable ColumnScope.() -> Unit,
 ) {
+  val vuzColors = LocalVuzColors.current
   val outline = MaterialTheme.colorScheme.outline
   val resolvedAccent = if (accentColor == Color.Unspecified || accentColor == SurfaceBorder) outline else accentColor
-  val borderAlpha = if (resolvedAccent == outline) 0.9f else 0.45f
+  val hasCustomAccent = resolvedAccent != outline
+  val borderBrush = if (vuzColors.isDark && !hasCustomAccent) {
+    Brush.verticalGradient(
+      listOf(
+        Color.White.copy(alpha = 0.16f),
+        outline.copy(alpha = 0.85f),
+      ),
+    )
+  } else {
+    Brush.verticalGradient(
+      listOf(
+        resolvedAccent.copy(alpha = if (hasCustomAccent) 0.55f else 0.9f),
+        resolvedAccent.copy(alpha = if (hasCustomAccent) 0.25f else 0.8f),
+      ),
+    )
+  }
+  val glassFill = if (vuzColors.isDark) {
+    Brush.verticalGradient(
+      listOf(
+        Color.White.copy(alpha = 0.06f),
+        Color.Transparent,
+      ),
+    )
+  } else {
+    Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+  }
   Surface(
     modifier = modifier
       .fillMaxWidth()
       .animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)),
     color = MaterialTheme.colorScheme.surface,
     shape = RoundedCornerShape(18.dp),
-    border = BorderStroke(1.dp, resolvedAccent.copy(alpha = borderAlpha)),
+    border = BorderStroke(1.dp, borderBrush),
     tonalElevation = 1.dp,
   ) {
     Column(
-      modifier = Modifier.padding(16.dp),
+      modifier = Modifier
+        .background(glassFill)
+        .padding(16.dp),
       content = content,
     )
   }

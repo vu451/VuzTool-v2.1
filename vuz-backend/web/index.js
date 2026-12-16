@@ -107,7 +107,7 @@ async function loadHub() {
   try {
     const h = await apiFetch("/api/health", { skipAuthHandler: true });
     $("localUnlockCard").classList.add("hidden");
-    $("versionBadge").textContent = `v${h.version} ECOSYSTEM`;
+    $("versionBadge").textContent = `v${h.version} ULTRA`;
     $("stStatus").textContent = h.ok ? "ONLINE" : "ERR";
     $("stUptime").textContent = `v${h.version} • uptime ${h.uptime_sec}s`;
     $("stPubKey").textContent = h.ed25519_public_key_hex;

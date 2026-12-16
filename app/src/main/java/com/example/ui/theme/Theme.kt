@@ -33,11 +33,11 @@ private val VuzDarkColorScheme =
   darkColorScheme(
     primary = NeonCyan,
     onPrimary = DarkBg,
-    primaryContainer = Color(0xFF0B3534),
-    onPrimaryContainer = Color(0xFFA6FFF2),
+    primaryContainer = Color(0xFF13294B),
+    onPrimaryContainer = Color(0xFFD6E6FF),
     secondary = ElectricPurple,
     onSecondary = DarkBg,
-    secondaryContainer = Color(0xFF2D1645),
+    secondaryContainer = Color(0xFF251A48),
     onSecondaryContainer = Color(0xFFF3E8FF),
     tertiary = EmeraldSuccess,
     onTertiary = DarkBg,
@@ -50,10 +50,10 @@ private val VuzDarkColorScheme =
     surfaceVariant = DarkSurfaceElevated,
     onSurfaceVariant = DarkTextSecondary,
     outline = DarkBorder,
-    outlineVariant = Color(0xFF1E2536),
+    outlineVariant = Color(0xFF1E2842),
     inverseSurface = Color(0xFFF3F4F6),
-    inverseOnSurface = Color(0xFF090B10),
-    inversePrimary = Color(0xFF0E7490),
+    inverseOnSurface = Color(0xFF070B16),
+    inversePrimary = Color(0xFF1D4ED8),
     error = RoseDanger,
     onError = DarkBg,
   )
@@ -180,10 +180,10 @@ data class VuzThemePreset(
 
 object VuzThemeRegistry {
   val presets: List<VuzThemePreset> = listOf(
-    VuzThemePreset("default_obsidian", "Vz Cyber Obsidian", "Vz Cyber Obsidian", NeonCyan, VuzDarkColorScheme),
+    VuzThemePreset("default_obsidian", "Liquid Glass Ultra", "Liquid Glass Ultra", NeonCyan, VuzDarkColorScheme),
     VuzThemePreset("theme_cyber_sakura", "Cyber Sakura", "Cyber Sakura", Color(0xFFFF6EC7), CyberSakuraScheme),
-    VuzThemePreset("theme_emerald_matrix", "Emerald Matrix", "Emerald Matrix", Color(0xFF34D399), EmeraldMatrixScheme),
-    VuzThemePreset("theme_solar_gold", "Solar Gold", "Solar Gold", Color(0xFFE6C36A), SolarGoldScheme),
+    VuzThemePreset("theme_emerald_matrix", "Emerald Matrix", "Emerald Matrix", Color(0xFF42D6A4), EmeraldMatrixScheme),
+    VuzThemePreset("theme_solar_gold", "Solar Gold", "Solar Gold", Color(0xFFFFBF69), SolarGoldScheme),
   )
 
   fun resolve(packId: String): ColorScheme =

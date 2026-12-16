@@ -113,6 +113,9 @@ const DICT = {
     setupHttps: "Kết nối HTTPS",
     setupBackup: "Sao lưu gần nhất",
     setupOta: "OTA Stable & SHA-256",
+    hostMetricsTitle: "Tài nguyên Máy chủ & Tự chẩn đoán Auth 401 / HTTPS",
+    runAuthDiagBtn: "Chẩn đoán 401 & HTTPS",
+    diagChecking: "Đang kiểm tra...",
   },
   en: {
     brandTitle: "VUZ TOOL WEB ADMIN",
@@ -228,6 +231,9 @@ const DICT = {
     setupHttps: "HTTPS Origin",
     setupBackup: "Latest Backup",
     setupOta: "OTA Stable & SHA-256",
+    hostMetricsTitle: "Host OS Telemetry & Auth 401 / HTTPS Diagnostic",
+    runAuthDiagBtn: "Run 401 & HTTPS Check",
+    diagChecking: "Checking...",
   },
 };
 

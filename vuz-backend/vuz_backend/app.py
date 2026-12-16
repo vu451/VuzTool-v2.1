@@ -38,6 +38,13 @@ from .security import (
     verify_totp,
 )
 from .termux_bridge import TermuxJobManager, inspect_termux_doctor
+from .ultra_modules import (
+    check_public_link,
+    collect_host_metrics,
+    diagnose_auth_request,
+    fetch_public_rss_feed,
+    validate_public_http_url,
+)
 
 
 class HttpError(Exception):
@@ -64,6 +71,7 @@ class VuzBackendApp:
         self.termux_jobs = TermuxJobManager()
         self.started_at = time.time()
         self.web_dir = web_dir or (Path(__file__).resolve().parent.parent / "web")
+        self.allow_loopback_probes_for_test = False
         self.require_local_token = require_local_token or os.environ.get("VUZ_REQUIRE_LOCAL_TOKEN", "") == "1"
         self.local_session_token = os.environ.get("VUZ_LOCAL_TOKEN", "").strip() or secrets.token_urlsafe(32)
         self.local_token_ttl_sec = max(1, int(local_token_ttl_sec))
@@ -534,6 +542,17 @@ class VuzBackendApp:
                     "users_count": users_cnt,
                     "ed25519_public_key_hex": self.keyring.ed25519_public_hex,
                 },
+            )
+
+        if path == "/api/diagnostics/auth" and method == "GET":
+            return self._json_resp(
+                200,
+                diagnose_auth_request(
+                    headers=headers,
+                    cookies=self._parse_cookies(headers),
+                    verify_jwt_fn=self.keyring.verify_jwt,
+                    require_local_token=self.require_local_token,
+                ),
             )
 
         if path == "/api/termux/doctor" and method == "GET":
@@ -1185,6 +1204,284 @@ class VuzBackendApp:
                     ),
                 )
             return self._json_resp(200, {"ok": True})
+
+        if path == "/api/system/host-metrics" and method == "GET":
+            if client_ip not in ("127.0.0.1", "::1", "localhost") and actor["role"] not in ("admin", "super_admin"):
+                raise HttpError(403, "Host metrics require localhost or Admin role", "FORBIDDEN")
+            return self._json_resp(200, collect_host_metrics(self.data_dir))
+
+        # ---- VZ TOOL ULTRA: Lawful Link & Key Workflow Manager ----
+        if path == "/api/links":
+            if method == "GET":
+                with self.db.connect() as conn:
+                    rows = [
+                        dict(r)
+                        for r in conn.execute(
+                            "SELECT * FROM managed_links WHERE owner_user_id=? ORDER BY id DESC LIMIT 100",
+                            (actor["user_id"],),
+                        ).fetchall()
+                    ]
+                return self._json_resp(200, {"ok": True, "links": rows})
+            if method == "POST":
+                data = self._parse_json(body)
+                slug = re.sub(r"[^a-zA-Z0-9_-]", "", str(data.get("slug", "")).strip())[:48]
+                target_url = str(data.get("target_url", "")).strip()[:500]
+                campaign = str(data.get("campaign", "")).strip()[:80]
+                source_tag = str(data.get("source_tag", "direct")).strip()[:40] or "direct"
+                if not slug or len(slug) < 2:
+                    raise HttpError(400, "slug must be 2-48 alphanumeric/_/- chars", "BAD_SLUG")
+                ok_url, url_err = validate_public_http_url(
+                    target_url, allow_loopback_for_test=self.allow_loopback_probes_for_test
+                )
+                if not ok_url:
+                    raise HttpError(400, url_err, "INVALID_URL")
+                ts = now_ms()
+                with self.db.connect() as conn:
+                    if conn.execute(
+                        "SELECT 1 FROM managed_links WHERE owner_user_id=? AND slug=?",
+                        (actor["user_id"], slug),
+                    ).fetchone() is not None:
+                        raise HttpError(409, f"Slug '{slug}' already exists", "SLUG_EXISTS")
+                    cur = conn.execute(
+                        """INSERT INTO managed_links(
+                            owner_user_id, slug, target_url, campaign, source_tag, last_status, created_at
+                        ) VALUES (?, ?, ?, ?, ?, 'UNCHECKED', ?)""",
+                        (actor["user_id"], slug, target_url, campaign, source_tag, ts),
+                    )
+                    lid = int(cur.lastrowid)
+                    row = dict(conn.execute("SELECT * FROM managed_links WHERE id=?", (lid,)).fetchone())
+                self.db.audit(actor["username"], "link.create", slug, f"campaign={campaign}", "INFO")
+                return self._json_resp(201, {"ok": True, "link": row})
+
+        if path.startswith("/api/links/"):
+            parts = [p for p in path.strip("/").split("/") if p]
+            if len(parts) >= 3 and parts[2].isdigit():
+                lid = int(parts[2])
+                if len(parts) == 3 and method == "DELETE":
+                    with self.db.connect() as conn:
+                        res = conn.execute(
+                            "DELETE FROM managed_links WHERE id=? AND owner_user_id=?",
+                            (lid, actor["user_id"]),
+                        )
+                        if res.rowcount == 0:
+                            raise HttpError(404, "Link not found", "NOT_FOUND")
+                    self.db.audit(actor["username"], "link.delete", f"id:{lid}", "Deleted owned link", "INFO")
+                    return self._json_resp(200, {"ok": True})
+                if len(parts) == 4 and parts[3] == "check" and method == "POST":
+                    if not self.limiter.allow(f"link_chk:{actor['user_id']}", max_requests=20, window_seconds=60):
+                        raise HttpError(429, "Too many link checks", "RATE_LIMITED")
+                    with self.db.connect() as conn:
+                        row = conn.execute(
+                            "SELECT * FROM managed_links WHERE id=? AND owner_user_id=?",
+                            (lid, actor["user_id"]),
+                        ).fetchone()
+                        if row is None:
+                            raise HttpError(404, "Link not found", "NOT_FOUND")
+                        chk = check_public_link(
+                            row["target_url"],
+                            allow_loopback_for_test=self.allow_loopback_probes_for_test,
+                        )
+                        ts = now_ms()
+                        conn.execute(
+                            """UPDATE managed_links
+                               SET last_status=?, last_http_code=?, redirect_target=?, last_checked_at=?
+                               WHERE id=?""",
+                            (chk["status"], int(chk["http_code"]), chk["redirect_target"], ts, lid),
+                        )
+                        updated = dict(conn.execute("SELECT * FROM managed_links WHERE id=?", (lid,)).fetchone())
+                    self.db.audit(actor["username"], "link.check", row["slug"], f"status={chk['status']},code={chk['http_code']}", "INFO")
+                    return self._json_resp(200, {"ok": True, "check": chk, "link": updated})
+
+        if path == "/api/keys":
+            if method == "GET":
+                with self.db.connect() as conn:
+                    rows = [
+                        {
+                            "id": r["id"],
+                            "label": r["label"],
+                            "key_preview": r["key_preview"],
+                            "scope": r["scope"],
+                            "usage_limit": int(r["usage_limit"]),
+                            "usage_count": int(r["usage_count"]),
+                            "expires_at": r["expires_at"],
+                            "is_revoked": bool(r["is_revoked"]),
+                            "created_at": r["created_at"],
+                        }
+                        for r in conn.execute(
+                            "SELECT * FROM issued_api_keys WHERE owner_user_id=? ORDER BY id DESC LIMIT 100",
+                            (actor["user_id"],),
+                        ).fetchall()
+                    ]
+                return self._json_resp(200, {"ok": True, "keys": rows})
+            if method == "POST":
+                data = self._parse_json(body)
+                label = str(data.get("label", "")).strip()[:64]
+                if not label:
+                    raise HttpError(400, "Key label required", "BAD_REQUEST")
+                scope = str(data.get("scope", "read")).strip()[:40] or "read"
+                if scope not in ("read", "read_write", "webhook", "analytics"):
+                    scope = "read"
+                days = min(365, max(0, int(data.get("expires_days", 30) or 0)))
+                usage_limit = min(1_000_000, max(0, int(data.get("usage_limit", 0) or 0)))
+                raw_key = f"vzk_{secrets.token_urlsafe(24)}"
+                preview = f"{raw_key[:8]}...{raw_key[-4:]}"
+                ts = now_ms()
+                expires_at = None if days <= 0 else ts + days * 86_400_000
+                with self.db.connect() as conn:
+                    cur = conn.execute(
+                        """INSERT INTO issued_api_keys(
+                            owner_user_id, label, key_hash, key_preview, scope, usage_limit, expires_at, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (actor["user_id"], label, sha256_hex(raw_key), preview, scope, usage_limit, expires_at, ts),
+                    )
+                    kid = int(cur.lastrowid)
+                self.db.audit(actor["username"], "apikey.issue", label, f"scope={scope},preview={preview}", "INFO")
+                return self._json_resp(
+                    201,
+                    {
+                        "ok": True,
+                        "key_once": raw_key,
+                        "key": {
+                            "id": kid,
+                            "label": label,
+                            "key_preview": preview,
+                            "scope": scope,
+                            "usage_limit": usage_limit,
+                            "usage_count": 0,
+                            "expires_at": expires_at,
+                            "is_revoked": False,
+                            "created_at": ts,
+                        },
+                    },
+                )
+
+        if path.startswith("/api/keys/") and path.endswith("/revoke") and method == "POST":
+            parts = [p for p in path.strip("/").split("/") if p]
+            if len(parts) == 4 and parts[2].isdigit():
+                kid = int(parts[2])
+                with self.db.connect() as conn:
+                    res = conn.execute(
+                        "UPDATE issued_api_keys SET is_revoked=1 WHERE id=? AND owner_user_id=?",
+                        (kid, actor["user_id"]),
+                    )
+                    if res.rowcount == 0:
+                        raise HttpError(404, "API key not found", "NOT_FOUND")
+                self.db.audit(actor["username"], "apikey.revoke", f"id:{kid}", "Revoked owner API key", "WARN")
+                return self._json_resp(200, {"ok": True})
+
+        # ---- VZ TOOL ULTRA: Social Watchtower (Public RSS/Atom Feeds Only) ----
+        if path == "/api/watchtower/all" and method == "DELETE":
+            with self.db.connect() as conn:
+                conn.execute("DELETE FROM social_watch_sources WHERE owner_user_id=?", (actor["user_id"],))
+            self.db.audit(actor["username"], "watchtower.purge_all", "all", "Deleted all synced Watchtower sources & cache", "INFO")
+            return self._json_resp(200, {"ok": True})
+
+        if path == "/api/watchtower/sources":
+            if method == "GET":
+                with self.db.connect() as conn:
+                    rows = []
+                    for r in conn.execute(
+                        "SELECT * FROM social_watch_sources WHERE owner_user_id=? ORDER BY id DESC LIMIT 50",
+                        (actor["user_id"],),
+                    ).fetchall():
+                        d = dict(r)
+                        d["keywords"] = json.loads(d.pop("keywords_json", "[]") or "[]")
+                        d["items"] = json.loads(d.pop("items_json", "[]") or "[]")
+                        d["is_paused"] = bool(d["is_paused"])
+                        rows.append(d)
+                return self._json_resp(200, {"ok": True, "sources": rows})
+            if method == "POST":
+                data = self._parse_json(body)
+                platform_name = str(data.get("platform", "rss")).strip().lower()[:24] or "rss"
+                if platform_name not in ("youtube", "reddit", "github", "telegram", "rss", "x", "discord"):
+                    platform_name = "rss"
+                handle = str(data.get("handle_or_label", "")).strip()[:80]
+                feed_url = str(data.get("feed_url", "")).strip()[:500]
+                raw_kws = data.get("keywords", [])
+                if isinstance(raw_kws, str):
+                    raw_kws = [x.strip() for x in raw_kws.split(",") if x.strip()]
+                kws = [str(k).strip()[:40] for k in (raw_kws if isinstance(raw_kws, list) else []) if str(k).strip()][:10]
+                if not handle:
+                    raise HttpError(400, "handle_or_label required", "BAD_REQUEST")
+                ok_url, url_err = validate_public_http_url(
+                    feed_url, allow_loopback_for_test=self.allow_loopback_probes_for_test
+                )
+                if not ok_url:
+                    raise HttpError(400, url_err, "INVALID_FEED_URL")
+                ts = now_ms()
+                with self.db.connect() as conn:
+                    cur = conn.execute(
+                        """INSERT INTO social_watch_sources(
+                            owner_user_id, platform, handle_or_label, feed_url, keywords_json, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                        (actor["user_id"], platform_name, handle, feed_url, json.dumps(kws), ts, ts),
+                    )
+                    sid = int(cur.lastrowid)
+                self.db.audit(actor["username"], "watchtower.add", f"{platform_name}:{handle}", feed_url[:140], "INFO")
+                return self._json_resp(201, {"ok": True, "id": sid})
+
+        if path.startswith("/api/watchtower/sources/"):
+            parts = [p for p in path.strip("/").split("/") if p]
+            if len(parts) >= 4 and parts[3].isdigit():
+                sid = int(parts[3])
+                if len(parts) == 4 and method == "DELETE":
+                    with self.db.connect() as conn:
+                        res = conn.execute(
+                            "DELETE FROM social_watch_sources WHERE id=? AND owner_user_id=?",
+                            (sid, actor["user_id"]),
+                        )
+                        if res.rowcount == 0:
+                            raise HttpError(404, "Watchtower source not found", "NOT_FOUND")
+                    self.db.audit(actor["username"], "watchtower.delete", f"id:{sid}", "Disconnected watchtower source", "INFO")
+                    return self._json_resp(200, {"ok": True})
+                if len(parts) == 5 and parts[4] == "toggle" and method == "POST":
+                    with self.db.connect() as conn:
+                        row = conn.execute(
+                            "SELECT is_paused FROM social_watch_sources WHERE id=? AND owner_user_id=?",
+                            (sid, actor["user_id"]),
+                        ).fetchone()
+                        if row is None:
+                            raise HttpError(404, "Watchtower source not found", "NOT_FOUND")
+                        next_paused = 0 if int(row["is_paused"]) else 1
+                        conn.execute(
+                            "UPDATE social_watch_sources SET is_paused=?, updated_at=? WHERE id=?",
+                            (next_paused, now_ms(), sid),
+                        )
+                    return self._json_resp(200, {"ok": True, "is_paused": bool(next_paused)})
+                if len(parts) == 5 and parts[4] == "refresh" and method == "POST":
+                    if not self.limiter.allow(f"wt_ref:{actor['user_id']}", max_requests=15, window_seconds=60):
+                        raise HttpError(429, "Too many watchtower refreshes", "RATE_LIMITED")
+                    with self.db.connect() as conn:
+                        row = conn.execute(
+                            "SELECT * FROM social_watch_sources WHERE id=? AND owner_user_id=?",
+                            (sid, actor["user_id"]),
+                        ).fetchone()
+                        if row is None:
+                            raise HttpError(404, "Watchtower source not found", "NOT_FOUND")
+                        if int(row["is_paused"]):
+                            raise HttpError(409, "Source is paused", "SOURCE_PAUSED")
+                        kws = json.loads(row["keywords_json"] or "[]")
+                        ok_feed, items, ferr = fetch_public_rss_feed(
+                            row["feed_url"],
+                            kws,
+                            allow_loopback_for_test=self.allow_loopback_probes_for_test,
+                        )
+                        ts = now_ms()
+                        if not ok_feed:
+                            conn.execute(
+                                "UPDATE social_watch_sources SET last_error=?, updated_at=? WHERE id=?",
+                                (ferr[:200], ts, sid),
+                            )
+                            raise HttpError(502, ferr, "FEED_FETCH_FAILED")
+                        top_title = items[0]["title"] if items else ""
+                        top_url = items[0]["url"] if items else ""
+                        conn.execute(
+                            """UPDATE social_watch_sources
+                               SET last_post_title=?, last_post_url=?, last_post_at=?, items_json=?, last_error='', updated_at=?
+                               WHERE id=?""",
+                            (top_title, top_url, ts, json.dumps(items, ensure_ascii=False), ts, sid),
+                        )
+                    return self._json_resp(200, {"ok": True, "items_count": len(items), "items": items})
 
         # ---- Admin & Super Admin Routes ----
         if path.startswith("/api/admin/"):

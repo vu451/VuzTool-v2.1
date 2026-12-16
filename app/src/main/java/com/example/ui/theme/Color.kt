@@ -9,26 +9,31 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 
-// VzTheme Cyber Dark Palette (High-Contrast WCAG AA/AAA)
-val DarkBg = Color(0xFF090B10)
-val DarkSurface = Color(0xFF121622)
-val DarkSurfaceElevated = Color(0xFF1A2030)
-val DarkBorder = Color(0xFF242B3D)
+// VzTheme Liquid Glass Dark Palette (High-Contrast WCAG AA/AAA)
+val DarkBg = Color(0xFF070B16)
+val DarkSurface = Color(0xFF0D1424)
+val DarkSurfaceElevated = Color(0xFF151F36)
+val DarkBorder = Color(0xFF253252)
 val DarkTextPrimary = Color(0xFFF3F4F6)
-val DarkTextSecondary = Color(0xFF9CA3AF)
+val DarkTextSecondary = Color(0xFFA0AEC0)
 val DarkTextMuted = Color(0xFF8C96A8)
 
-val NeonCyan = Color(0xFF00F5D4)
-val NeonCyanDim = Color(0xFF0E7490)
-val ElectricPurple = Color(0xFFC084FC)
-val ElectricPurpleDim = Color(0xFF7E22CE)
-val VioletDeep = Color(0xFF18142C)
-val VuzRed = Color(0xFFEF4444)
+val LiquidGlassTint = Color(0x12FFFFFF)
+val LiquidGlassBorder = Color(0x22FFFFFF)
+val LiquidBlue = Color(0xFF69A7FF)
+val LiquidViolet = Color(0xFFA78BFA)
+
+val NeonCyan = LiquidBlue
+val NeonCyanDim = Color(0xFF2563EB)
+val ElectricPurple = LiquidViolet
+val ElectricPurpleDim = Color(0xFF7C3AED)
+val VioletDeep = Color(0xFF15122C)
+val VuzRed = Color(0xFFFF647C)
 val VuzRedDim = Color(0xFF991B1B)
 
-val EmeraldSuccess = Color(0xFF34D399)
-val AmberWarning = Color(0xFFFBBF24)
-val RoseDanger = Color(0xFFFB7185)
+val EmeraldSuccess = Color(0xFF42D6A4)
+val AmberWarning = Color(0xFFFFBF69)
+val RoseDanger = Color(0xFFFF647C)
 
 // Light Palette (WCAG >= 4.5:1 / >= 7:1)
 val LightBg = Color(0xFFF6F7FB)
