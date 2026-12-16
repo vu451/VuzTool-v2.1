@@ -14,7 +14,7 @@ def _resolve_version() -> str:
             m = re.search(r"^\s*VUZ_VERSION_NAME\s*=\s*([^\s#]+)", text, re.MULTILINE)
             if m:
                 return m.group(1).strip()
-    return "1.0.0"
+    return "1.1.1"
 
 
 __version__ = _resolve_version()

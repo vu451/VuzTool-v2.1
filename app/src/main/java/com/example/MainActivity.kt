@@ -123,6 +123,7 @@ class MainActivity : FragmentActivity() {
         dynamicColor = rootSettings.dynamicColorEnabled,
         themePackId = rootSettings.selectedThemePackId,
         themeMode = rootSettings.selectedThemeMode,
+        reducedMotion = rootSettings.reducedMotionEnabled,
       ) {
         val pendingWidgetDest by widgetDestState.collectAsStateWithLifecycle()
         val pendingSharedPayload by sharedPayloadState.collectAsStateWithLifecycle()
@@ -378,10 +379,15 @@ fun VuzToolApp(
       else -> "workspace"
     }
 
+    val reduceMotion = com.example.ui.components.rememberReduceMotion()
     AnimatedContent(
       targetState = rootStage,
       transitionSpec = {
-        fadeIn(tween(240)) togetherWith fadeOut(tween(180))
+        if (reduceMotion) {
+          fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+        } else {
+          fadeIn(tween(240)) togetherWith fadeOut(tween(180))
+        }
       },
       label = "root_stage_anim",
       modifier = Modifier.fillMaxSize(),
@@ -611,8 +617,12 @@ fun VuzToolApp(
             AnimatedContent(
               targetState = currentDest,
               transitionSpec = {
-                (fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 16 }) togetherWith
-                  (fadeOut(tween(160)) + slideOutHorizontally(tween(160)) { -it / 24 })
+                if (reduceMotion) {
+                  fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                } else {
+                  (fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 16 }) togetherWith
+                    (fadeOut(tween(160)) + slideOutHorizontally(tween(160)) { -it / 24 })
+                }
               },
               label = "main_nav_anim",
               modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -975,6 +985,7 @@ fun VuzToolApp(
                   backendProbe = backendProbe,
                   onToggleLanguage = vm::toggleLanguage,
                   onSetDynamicColor = vm::setDynamicColorEnabled,
+                  onSetReducedMotion = vm::setReducedMotionEnabled,
                   onSetThemeMode = vm::setThemeMode,
                   onSetAiAdvancedMode = vm::setAiAdvancedMode,
                   onSetAiCloudSync = vm::setAiCloudSyncEnabled,

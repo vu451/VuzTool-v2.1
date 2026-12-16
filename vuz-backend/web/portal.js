@@ -1,7 +1,9 @@
 import {
   apiFetch,
+  applyReduceMotion,
   applyTheme,
   configureApiClient,
+  getSavedReduceMotion,
   getSavedTheme,
   unlockLocalToken,
 } from "./api.js";
@@ -18,13 +20,181 @@ function $(id) {
   return document.getElementById(id);
 }
 
+const SECTIONS = [
+  { id: "overview", containerId: "secOverview", icon: "◈", label: "Tổng quan & License", keywords: "account license ed25519 payment plugin campaign" },
+  { id: "webdev", containerId: "secWebDev", icon: "🛡", label: "Web Dev & Sec", keywords: "web inspect tls header csp hsts json xml url jwt sha256" },
+  { id: "linkskeys", containerId: "secLinksKeys", icon: "🔗", label: "Links & API Keys", keywords: "link shortener redirect csv json api key scoped" },
+  { id: "watchtower", containerId: "secWatchtower", icon: "📡", label: "Social Watchtower", keywords: "rss atom youtube reddit github watchtower feed export markdown" },
+  { id: "loadtest", containerId: "secLoadTest", icon: "⚡", label: "Load Tester", keywords: "load test staging echo circuit breaker rps latency" },
+  { id: "diag", containerId: "secDiag", icon: "🩺", label: "401 & Host Diag", keywords: "auth 401 host metrics runtime docker tmux proot qemu" },
+];
+
+const FAV_STORAGE_KEY = "vuz_portal_favs";
+const RECENT_STORAGE_KEY = "vuz_portal_recents";
+const SIDEBAR_STORAGE_KEY = "vuz_portal_sidebar_collapsed";
+
+const state = {
+  activeSection: "overview",
+  favorites: [],
+  recents: [],
+  sidebarCollapsed: localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1",
+  loadTestRunning: false,
+  loadTestAbort: null,
+  watchtowerFilter: "",
+};
+
+try {
+  const f = JSON.parse(localStorage.getItem(FAV_STORAGE_KEY) || "[]");
+  if (Array.isArray(f)) state.favorites = f.filter((x) => SECTIONS.some((s) => s.id === x));
+} catch {
+  state.favorites = [];
+}
+
+try {
+  const r = JSON.parse(localStorage.getItem(RECENT_STORAGE_KEY) || "[]");
+  if (Array.isArray(r)) state.recents = r.filter((x) => SECTIONS.some((s) => s.id === x)).slice(0, 4);
+} catch {
+  state.recents = [];
+}
+
+function saveFavorites() {
+  localStorage.setItem(FAV_STORAGE_KEY, JSON.stringify(state.favorites));
+}
+
+function pushRecent(sectionId) {
+  state.recents = [sectionId, ...state.recents.filter((x) => x !== sectionId)].slice(0, 4);
+  localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(state.recents));
+}
+
+function toggleFavorite(sectionId) {
+  if (state.favorites.includes(sectionId)) {
+    state.favorites = state.favorites.filter((x) => x !== sectionId);
+  } else {
+    state.favorites = [sectionId, ...state.favorites].slice(0, 5);
+  }
+  saveFavorites();
+  renderQuickChips();
+  renderSidebarAndNav();
+}
+
 function showMode(mode) {
   $("localUnlockCard").classList.toggle("hidden", mode !== "unlock");
   $("authCard").classList.toggle("hidden", mode !== "auth");
   $("portalView").classList.toggle("hidden", mode !== "portal");
   $("btnLogout").classList.toggle("hidden", mode !== "portal");
+  $("portalBottomNav").classList.toggle("hidden", mode !== "portal");
 }
 
+function renderQuickChips() {
+  const favWrap = $("portalFavChips");
+  const recWrap = $("portalRecentChips");
+  if (!favWrap || !recWrap) return;
+
+  const favNodes = [];
+  if (state.favorites.length) {
+    favNodes.push(el("span", { class: "muted small-text", text: "★ Yêu thích:" }));
+    for (const fid of state.favorites) {
+      const sec = SECTIONS.find((s) => s.id === fid);
+      if (!sec) continue;
+      favNodes.push(
+        el("button", {
+          type: "button",
+          class: `chip${state.activeSection === fid ? " active" : ""}`,
+          text: `${sec.icon} ${sec.label}`,
+          onClick: () => selectSection(fid),
+        })
+      );
+    }
+  }
+  clearAndAppend(favWrap, favNodes);
+
+  const recNodes = [];
+  if (state.recents.length) {
+    recNodes.push(el("span", { class: "muted small-text", text: "Gần đây:" }));
+    for (const rid of state.recents) {
+      const sec = SECTIONS.find((s) => s.id === rid);
+      if (!sec) continue;
+      recNodes.push(
+        el("button", {
+          type: "button",
+          class: "chip",
+          text: sec.label,
+          onClick: () => selectSection(rid),
+        })
+      );
+    }
+  }
+  clearAndAppend(recWrap, recNodes);
+}
+
+function renderSidebarAndNav() {
+  const sidebar = $("portalSidebar");
+  if (sidebar) {
+    sidebar.classList.toggle("collapsed", state.sidebarCollapsed);
+  }
+  const query = ($("portalQuickSearch")?.value || "").trim().toLowerCase();
+  const visibleSections = query
+    ? SECTIONS.filter((s) => s.label.toLowerCase().includes(query) || s.keywords.includes(query))
+    : SECTIONS;
+
+  const sideNav = $("portalSidebarNav");
+  if (sideNav) {
+    const btns = visibleSections.map((sec) => {
+      const isFav = state.favorites.includes(sec.id);
+      return el(
+        "div",
+        { class: "row-between" },
+        el("button", {
+          type: "button",
+          class: `sidebar-btn flex-1${state.activeSection === sec.id ? " active" : ""}`,
+          onClick: () => selectSection(sec.id),
+        }, el("span", { text: sec.icon }), el("span", { class: "sidebar-label", text: sec.label })),
+        !state.sidebarCollapsed
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              title: isFav ? "Bỏ yêu thích" : "Ghim yêu thích",
+              text: isFav ? "★" : "☆",
+              onClick: () => toggleFavorite(sec.id),
+            })
+          : null
+      );
+    });
+    clearAndAppend(sideNav, btns);
+  }
+
+  const botNav = $("portalBottomNav");
+  if (botNav) {
+    const mBtns = SECTIONS.map((sec) =>
+      el("button", {
+        type: "button",
+        class: `bottom-nav-btn${state.activeSection === sec.id ? " active" : ""}`,
+        text: `${sec.icon} ${sec.label.split(" ")[0]}`,
+        onClick: () => selectSection(sec.id),
+      })
+    );
+    clearAndAppend(botNav, mBtns);
+  }
+}
+
+async function selectSection(sectionId) {
+  if (!SECTIONS.some((s) => s.id === sectionId)) sectionId = "overview";
+  state.activeSection = sectionId;
+  pushRecent(sectionId);
+  for (const sec of SECTIONS) {
+    const node = $(sec.containerId);
+    if (node) node.classList.toggle("hidden", sec.id !== sectionId);
+  }
+  renderQuickChips();
+  renderSidebarAndNav();
+  if (sectionId === "webdev") renderWebDevSection();
+  else if (sectionId === "linkskeys") await renderLinksKeysSection();
+  else if (sectionId === "watchtower") await renderWatchtowerSection();
+  else if (sectionId === "loadtest") renderLoadTesterSection();
+  else if (sectionId === "diag") await renderDiagnosticsSection();
+}
+
+// ==================== OVERVIEW RENDERING ====================
 function renderMe(me) {
   const p = me.license_envelope?.payload || {};
   clearAndAppend(
@@ -155,11 +325,724 @@ function renderPlugins(pls) {
   clearAndAppend($("pluginList"), nodes.length ? nodes : buildEmptyState("Kho plugin chưa có mục nào."));
 }
 
+// ==================== WEB DEV & SECURITY INSPECTOR ====================
+function formatXmlSafe(raw) {
+  if (/<!\s*(DOCTYPE|ENTITY)\b/i.test(raw)) {
+    throw new Error("Blocked unsafe DOCTYPE / ENTITY XML declaration.");
+  }
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(raw, "application/xml");
+  const parseErr = doc.querySelector("parsererror");
+  if (parseErr) {
+    throw new Error(parseErr.textContent || "Invalid XML syntax");
+  }
+  const tokens = raw.replace(/>\s*</g, ">\n<").split("\n");
+  let indent = 0;
+  return tokens
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return "";
+      if (/^<\/[^>]+>/.test(trimmed)) indent = Math.max(0, indent - 1);
+      const padded = "  ".repeat(indent) + trimmed;
+      if (/^<[^!?/][^>]*[^/]>$/.test(trimmed) && !trimmed.includes("</")) indent += 1;
+      return padded;
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
+function decodeJwtToken(jwtStr) {
+  const parts = jwtStr.trim().split(".");
+  if (parts.length < 2) throw new Error("JWT phải có ít nhất 2 phần (header.payload)");
+  const b64Decode = (seg) => {
+    const padded = seg.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (seg.length % 4)) % 4);
+    const bytes = Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes));
+  };
+  return { header: b64Decode(parts[0]), payload: b64Decode(parts[1]), hasSignature: parts.length === 3 && Boolean(parts[2]) };
+}
+
+async function sha256HexClient(text) {
+  const data = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function renderWebDevSection() {
+  const host = $("secWebDev");
+  if (!host || host.dataset.rendered === "1") return;
+  host.dataset.rendered = "1";
+
+  const inspectUrl = el("input", { type: "url", placeholder: "https://example.com (SSRF-safe public HTTPS target)" });
+  const inspectResult = el("div", { class: "stack-sm" });
+  const btnInspect = el("button", {
+    type: "button",
+    class: "btn btn-primary",
+    text: "Kiểm tra Security Headers & TLS",
+    onClick: async () => {
+      try {
+        clearAndAppend(inspectResult, el("div", { class: "muted", text: "Đang kiểm tra (SSRF-safe)..." }));
+        const res = await apiFetch("/api/tools/web-inspect", {
+          method: "POST",
+          body: JSON.stringify({ url: inspectUrl.value.trim() }),
+        });
+        const badgeCls = res.score >= 75 ? "badge-ok" : res.score >= 50 ? "badge-warn" : "badge-alert";
+        const findingNodes = (res.findings || []).map((f) =>
+          el(
+            "div",
+            { class: "item-card row-between" },
+            el("div", {}, el("strong", { text: f.header }), el("div", { class: "muted small-text", text: f.detail })),
+            el("span", { class: `badge ${f.status === "PASS" ? "badge-ok" : f.status === "WARN" ? "badge-warn" : "badge-alert"}`, text: f.status })
+          )
+        );
+        const tlsSummary = res.tls && res.tls.tls_available
+          ? `${res.tls.protocol} • ${res.tls.cipher} • Expires in ${res.tls.expires_in_days ?? "?"}d`
+          : "TLS unavailable / non-HTTPS";
+        clearAndAppend(
+          inspectResult,
+          el(
+            "div",
+            { class: "row-wrap" },
+            el("span", { class: `badge ${badgeCls}`, text: `Grade ${res.grade} (${res.score}/100)` }),
+            el("span", { class: "badge", text: `HTTP ${res.final_status} • ${res.duration_ms}ms` }),
+            el("span", { class: "badge", text: tlsSummary })
+          ),
+          res.tech_hints && res.tech_hints.length
+            ? el("div", { class: "muted small-text mono", text: `Hints: ${res.tech_hints.join(" | ")}` })
+            : null,
+          ...findingNodes
+        );
+      } catch (e) {
+        clearAndAppend(inspectResult, el("div", { class: "badge badge-alert", text: e.message }));
+        showToast(e.message, "error");
+      }
+    },
+  });
+
+  // Offline Dev Utilities
+  const devIn = el("textarea", { rows: "5", class: "mono", placeholder: "Dán JSON, XML (không DOCTYPE), URL, JWT hoặc text để băm SHA-256..." });
+  const devOut = el("pre", { class: "pre-box mono" });
+  const runUtil = (fn) => {
+    try {
+      devOut.textContent = fn(devIn.value);
+    } catch (e) {
+      devOut.textContent = `ERROR: ${e.message}`;
+      showToast(e.message, "error");
+    }
+  };
+
+  clearAndAppend(
+    host,
+    el(
+      "div",
+      { class: "card stack-sm" },
+      el("h3", { class: "section-title", text: "Web Security Header & TLS Inspector (SSRF-Safe)" }),
+      el("p", { class: "muted small-text", text: "Kiểm tra HTTPS, HSTS, CSP, Frame/CORS, Cookie flags, Mixed Content và chuỗi Redirect công khai." }),
+      el("div", { class: "row-wrap" }, inspectUrl, btnInspect),
+      inspectResult
+    ),
+    el(
+      "div",
+      { class: "card stack-sm" },
+      el("h3", { class: "section-title", text: "Dev Utilities Offline (Client-Side, không gửi lên mạng)" }),
+      devIn,
+      el(
+        "div",
+        { class: "row-wrap" },
+        el("button", { type: "button", class: "btn btn-sm btn-primary", text: "JSON Format", onClick: () => runUtil((v) => JSON.stringify(JSON.parse(v), null, 2)) }),
+        el("button", { type: "button", class: "btn btn-sm", text: "JSON Minify", onClick: () => runUtil((v) => JSON.stringify(JSON.parse(v))) }),
+        el("button", { type: "button", class: "btn btn-sm", text: "XML Format (Safe)", onClick: () => runUtil(formatXmlSafe) }),
+        el("button", { type: "button", class: "btn btn-sm", text: "URL Encode", onClick: () => runUtil((v) => encodeURIComponent(v)) }),
+        el("button", { type: "button", class: "btn btn-sm", text: "URL Decode", onClick: () => runUtil((v) => decodeURIComponent(v)) }),
+        el("button", { type: "button", class: "btn btn-sm btn-violet", text: "Decode JWT", onClick: () => runUtil((v) => JSON.stringify(decodeJwtToken(v), null, 2)) }),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-violet",
+          text: "SHA-256 Hash",
+          onClick: async () => {
+            try {
+              devOut.textContent = await sha256HexClient(devIn.value);
+            } catch (e) {
+              devOut.textContent = `ERROR: ${e.message}`;
+            }
+          },
+        })
+      ),
+      devOut
+    )
+  );
+}
+
+// ==================== MANAGED LINKS & API KEYS ====================
+async function downloadWithCredentials(url, filename) {
+  const res = await fetch(url, { credentials: "same-origin" });
+  if (!res.ok) throw new Error(`Export failed (${res.status})`);
+  const blob = await res.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const a = el("a", { href: objUrl, download: filename });
+  a.click();
+  URL.revokeObjectURL(objUrl);
+}
+
+async function renderLinksKeysSection() {
+  const host = $("secLinksKeys");
+  if (!host) return;
+  clearAndAppend(host, el("div", { class: "card muted", text: "Đang tải Managed Links & API Keys..." }));
+  try {
+    const [linksRes, keysRes] = await Promise.all([apiFetch("/api/links"), apiFetch("/api/keys")]);
+
+    const inSlug = el("input", { type: "text", placeholder: "slug (vd: landing-v1)" });
+    const inTarget = el("input", { type: "url", placeholder: "https://example.com/landing" });
+    const inCamp = el("input", { type: "text", placeholder: "Campaign / UTM note" });
+    const btnCreateLink = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      text: "Tạo Managed Link",
+      onClick: async () => {
+        try {
+          await apiFetch("/api/links", {
+            method: "POST",
+            body: JSON.stringify({ slug: inSlug.value.trim(), target_url: inTarget.value.trim(), campaign: inCamp.value.trim() }),
+          });
+          showToast("Đã tạo link", "ok");
+          await renderLinksKeysSection();
+        } catch (e) {
+          showToast(e.message, "error");
+        }
+      },
+    });
+
+    const linkCards = (linksRes.links || []).map((lk) =>
+      el(
+        "div",
+        { class: "item-card stack-sm" },
+        el(
+          "div",
+          { class: "row-between" },
+          el("strong", { text: `${lk.slug} (${lk.campaign || "direct"})` }),
+          el("span", {
+            class: `badge ${lk.last_status === "ACTIVE" ? "badge-ok" : lk.last_status === "REDIRECT" ? "badge-warn" : lk.last_status === "UNCHECKED" ? "" : "badge-alert"}`,
+            text: `${lk.last_status}${lk.last_http_code ? ` (${lk.last_http_code})` : ""}`,
+          })
+        ),
+        el("div", { class: "mono small-text muted", text: lk.target_url }),
+        lk.redirect_target ? el("div", { class: "small-text muted", text: `→ ${lk.redirect_target}` }) : null,
+        el(
+          "div",
+          { class: "row-wrap" },
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-primary",
+            text: "Kiểm tra đích",
+            onClick: async () => {
+              try {
+                const r = await apiFetch(`/api/links/${lk.id}/check`, { method: "POST", body: "{}" });
+                showToast(`Link: ${r.check?.status || "OK"}`, "ok");
+                await renderLinksKeysSection();
+              } catch (e) {
+                showToast(e.message, "error");
+              }
+            },
+          }),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm btn-danger",
+            text: "Xóa",
+            onClick: async () => {
+              await apiFetch(`/api/links/${lk.id}`, { method: "DELETE" });
+              showToast("Đã xóa link", "info");
+              await renderLinksKeysSection();
+            },
+          })
+        )
+      )
+    );
+
+    const keyLabel = el("input", { type: "text", placeholder: "Key label (vd: CI Read Key)" });
+    const keyScope = el(
+      "select",
+      {},
+      ["read", "read_write", "webhook", "analytics"].map((sc) => el("option", { value: sc, text: sc }))
+    );
+    const keyOnceBox = el("pre", { class: "pre-box mono hidden" });
+    const btnIssueKey = el("button", {
+      type: "button",
+      class: "btn btn-violet",
+      text: "Cấp API Key (Show Once)",
+      onClick: async () => {
+        try {
+          const r = await apiFetch("/api/keys", {
+            method: "POST",
+            body: JSON.stringify({ label: keyLabel.value.trim(), scope: keyScope.value, expires_days: 30 }),
+          });
+          keyOnceBox.textContent = `KEY (chỉ hiện 1 lần): ${r.key_once}`;
+          keyOnceBox.classList.remove("hidden");
+          showToast("Đã cấp API key", "ok");
+          await renderLinksKeysSection();
+        } catch (e) {
+          showToast(e.message, "error");
+        }
+      },
+    });
+
+    const keyCards = (keysRes.keys || []).map((k) =>
+      el(
+        "div",
+        { class: "item-card row-between" },
+        el("div", {}, el("strong", { text: `${k.label} [${k.scope}]` }), el("div", { class: "mono small-text muted", text: k.key_preview })),
+        k.is_revoked
+          ? el("span", { class: "badge badge-alert", text: "REVOKED" })
+          : el("button", {
+              type: "button",
+              class: "btn btn-sm btn-danger",
+              text: "Thu hồi",
+              onClick: () =>
+                showConfirmModal({
+                  title: "Thu hồi API Key?",
+                  body: `Key ${k.label} (${k.key_preview}) sẽ ngừng hoạt động ngay.`,
+                  danger: true,
+                  onConfirm: async () => {
+                    await apiFetch(`/api/keys/${k.id}/revoke`, { method: "POST", body: "{}" });
+                    showToast("Đã thu hồi API Key", "info");
+                    await renderLinksKeysSection();
+                  },
+                }),
+            })
+      )
+    );
+
+    clearAndAppend(
+      host,
+      el(
+        "div",
+        { class: "grid" },
+        el(
+          "div",
+          { class: "card stack-sm" },
+          el(
+            "div",
+            { class: "row-between" },
+            el("h3", { class: "section-title", text: "Managed Links & Destination Checker" }),
+            el(
+              "div",
+              { class: "row-wrap" },
+              el("button", { type: "button", class: "btn btn-sm", text: "Export CSV", onClick: () => downloadWithCredentials("/api/links/export?format=csv", "vuz_managed_links.csv") }),
+              el("button", { type: "button", class: "btn btn-sm", text: "Export JSON", onClick: () => downloadWithCredentials("/api/links/export?format=json", "vuz_managed_links.json") })
+            )
+          ),
+          inSlug,
+          inTarget,
+          inCamp,
+          btnCreateLink,
+          linkCards.length ? el("div", { class: "stack-sm" }, ...linkCards) : buildEmptyState("Chưa có link nào.")
+        ),
+        el(
+          "div",
+          { class: "card stack-sm" },
+          el("h3", { class: "section-title", text: "Scoped API Keys" }),
+          keyLabel,
+          keyScope,
+          btnIssueKey,
+          keyOnceBox,
+          keyCards.length ? el("div", { class: "stack-sm" }, ...keyCards) : buildEmptyState("Chưa cấp API key nào.")
+        )
+      )
+    );
+  } catch (e) {
+    clearAndAppend(host, el("div", { class: "card badge badge-alert", text: e.message }));
+  }
+}
+
+// ==================== SOCIAL WATCHTOWER ====================
+async function renderWatchtowerSection() {
+  const host = $("secWatchtower");
+  if (!host) return;
+  clearAndAppend(host, el("div", { class: "card muted", text: "Đang tải Social Watchtower..." }));
+  try {
+    const res = await apiFetch("/api/watchtower/sources");
+    const platSel = el(
+      "select",
+      {},
+      ["rss", "github", "youtube", "reddit", "telegram", "discord"].map((p) => el("option", { value: p, text: p.toUpperCase() }))
+    );
+    const inLabel = el("input", { type: "text", placeholder: "Tên nguồn (vd: GitHub Releases)" });
+    const inFeed = el("input", { type: "url", placeholder: "https://github.com/owner/repo/releases.atom" });
+    const inKws = el("input", { type: "text", placeholder: "Từ khóa lọc (cách nhau dấu phẩy)" });
+    const btnAdd = el("button", {
+      type: "button",
+      class: "btn btn-primary",
+      text: "Thêm nguồn RSS/Atom",
+      onClick: async () => {
+        try {
+          await apiFetch("/api/watchtower/sources", {
+            method: "POST",
+            body: JSON.stringify({ platform: platSel.value, handle_or_label: inLabel.value.trim(), feed_url: inFeed.value.trim(), keywords: inKws.value }),
+          });
+          showToast("Đã thêm nguồn Watchtower", "ok");
+          await renderWatchtowerSection();
+        } catch (e) {
+          showToast(e.message, "error");
+        }
+      },
+    });
+
+    const filterInput = el("input", {
+      type: "search",
+      value: state.watchtowerFilter,
+      placeholder: "Lọc theo tên, tag, ghi chú hoặc bài viết...",
+      onInput: (ev) => {
+        state.watchtowerFilter = ev.target.value;
+        renderWatchtowerList();
+      },
+    });
+    const listWrap = el("div", { class: "stack-sm" });
+
+    const renderWatchtowerList = () => {
+      const f = state.watchtowerFilter.trim().toLowerCase();
+      const filtered = (res.sources || []).filter((s) => {
+        if (!f) return true;
+        const hay = `${s.handle_or_label} ${s.platform} ${s.notes || ""} ${(s.tags || []).join(" ")} ${(s.items || []).map((i) => i.title).join(" ")}`.toLowerCase();
+        return hay.includes(f);
+      });
+      const cards = filtered.map((s) => {
+        const itemsNodes = (s.items || []).slice(0, 5).map((it) =>
+          el("a", { href: it.url || "#", target: "_blank", rel: "noopener noreferrer", class: "small-text nav-link", text: `• ${it.title || it.url}` })
+        );
+        return el(
+          "div",
+          { class: "item-card stack-sm" },
+          el(
+            "div",
+            { class: "row-between" },
+            el("strong", { text: `[${String(s.platform).toUpperCase()}] ${s.handle_or_label}` }),
+            el("span", { class: `badge ${s.is_paused ? "badge-warn" : "badge-ok"}`, text: s.is_paused ? "PAUSED" : "ACTIVE" })
+          ),
+          el("div", { class: "mono small-text muted", text: s.feed_url }),
+          s.tags && s.tags.length ? el("div", { class: "row-wrap" }, ...s.tags.map((tg) => el("span", { class: "badge badge-accent", text: `#${tg}` }))) : null,
+          s.notes ? el("div", { class: "small-text muted", text: `Ghi chú: ${s.notes}` }) : null,
+          s.last_error ? el("div", { class: "small-text badge badge-alert", text: s.last_error }) : null,
+          ...itemsNodes,
+          el(
+            "div",
+            { class: "row-wrap" },
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-primary",
+              disabled: s.is_paused,
+              text: "Đồng bộ Feed",
+              onClick: async () => {
+                try {
+                  const r = await apiFetch(`/api/watchtower/sources/${s.id}/refresh`, { method: "POST", body: "{}" });
+                  showToast(`Đã lấy ${r.items_count} bài`, "ok");
+                  await renderWatchtowerSection();
+                } catch (e) {
+                  showToast(e.message, "error");
+                }
+              },
+            }),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              text: s.is_paused ? "Tiếp tục" : "Tạm dừng",
+              onClick: async () => {
+                await apiFetch(`/api/watchtower/sources/${s.id}/toggle`, { method: "POST", body: "{}" });
+                await renderWatchtowerSection();
+              },
+            }),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              text: "Tags & Ghi chú",
+              onClick: () =>
+                showConfirmModal({
+                  title: `Cập nhật ghi chú: ${s.handle_or_label}`,
+                  body: "Nhập tags (phân tách dấu phẩy) hoặc ghi chú vào ô dưới (dạng tags|notes):",
+                  inputLabel: "tags|ghi chú",
+                  inputPlaceholder: "security,release|Theo dõi bản vá mới",
+                  onConfirm: async (val) => {
+                    const [tPart, nPart] = String(val || "").split("|");
+                    await apiFetch(`/api/watchtower/sources/${s.id}/meta`, {
+                      method: "POST",
+                      body: JSON.stringify({ tags: tPart || "", notes: nPart || "" }),
+                    });
+                    showToast("Đã lưu metadata", "ok");
+                    await renderWatchtowerSection();
+                  },
+                }),
+            }),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-danger",
+              text: "Xóa",
+              onClick: async () => {
+                await apiFetch(`/api/watchtower/sources/${s.id}`, { method: "DELETE" });
+                await renderWatchtowerSection();
+              },
+            })
+          )
+        );
+      });
+      clearAndAppend(listWrap, cards.length ? cards : buildEmptyState("Không có nguồn Watchtower khớp bộ lọc."));
+    };
+
+    renderWatchtowerList();
+    clearAndAppend(
+      host,
+      el(
+        "div",
+        { class: "card stack-sm" },
+        el(
+          "div",
+          { class: "row-between" },
+          el("h3", { class: "section-title", text: "Social Watchtower (Public RSS/Atom Only — Read-Only)" }),
+          el(
+            "div",
+            { class: "row-wrap" },
+            el("button", { type: "button", class: "btn btn-sm", text: "Export Markdown", onClick: () => downloadWithCredentials("/api/watchtower/export?format=md", "vuz_watchtower_digest.md") }),
+            el("button", { type: "button", class: "btn btn-sm", text: "Export JSON", onClick: () => downloadWithCredentials("/api/watchtower/export?format=json", "vuz_watchtower.json") }),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm btn-danger",
+              text: "Xóa toàn bộ",
+              onClick: () =>
+                showConfirmModal({
+                  title: "Xóa toàn bộ Watchtower?",
+                  body: "Xóa sạch tất cả nguồn theo dõi và cache bài viết.",
+                  danger: true,
+                  onConfirm: async () => {
+                    await apiFetch("/api/watchtower/all", { method: "DELETE" });
+                    showToast("Đã xóa toàn bộ Watchtower", "info");
+                    await renderWatchtowerSection();
+                  },
+                }),
+            })
+          )
+        ),
+        el("div", { class: "grid" }, platSel, inLabel, inFeed, inKws),
+        btnAdd,
+        filterInput,
+        listWrap
+      )
+    );
+  } catch (e) {
+    clearAndAppend(host, el("div", { class: "card badge badge-alert", text: e.message }));
+  }
+}
+
+// ==================== BOUNDED AUTHORIZED LOAD TESTER ====================
+function renderLoadTesterSection() {
+  const host = $("secLoadTest");
+  if (!host || host.dataset.rendered === "1") return;
+  host.dataset.rendered = "1";
+
+  const targetIn = el("input", { type: "url", value: `${window.location.origin}/api/staging/echo` });
+  const allowHostIn = el("input", { type: "text", value: window.location.host, placeholder: "Allowlisted host[:port]" });
+  const concIn = el("input", { type: "number", value: "2", min: "1", max: "10" });
+  const rpsIn = el("input", { type: "number", value: "5", min: "1", max: "20" });
+  const durIn = el("input", { type: "number", value: "5", min: "1", max: "30" });
+  const authChk = el("input", { type: "checkbox", checked: false });
+
+  const progFill = el("div", { class: "progress-fill" });
+  const statusLine = el("div", { class: "mono small-text muted", text: "Sẵn sàng (chỉ thử trên staging/echo hoặc host bạn sở hữu)." });
+  const metricsLine = el("div", { class: "row-wrap" });
+
+  const stopTest = (reason) => {
+    state.loadTestRunning = false;
+    if (state.loadTestAbort) {
+      state.loadTestAbort.abort();
+      state.loadTestAbort = null;
+    }
+    if (reason) statusLine.textContent = reason;
+  };
+
+  const btnStart = el("button", {
+    type: "button",
+    class: "btn btn-primary",
+    text: "Bắt đầu Load Test",
+    onClick: async () => {
+      if (state.loadTestRunning) return;
+      if (!authChk.checked) {
+        showToast("Cần xác nhận quyền sở hữu/staging trước khi chạy", "error");
+        return;
+      }
+      let parsed;
+      try {
+        parsed = new URL(targetIn.value.trim());
+      } catch {
+        showToast("URL không hợp lệ", "error");
+        return;
+      }
+      const allowedHosts = allowHostIn.value
+        .split(",")
+        .map((x) => x.trim().toLowerCase())
+        .filter(Boolean);
+      if (!allowedHosts.includes(parsed.host.toLowerCase())) {
+        showToast(`Host ${parsed.host} không nằm trong Allowlist`, "error");
+        return;
+      }
+      const conc = Math.min(10, Math.max(1, Number(concIn.value || 2)));
+      const rps = Math.min(20, Math.max(1, Number(rpsIn.value || 5)));
+      const durSec = Math.min(30, Math.max(1, Number(durIn.value || 5)));
+
+      state.loadTestRunning = true;
+      state.loadTestAbort = new AbortController();
+      const latencies = [];
+      let total = 0;
+      let errors = 0;
+      const startMs = performance.now();
+      const endMs = startMs + durSec * 1000;
+      const minSpacingMs = 1000 / rps;
+      let nextSlotMs = startMs;
+
+      const updateUi = (doneMsg = "") => {
+        const elapsedSec = Math.max(0.1, (performance.now() - startMs) / 1000);
+        const pct = Math.min(100, Math.round((elapsedSec / durSec) * 100));
+        progFill.style.width = `${pct}%`;
+        const avgMs = latencies.length ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length) : 0;
+        const sorted = [...latencies].sort((a, b) => a - b);
+        const p95 = sorted.length ? Math.round(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]) : 0;
+        clearAndAppend(
+          metricsLine,
+          el("span", { class: "badge badge-ok", text: `Requests: ${total}` }),
+          el("span", { class: `badge ${errors > 0 ? "badge-alert" : "badge-ok"}`, text: `Errors: ${errors}` }),
+          el("span", { class: "badge", text: `Actual RPS: ${(total / elapsedSec).toFixed(1)}` }),
+          el("span", { class: "badge", text: `Avg: ${avgMs}ms • P95: ${p95}ms` })
+        );
+        if (doneMsg) statusLine.textContent = doneMsg;
+      };
+
+      statusLine.textContent = `Đang chạy (${conc} workers, <= ${rps} RPS, ${durSec}s)...`;
+      const worker = async () => {
+        while (state.loadTestRunning && performance.now() < endMs) {
+          const waitMs = Math.max(0, nextSlotMs - performance.now());
+          nextSlotMs = Math.max(nextSlotMs, performance.now()) + minSpacingMs;
+          if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+          if (!state.loadTestRunning || performance.now() >= endMs) break;
+
+          const tReq = performance.now();
+          try {
+            const resp = await fetch(parsed.toString(), { method: "GET", signal: state.loadTestAbort.signal, cache: "no-store" });
+            latencies.push(performance.now() - tReq);
+            total += 1;
+            if (!resp.ok) errors += 1;
+          } catch (err) {
+            if (err.name === "AbortError") break;
+            latencies.push(performance.now() - tReq);
+            total += 1;
+            errors += 1;
+          }
+          // Circuit Breaker: stop if >50% errors after 5+ requests or avg latency > 3000ms
+          const errRate = total >= 5 ? errors / total : 0;
+          const avgNow = latencies.length ? latencies.reduce((a, b) => a + b, 0) / latencies.length : 0;
+          if (errRate > 0.5 || (latencies.length >= 5 && avgNow > 3000)) {
+            stopTest("Circuit Breaker kích hoạt (>50% lỗi hoặc latency >3000ms)!");
+            updateUi("Circuit Breaker đã dừng bài test để bảo vệ target.");
+            return;
+          }
+          updateUi();
+        }
+      };
+
+      await Promise.all(Array.from({ length: conc }, () => worker()));
+      if (state.loadTestRunning) {
+        state.loadTestRunning = false;
+        updateUi("Hoàn tất bài kiểm tra tải giới hạn.");
+      }
+    },
+  });
+
+  const btnStop = el("button", {
+    type: "button",
+    class: "btn btn-danger",
+    text: "EMERGENCY STOP",
+    onClick: () => stopTest("Đã dừng khẩn cấp bởi người dùng."),
+  });
+
+  clearAndAppend(
+    host,
+    el(
+      "div",
+      { class: "card stack-sm" },
+      el("h3", { class: "section-title", text: "Authorized Bounded Load Tester (Safe Sandbox)" }),
+      el("p", { class: "muted small-text", text: "Giới hạn cứng: Concurrency ≤ 10, RPS ≤ 20, Duration ≤ 30s, Allowlist Host + Circuit Breaker." }),
+      el(
+        "div",
+        { class: "grid" },
+        el("div", {}, el("label", { class: "field-label", text: "Target URL (Safe default /api/staging/echo)" }), targetIn),
+        el("div", {}, el("label", { class: "field-label", text: "Owner Host Allowlist" }), allowHostIn),
+        el("div", {}, el("label", { class: "field-label", text: "Concurrency (1-10)" }), concIn),
+        el("div", {}, el("label", { class: "field-label", text: "Rate Cap RPS (1-20)" }), rpsIn),
+        el("div", {}, el("label", { class: "field-label", text: "Duration sec (1-30)" }), durIn)
+      ),
+      el("label", { class: "check-label" }, authChk, el("span", { text: "Tôi xác nhận sở hữu / được phép kiểm thử tải lên host trong allowlist." })),
+      el("div", { class: "row-wrap" }, btnStart, btnStop),
+      el("div", { class: "progress-track" }, progFill),
+      statusLine,
+      metricsLine
+    )
+  );
+}
+
+// ==================== AUTH 401 & HOST DIAGNOSTICS ====================
+async function renderDiagnosticsSection() {
+  const host = $("secDiag");
+  if (!host) return;
+  clearAndAppend(host, el("div", { class: "card muted", text: "Đang chẩn đoán Auth 401 & Host..." }));
+  const diag = await apiFetch("/api/diagnostics/auth", { skipAuthHandler: true }).catch((e) => ({ error: e.message }));
+  const metrics = await apiFetch("/api/system/host-metrics", { skipAuthHandler: true }).catch((e) => ({ error: e.message, status: e.status }));
+
+  const runtimeNodes = [];
+  if (metrics && metrics.runtimes) {
+    for (const [name, info] of Object.entries(metrics.runtimes)) {
+      runtimeNodes.push(
+        el("span", {
+          class: `badge ${info.available ? "badge-ok" : ""}`,
+          text: `${name}: ${info.available ? "READY" : "NOT INSTALLED"}`,
+        })
+      );
+    }
+  }
+
+  clearAndAppend(
+    host,
+    el(
+      "div",
+      { class: "card stack-sm" },
+      el(
+        "div",
+        { class: "row-between" },
+        el("h3", { class: "section-title", text: "HTTP 401 & HTTPS Auth Diagnostic" }),
+        el("button", { type: "button", class: "btn btn-sm btn-primary", text: "Chạy lại", onClick: () => renderDiagnosticsSection() })
+      ),
+      el("pre", { class: "pre-box mono", text: JSON.stringify(diag, null, 2) })
+    ),
+    el(
+      "div",
+      { class: "card stack-sm" },
+      el("h3", { class: "section-title", text: "Host Runtime Capabilities (Read-Only Probe)" }),
+      runtimeNodes.length ? el("div", { class: "row-wrap" }, ...runtimeNodes) : null,
+      el("pre", { class: "pre-box mono", text: JSON.stringify(metrics, null, 2) })
+    )
+  );
+}
+
+// ==================== BOOTSTRAP ====================
 async function loadPortal() {
   try {
+    const h = await apiFetch("/api/health", { skipAuthHandler: true }).catch(() => null);
+    if (h && $("emergencyBanner")) {
+      $("emergencyBanner").classList.toggle("hidden", !h.emergency_locked);
+      if (h.emergency_locked) {
+        $("emergencyBannerDesc").textContent = "Hệ thống đang ở chế độ Khóa Khẩn Cấp (chỉ Super Admin được phép đăng nhập/ghi).";
+      }
+    }
     const me = await apiFetch("/api/me", { skipAuthHandler: true });
     showMode("portal");
     renderMe(me);
+    renderQuickChips();
+    renderSidebarAndNav();
     const [camps, pls] = await Promise.all([apiFetch("/api/campaigns"), apiFetch("/api/plugins")]);
     renderCampaigns(camps.campaigns);
     renderPlugins(pls.plugins);
@@ -184,6 +1067,33 @@ themeBtn.addEventListener("click", () => {
   applyTheme(getSavedTheme() === "dark" ? "light" : "dark");
   syncThemeLabel();
 });
+
+const motionBtn = $("btnReduceMotion");
+function syncMotionLabel() {
+  if (motionBtn) {
+    motionBtn.textContent = getSavedReduceMotion() ? "Motion: Reduced" : "Motion: Full";
+  }
+}
+applyReduceMotion(getSavedReduceMotion());
+syncMotionLabel();
+if (motionBtn) {
+  motionBtn.addEventListener("click", () => {
+    applyReduceMotion(!getSavedReduceMotion());
+    syncMotionLabel();
+  });
+}
+
+if ($("btnToggleSidebar")) {
+  $("btnToggleSidebar").addEventListener("click", () => {
+    state.sidebarCollapsed = !state.sidebarCollapsed;
+    localStorage.setItem(SIDEBAR_STORAGE_KEY, state.sidebarCollapsed ? "1" : "0");
+    renderSidebarAndNav();
+  });
+}
+
+if ($("portalQuickSearch")) {
+  $("portalQuickSearch").addEventListener("input", () => renderSidebarAndNav());
+}
 
 $("btnUnlockLocal").addEventListener("click", async () => {
   try {

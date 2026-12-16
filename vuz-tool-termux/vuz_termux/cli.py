@@ -15,6 +15,7 @@ from .ai_terminal import RiskLevel, ask_ai, assess_command_risk
 from .backend_client import TermuxBackendClient
 from .brand import AMBER, CYAN, DIM, GREEN, RED, RESET, VIOLET, print_banner, status_line
 from .tools import (
+    collect_doctor_report,
     collect_system_diagnostics,
     decode_jwt_unverified,
     emit_android_bridge_payload,
@@ -137,6 +138,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
     p.add_argument("--url", help="Unified Backend URL override")
     p.add_argument("--diag", action="store_true", help="System diagnostics")
+    p.add_argument("--doctor", action="store_true", help="Run full backend, 401 auth, Ed25519, X11, and AI Kit doctor")
+    p.add_argument("--auth-diag", action="store_true", help="Inspect HTTP 401 / auth root cause on backend")
     p.add_argument("--net", metavar="HOST", help="DNS, TLS & async port scan for HOST")
     p.add_argument("--sec", metavar="TEXT", help="Hash SHA-256 & password score preview")
     p.add_argument("--strip-exif", metavar="JPEG_FILE", help="Losslessly strip EXIF/APP metadata from JPEG")
@@ -163,12 +166,26 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    doctor_mode = False
+    if raw_argv and raw_argv[0] == "doctor":
+        doctor_mode = True
+        raw_argv = raw_argv[1:]
+
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     client = TermuxBackendClient(base_url=args.url)
 
     if args.version:
         print(f"vuz-tool-termux {__version__}")
+        return 0
+    if doctor_mode or args.doctor:
+        report = collect_doctor_report(client, include_auth_diag=True)
+        _out(report, args.json)
+        return 0
+    if args.auth_diag:
+        st, body = client.auth_diagnostics()
+        _out({"http_status": st, **body}, args.json)
         return 0
     if args.diag:
         _out(collect_system_diagnostics(), args.json)

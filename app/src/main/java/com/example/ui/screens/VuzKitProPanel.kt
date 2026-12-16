@@ -128,7 +128,7 @@ internal fun VuzAiKitProPanel(
         ) {
           Column(modifier = Modifier.weight(1f)) {
             Text(
-              "VUZ AI KIT PRO v3.1 • 9Router & X11",
+              "VUZ AI KIT PRO v${com.example.BuildConfig.VERSION_NAME} • 9Router & X11",
               style = MaterialTheme.typography.titleMedium,
               color = TextPrimary,
               fontWeight = FontWeight.Bold,

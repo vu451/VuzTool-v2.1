@@ -42,6 +42,9 @@ class _MockNineRouterHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length > 0:
+            self.rfile.read(length)
         if self.path == "/v1/chat/completions" and self.headers.get("Authorization") == "Bearer sk-valid-9router-key":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")

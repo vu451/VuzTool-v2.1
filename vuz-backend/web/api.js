@@ -1,6 +1,6 @@
 /**
- * Shared HTTP API client using HttpOnly cookies, AbortController timeouts,
- * GET retry on transient failure, idempotency keys on mutations, and local-token unlock support.
+ * Shared HTTP API client using HttpOnly cookies, single-flight transparent 401 refresh,
+ * AbortController timeouts, GET retry, idempotency keys on mutations, and local-token unlock.
  */
 
 const ERROR_HINTS = {
@@ -18,10 +18,15 @@ const ERROR_HINTS = {
   AUTHOR_BANNED: "Tác giả đã bị cấm gửi plugin do vi phạm chính sách.",
   PLUGIN_ID_CONFLICT: "ID plugin này thuộc về tác giả khác.",
   HASH_MISMATCH: "Kiểm tra toàn vẹn SHA-256 thất bại — file/manifest không khớp.",
+  MAINTENANCE_LOCKED: "Hệ thống đang bật Khóa Khẩn Cấp (Chỉ Super Admin được thao tác).",
+  ORIGIN_BLOCKED: "Yêu cầu bị chặn bởi kiểm tra Origin/CSRF.",
+  INVALID_URL: "URL không hợp lệ hoặc bị chặn bởi bảo vệ SSRF.",
+  RESTORE_FAILED: "Khôi phục bản sao lưu thất bại — giao dịch đã rollback an toàn.",
 };
 
 let authFailureHandler = null;
 let localTokenHandler = null;
+let refreshInFlight = null;
 
 export function configureApiClient({ onUnauthorized, onLocalTokenRequired } = {}) {
   authFailureHandler = onUnauthorized || null;
@@ -39,6 +44,29 @@ export function humanizeError(code, fallbackMessage) {
   return ERROR_HINTS[code] || fallbackMessage || "Yêu cầu thất bại.";
 }
 
+async function trySilentRefresh() {
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    try {
+      const res = await fetch("/api/auth/refresh", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "VuzWebClient",
+        },
+        body: "{}",
+        credentials: "same-origin",
+      });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  return refreshInFlight;
+}
+
 export async function apiFetch(path, options = {}) {
   const method = (options.method || "GET").toUpperCase();
   const timeoutMs = Number(options.timeoutMs || 12000);
@@ -50,6 +78,7 @@ export async function apiFetch(path, options = {}) {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const headers = new Headers(options.headers || {});
+      headers.set("X-Requested-With", "VuzWebClient");
       if (options.body !== undefined && !headers.has("Content-Type")) {
         headers.set("Content-Type", "application/json");
       }
@@ -86,6 +115,21 @@ export async function apiFetch(path, options = {}) {
           }
           throw err;
         }
+
+        const canAttemptRefresh =
+          res.status === 401 &&
+          !options._isRetryAfterRefresh &&
+          !options.skipAutoRefresh &&
+          !path.startsWith("/api/auth/") &&
+          (code === "TOKEN_EXPIRED" || code === "UNAUTHORIZED");
+
+        if (canAttemptRefresh) {
+          const refreshed = await trySilentRefresh();
+          if (refreshed) {
+            return await apiFetch(path, { ...options, _isRetryAfterRefresh: true });
+          }
+        }
+
         if (res.status === 401 && typeof authFailureHandler === "function" && !options.skipAuthHandler) {
           authFailureHandler(err);
         }
@@ -121,6 +165,7 @@ export async function unlockLocalToken(token) {
     skipLocalHandler: true,
     skipAuthHandler: true,
     skipIdempotency: true,
+    skipAutoRefresh: true,
   });
 }
 
@@ -134,4 +179,24 @@ export function applyTheme(theme) {
   document.documentElement.setAttribute("data-theme", target);
   localStorage.setItem("vuz_theme", target);
   return target;
+}
+
+export function getSavedReduceMotion() {
+  const saved = localStorage.getItem("vuz_reduce_motion");
+  if (saved === "1") return true;
+  if (saved === "0") return false;
+  return typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+export function applyReduceMotion(enabled) {
+  const on = Boolean(enabled);
+  if (on) {
+    document.documentElement.setAttribute("data-reduce-motion", "true");
+  } else {
+    document.documentElement.removeAttribute("data-reduce-motion");
+  }
+  localStorage.setItem("vuz_reduce_motion", on ? "1" : "0");
+  return on;
 }

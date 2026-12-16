@@ -119,7 +119,7 @@ class BotWebhookClient(
 
     val combined = if (title.isNotBlank()) "[$title]\n$message" else message
     val payload = JSONObject()
-      .put("source", "Vuz Tool v3.0")
+      .put("source", "Vuz Tool v${com.example.BuildConfig.VERSION_NAME}")
       .put("title", title.ifBlank { "Vuz Tool Alert" })
       .put("content", combined.take(1900))
       .put("text", combined.take(3800))

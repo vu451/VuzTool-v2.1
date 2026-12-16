@@ -1,4 +1,4 @@
-# ProGuard / R8 hardening rules for Vz Tool (v3.0.0)
+# ProGuard / R8 hardening rules for Vz Tool (v1.1.1)
 -keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
 -renamesourcefileattribute SourceFile
 

@@ -1,7 +1,9 @@
 import {
   apiFetch,
+  applyReduceMotion,
   applyTheme,
   configureApiClient,
+  getSavedReduceMotion,
   getSavedTheme,
   unlockLocalToken,
 } from "./api.js";
@@ -24,6 +26,21 @@ themeBtn.addEventListener("click", () => {
   applyTheme(getSavedTheme() === "dark" ? "light" : "dark");
   syncThemeLabel();
 });
+
+const motionBtn = $("btnReduceMotion");
+function syncMotionLabel() {
+  if (motionBtn) {
+    motionBtn.textContent = getSavedReduceMotion() ? "Motion: Reduced" : "Motion: Full";
+  }
+}
+applyReduceMotion(getSavedReduceMotion());
+syncMotionLabel();
+if (motionBtn) {
+  motionBtn.addEventListener("click", () => {
+    applyReduceMotion(!getSavedReduceMotion());
+    syncMotionLabel();
+  });
+}
 
 $("btnUnlockLocal").addEventListener("click", async () => {
   try {
@@ -66,7 +83,7 @@ function buildStableDownloadCard(rel) {
   const signerText = rel.signer_cert_sha256 ? rel.signer_cert_sha256 : "Khớp chứng chỉ Release GitHub";
   const badgeText = rel.is_paused
     ? "TẠM DỪNG"
-    : `v${rel.version} • Build ${rel.version_code || rel.min_version_code || 5}${sizeLabel ? ` • ${sizeLabel}` : ""}`;
+    : `v${rel.version} • Build ${rel.version_code || rel.min_version_code || 7}${sizeLabel ? ` • ${sizeLabel}` : ""}`;
 
   return el(
     "div",
@@ -108,13 +125,21 @@ async function loadHub() {
     const h = await apiFetch("/api/health", { skipAuthHandler: true });
     $("localUnlockCard").classList.add("hidden");
     $("versionBadge").textContent = `v${h.version} ULTRA`;
-    $("stStatus").textContent = h.ok ? "ONLINE" : "ERR";
+    $("stStatus").textContent = h.emergency_locked ? "MAINTENANCE LOCK" : h.ok ? "ONLINE" : "ERR";
     $("stUptime").textContent = `v${h.version} • uptime ${h.uptime_sec}s`;
     $("stPubKey").textContent = h.ed25519_public_key_hex;
     $("stUsers").textContent = String(h.users_count);
     $("stSa").textContent = h.super_admin_initialized
       ? "Single Super Admin Active"
       : "Run CLI init-super-admin on server";
+
+    const emergNode = $("emergencyNotice");
+    if (emergNode) {
+      emergNode.classList.toggle("hidden", !h.emergency_locked);
+      if (h.emergency_locked) {
+        $("emergencyNoticeDesc").textContent = "Hệ thống đang bật Khóa Khẩn Cấp (chỉ Super Admin được phép thao tác ghi/đăng nhập).";
+      }
+    }
 
     const [stableOta, betaOta] = await Promise.all([
       apiFetch("/api/ota/latest?channel=Stable", { skipLocalHandler: true }).catch(() => null),

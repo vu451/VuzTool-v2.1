@@ -398,7 +398,8 @@ fun ErrorState(
 @Composable
 fun rememberReduceMotion(): Boolean {
   val context = LocalContext.current
-  return remember(context) {
+  val appPref = com.example.ui.theme.LocalReducedMotion.current
+  val sysPref = remember(context) {
     runCatching {
       val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
       val powerSave = pm?.isPowerSaveMode == true
@@ -406,6 +407,7 @@ fun rememberReduceMotion(): Boolean {
       powerSave || animScale == 0f
     }.getOrDefault(false)
   }
+  return appPref || sysPref
 }
 
 @Composable

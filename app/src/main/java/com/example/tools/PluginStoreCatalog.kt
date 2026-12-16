@@ -93,7 +93,7 @@ object PluginStoreCatalog {
       inputLabelVi = "URL Webhook HTTPS",
       inputLabelEn = "HTTPS Webhook URL",
       sampleInput = "https://httpbin.org/post",
-      workflowJson = """{"action":"webhook_post_json","url":"{{input}}","message":"Vuz Tool v3.0 declarative webhook ping"}""",
+      workflowJson = """{"action":"webhook_post_json","url":"{{input}}","message":"Vuz Tool v${com.example.BuildConfig.VERSION_NAME} declarative webhook ping"}""",
     ),
   )
 

@@ -186,6 +186,9 @@ class TermuxBackendClient:
     def ota_latest(self, channel: str = "Stable") -> Tuple[int, Dict[str, Any]]:
         return self.request("GET", f"/api/ota/latest?channel={channel}")
 
+    def auth_diagnostics(self) -> Tuple[int, Dict[str, Any]]:
+        return self.request("GET", "/api/diagnostics/auth")
+
     def send_heartbeat(self, cpu_pct: float, ram_pct: float, battery_temp: float = 0.0) -> Tuple[int, Dict[str, Any]]:
         return self.request(
             "POST",

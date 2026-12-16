@@ -1,4 +1,4 @@
-# Vuz Tool — Termux Edition (v3.0.0)
+# Vuz Tool — Termux Edition (v1.1.1)
 
 Phiên bản Python thuần 100% chuẩn stdlib (`>=3.11`), chạy mượt trên **Termux**, **Pydroid 3**, và **Linux/macOS** mà không cần cài thêm bất kỳ thư viện pip nặng nề nào.
 

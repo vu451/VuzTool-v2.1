@@ -8,11 +8,13 @@ import platform
 import re
 import shutil
 import socket
+import ssl
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -225,6 +227,11 @@ def collect_host_metrics(data_dir: Path) -> Dict[str, Any]:
         finally:
             s.close()
 
+    runtimes: Dict[str, Dict[str, Any]] = {}
+    for bin_name in ("docker", "tmux", "proot", "qemu-system-x86_64", "termux-x11", "vncserver", "node", "python3"):
+        resolved = shutil.which(bin_name)
+        runtimes[bin_name] = {"available": bool(resolved), "path": resolved or ""}
+
     return {
         "ok": True,
         "hostname": platform.node(),
@@ -238,6 +245,7 @@ def collect_host_metrics(data_dir: Path) -> Dict[str, Any]:
         "disk": disk_info,
         "loopback_open_ports": ports_open,
         "listening_ports": ports_open,
+        "runtimes": runtimes,
         "collected_at_sec": int(time.time()),
     }
 
@@ -275,6 +283,202 @@ def check_public_link(url: str, *, allow_loopback_for_test: bool = False) -> Dic
         return {"status": "ERROR" if code >= 400 else "UNKNOWN", "http_code": code, "redirect_target": loc[:300], "error": f"HTTP {code}"}
     except Exception as exc:
         return {"status": "UNREACHABLE", "http_code": 0, "redirect_target": "", "error": str(exc)[:180]}
+
+
+def _probe_tls_certificate(host: str, port: int = 443) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "tls_available": False,
+        "protocol": "",
+        "cipher": "",
+        "cert_subject": "",
+        "cert_issuer": "",
+        "expires_in_days": None,
+        "error": "",
+    }
+    try:
+        ctx = ssl.create_default_context()
+        with socket.create_connection((host, port), timeout=5) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+                out["tls_available"] = True
+                out["protocol"] = ssock.version() or ""
+                c_info = ssock.cipher()
+                out["cipher"] = c_info[0] if c_info else ""
+                cert = ssock.getpeercert() or {}
+                subj_parts = [f"{k}={v}" for rdn in cert.get("subject", ()) for k, v in rdn]
+                iss_parts = [f"{k}={v}" for rdn in cert.get("issuer", ()) for k, v in rdn]
+                out["cert_subject"] = ", ".join(subj_parts)[:180]
+                out["cert_issuer"] = ", ".join(iss_parts)[:180]
+                not_after = cert.get("notAfter")
+                if not_after:
+                    dt = datetime.strptime(not_after, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
+                    delta = dt - datetime.now(timezone.utc)
+                    out["expires_in_days"] = int(delta.total_seconds() // 86400)
+    except Exception as exc:
+        out["error"] = str(exc)[:180]
+    return out
+
+
+def inspect_web_target(raw_url: str, *, allow_loopback_for_test: bool = False) -> Dict[str, Any]:
+    """Inspect a public HTTP/HTTPS target for headers, redirects, TLS, cookies, mixed content, and tech hints."""
+    ok, err = validate_public_http_url(raw_url, allow_loopback_for_test=allow_loopback_for_test)
+    if not ok:
+        return {"ok": False, "error": err, "code": "INVALID_URL"}
+
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    current_url = raw_url.strip()
+    redirect_chain: List[Dict[str, Any]] = []
+    final_headers: Dict[str, str] = {}
+    set_cookie_headers: List[str] = []
+    final_status = 0
+    body_sample = ""
+    t0 = time.monotonic()
+
+    for _ in range(6):
+        hop_ok, hop_err = validate_public_http_url(current_url, allow_loopback_for_test=allow_loopback_for_test)
+        if not hop_ok:
+            return {"ok": False, "error": f"Redirect blocked: {hop_err}", "code": "REDIRECT_BLOCKED", "redirect_chain": redirect_chain}
+        req = urllib.request.Request(
+            current_url,
+            method="GET",
+            headers={"User-Agent": "VzTool-WebInspector/1.1 (+security-audit)", "Accept": "text/html,application/json,*/*"},
+        )
+        try:
+            with opener.open(req, timeout=8) as resp:
+                final_status = int(resp.status)
+                for hk, hv in resp.headers.items():
+                    if hk.lower() == "set-cookie":
+                        set_cookie_headers.append(hv)
+                    else:
+                        final_headers[hk.lower()] = hv
+                body_sample = resp.read(65_536).decode("utf-8", errors="replace")
+                break
+        except urllib.error.HTTPError as he:
+            code = int(he.code)
+            loc = str(he.headers.get("Location") or "").strip() if he.headers else ""
+            if 300 <= code < 400 and loc:
+                next_url = urllib.parse.urljoin(current_url, loc)
+                redirect_chain.append({"url": current_url, "status_code": code, "location": next_url[:300]})
+                current_url = next_url
+                continue
+            final_status = code
+            if he.headers:
+                for hk, hv in he.headers.items():
+                    if hk.lower() == "set-cookie":
+                        set_cookie_headers.append(hv)
+                    else:
+                        final_headers[hk.lower()] = hv
+            break
+        except Exception as exc:
+            return {
+                "ok": False,
+                "error": f"Request failed: {str(exc)[:180]}",
+                "code": "FETCH_FAILED",
+                "redirect_chain": redirect_chain,
+            }
+
+    duration_ms = int((time.monotonic() - t0) * 1000)
+    parsed_final = urllib.parse.urlparse(current_url)
+    is_https = parsed_final.scheme.lower() == "https"
+    tls_info = _probe_tls_certificate(parsed_final.hostname or "", parsed_final.port or 443) if is_https and parsed_final.hostname else {"tls_available": False}
+
+    findings: List[Dict[str, str]] = []
+    score = 100
+
+    def _add(header: str, status: str, detail: str, penalty: int = 0) -> None:
+        nonlocal score
+        score = max(0, score - penalty)
+        findings.append({"header": header, "status": status, "detail": detail})
+
+    if not is_https:
+        _add("HTTPS/TLS", "FAIL", "Final URL does not use HTTPS transport encryption.", 25)
+    elif tls_info.get("tls_available"):
+        exp_d = tls_info.get("expires_in_days")
+        if exp_d is not None and exp_d < 14:
+            _add("HTTPS/TLS", "WARN", f"TLS active ({tls_info.get('protocol')}), certificate expires in {exp_d} days.", 8)
+        else:
+            _add("HTTPS/TLS", "PASS", f"TLS {tls_info.get('protocol')} ({tls_info.get('cipher')})", 0)
+    else:
+        _add("HTTPS/TLS", "WARN", f"HTTPS scheme used; certificate probe note: {tls_info.get('error') or 'unavailable'}", 5)
+
+    hsts = final_headers.get("strict-transport-security", "")
+    if hsts:
+        _add("Strict-Transport-Security", "PASS", hsts[:160], 0)
+    else:
+        _add("Strict-Transport-Security", "FAIL" if is_https else "WARN", "Missing HSTS header.", 12 if is_https else 5)
+
+    csp = final_headers.get("content-security-policy", "")
+    if csp:
+        if "'unsafe-inline'" in csp or "'unsafe-eval'" in csp:
+            _add("Content-Security-Policy", "WARN", "CSP present but permits unsafe-inline or unsafe-eval.", 8)
+        else:
+            _add("Content-Security-Policy", "PASS", csp[:180], 0)
+    else:
+        _add("Content-Security-Policy", "FAIL", "Missing Content-Security-Policy header.", 15)
+
+    xfo = final_headers.get("x-frame-options", "")
+    if xfo or ("frame-ancestors" in csp.lower()):
+        _add("Framing Protection", "PASS", xfo or "Protected by CSP frame-ancestors", 0)
+    else:
+        _add("Framing Protection", "WARN", "Missing X-Frame-Options or CSP frame-ancestors.", 8)
+
+    xcto = final_headers.get("x-content-type-options", "")
+    if xcto.lower() == "nosniff":
+        _add("X-Content-Type-Options", "PASS", "nosniff", 0)
+    else:
+        _add("X-Content-Type-Options", "WARN", "Missing X-Content-Type-Options: nosniff.", 7)
+
+    ref_pol = final_headers.get("referrer-policy", "")
+    if ref_pol:
+        _add("Referrer-Policy", "PASS", ref_pol[:80], 0)
+    else:
+        _add("Referrer-Policy", "WARN", "Missing Referrer-Policy header.", 5)
+
+    acao = final_headers.get("access-control-allow-origin", "")
+    if acao == "*":
+        _add("CORS", "WARN", "Wildcard Access-Control-Allow-Origin: * exposed.", 8)
+    elif acao:
+        _add("CORS", "PASS", f"Restricted ACAO: {acao[:100]}", 0)
+    else:
+        _add("CORS", "PASS", "Cross-origin header not exposed.", 0)
+
+    if set_cookie_headers:
+        bad_cookies = [
+            c.split(";", 1)[0]
+            for c in set_cookie_headers
+            if ("httponly" not in c.lower()) or (is_https and "secure" not in c.lower()) or ("samesite" not in c.lower())
+        ]
+        if bad_cookies:
+            _add("Set-Cookie", "WARN", f"Cookies missing HttpOnly/Secure/SameSite: {', '.join(bad_cookies[:3])}", 8)
+        else:
+            _add("Set-Cookie", "PASS", f"{len(set_cookie_headers)} cookie(s) enforce HttpOnly/Secure/SameSite.", 0)
+
+    mixed_hits = re.findall(r"""(?:src|href)\s*=\s*["'](http://[^"']+)["']""", body_sample, re.IGNORECASE) if is_https else []
+    if mixed_hits:
+        _add("Mixed Content", "WARN", f"Detected {len(mixed_hits)} HTTP subresource reference(s) on HTTPS page.", 10)
+
+    tech_hints: List[str] = []
+    if final_headers.get("server"):
+        tech_hints.append(f"Server: {final_headers['server'][:80]}")
+    if final_headers.get("x-powered-by"):
+        tech_hints.append(f"X-Powered-By: {final_headers['x-powered-by'][:80]}")
+    gen_m = re.search(r"""<meta[^>]+name=["']generator["'][^>]+content=["']([^"']+)["']""", body_sample, re.IGNORECASE)
+    if gen_m:
+        tech_hints.append(f"Generator: {gen_m.group(1)[:80]}")
+
+    grade = "A" if score >= 90 else "B" if score >= 75 else "C" if score >= 60 else "D" if score >= 40 else "F"
+    return {
+        "ok": True,
+        "final_url": current_url,
+        "final_status": final_status,
+        "duration_ms": duration_ms,
+        "redirect_chain": redirect_chain,
+        "tls": tls_info,
+        "score": score,
+        "grade": grade,
+        "findings": findings,
+        "tech_hints": tech_hints,
+        "headers_count": len(final_headers),
+    }
 
 
 def fetch_public_rss_feed(

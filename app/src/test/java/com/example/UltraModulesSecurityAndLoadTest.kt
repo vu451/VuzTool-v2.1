@@ -1,10 +1,16 @@
 package com.example
 
+import com.example.data.local.AppPreferences
 import com.example.data.model.AppLanguage
+import com.example.data.remote.ManagedLinkItem
 import com.example.data.remote.VuzServerClient
+import com.example.data.remote.WatchFeedPost
+import com.example.data.remote.WatchSourceItem
 import com.example.tools.AuthorizedLoadTester
+import com.example.tools.DevFormatUtilities
 import com.example.tools.LoadTestConfig
 import com.example.tools.WebSecurityInspector
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -19,7 +25,9 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -199,5 +207,63 @@ class UltraModulesSecurityAndLoadTest {
     assertTrue(okRes.stoppedEarly)
     assertEquals("USER_EMERGENCY_STOP", okRes.stopReason)
     assertTrue(okRes.status2xx >= 3)
+  }
+
+  @Test
+  fun devFormatUtilities_handlesJsonXxeSafeXmlJwtSha256AndCsvInjection() {
+    val prettyJson = DevFormatUtilities.formatJson("""{"z":1,"a":true}""", pretty = true).getOrThrow()
+    assertTrue(prettyJson.contains("\n"))
+    assertEquals("""{"z":1,"a":true}""", DevFormatUtilities.formatJson("""{ "z": 1, "a": true }""", pretty = false).getOrThrow())
+
+    val xxeBlocked = DevFormatUtilities.formatXmlSafe("""<!DOCTYPE foo [<!ENTITY bar "baz">]><root>&bar;</root>""")
+    assertTrue(xxeBlocked.isFailure)
+    val safeXml = DevFormatUtilities.formatXmlSafe("<root><item>ok</item></root>").getOrThrow()
+    assertTrue(safeXml.contains("<item>ok</item>"))
+
+    val enc = DevFormatUtilities.urlEncode("vuz tool+1")
+    assertEquals("vuz tool+1", DevFormatUtilities.urlDecode(enc).getOrThrow())
+
+    val h = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"alg":"HS256"}""".toByteArray())
+    val p = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"sub":"vuz_root","role":"super_admin"}""".toByteArray())
+    val decodedJwt = DevFormatUtilities.decodeJwt("$h.$p.sig").getOrThrow()
+    assertTrue(decodedJwt.contains("vuz_root"))
+    assertTrue(decodedJwt.contains("\"has_signature\": true"))
+
+    assertEquals("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", DevFormatUtilities.sha256Hex("hello"))
+
+    val csv = DevFormatUtilities.exportLinksCsv(
+      listOf(
+        ManagedLinkItem(1L, "=cmd", "https://example.com", "camp", "android", "ACTIVE", 200, ""),
+      ),
+    )
+    assertTrue(csv.contains("\"'=cmd\""))
+
+    val md = DevFormatUtilities.exportWatchtowerMarkdown(
+      listOf(
+        WatchSourceItem(
+          id = 1L,
+          platform = "github",
+          handleOrLabel = "VuzTool",
+          feedUrl = "https://github.com/vu451/VuzTool-v2.1/releases.atom",
+          keywords = listOf("v1.1.1"),
+          isPaused = false,
+          lastStatus = "OK",
+          lastError = "",
+          items = listOf(WatchFeedPost("Release v1.1.1", "https://github.com/vu451/VuzTool-v2.1/releases", "2026-12-16", emptyList())),
+        ),
+      ),
+    )
+    assertTrue(md.contains("Release v1.1.1"))
+    assertTrue(DevFormatUtilities.exportWatchtowerJson(emptyList()).contains("\"sources\""))
+  }
+
+  @Test
+  fun appPreferences_persistsReducedMotionFlag() = runBlocking {
+    val prefs = AppPreferences(RuntimeEnvironment.getApplication())
+    assertFalse(prefs.settingsFlow.first().reducedMotionEnabled)
+    prefs.setReducedMotionEnabled(true)
+    assertTrue(prefs.settingsFlow.first().reducedMotionEnabled)
+    prefs.setReducedMotionEnabled(false)
+    assertFalse(prefs.settingsFlow.first().reducedMotionEnabled)
   }
 }

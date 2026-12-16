@@ -144,6 +144,6 @@ if [ -d "$HOME/.termux" ] || [ -n "${TERMUX_VERSION:-}" ]; then
 fi
 
 VUZ_VER="$(grep -E '^VUZ_VERSION_NAME=' "$SCRIPT_DIR/../gradle.properties" 2>/dev/null | head -n1 | cut -d= -f2 | tr -d '\r ' || true)"
-VUZ_VER="${VUZ_VER:-3.0.0}"
-echo "[Vuz Tool Termux v${VUZ_VER} / AI Kit Pro v3.1] Installed launchers: $BIN_DIR/vuz, $BIN_DIR/vuz-kit, $BIN_DIR/vx"
+VUZ_VER="${VUZ_VER:-1.1.1}"
+echo "[Vuz Tool Termux v${VUZ_VER} / AI Kit Pro v${VUZ_VER}] Installed launchers: $BIN_DIR/vuz, $BIN_DIR/vuz-kit, $BIN_DIR/vx"
 echo "Load AI Kit shell shim via: source \"$HOME/.ai-kit/kit.sh\" && ai"

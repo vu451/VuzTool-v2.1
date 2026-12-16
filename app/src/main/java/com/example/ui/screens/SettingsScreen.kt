@@ -61,6 +61,7 @@ fun SettingsScreen(
   backendProbe: BackendProbeResult?,
   onToggleLanguage: () -> Unit,
   onSetDynamicColor: (Boolean) -> Unit = {},
+  onSetReducedMotion: (Boolean) -> Unit = {},
   onSetThemeMode: (String) -> Unit = {},
   onSetAiAdvancedMode: (Boolean) -> Unit = {},
   onSetAiCloudSync: (Boolean) -> Unit = {},
@@ -175,12 +176,36 @@ fun SettingsScreen(
           }
         }
         Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Row(
+          Modifier.fillMaxWidth().heightIn(min = 48.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
           Text(VuzStrings.t(language, "Màu động (Material You)", "Dynamic Color (Material You)"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
           Switch(
             checked = settings.dynamicColorEnabled,
             onCheckedChange = onSetDynamicColor,
             modifier = Modifier.testTag("settings_dynamic_color_switch"),
+          )
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(
+          Modifier.fillMaxWidth().heightIn(min = 48.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(stringResource(R.string.settings_reduced_motion), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+            Text(
+              VuzStrings.t(language, "Giảm hiệu ứng chuyển cảnh để mượt và tiết kiệm pin hơn", "Minimize transitions and visual motion"),
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Switch(
+            checked = settings.reducedMotionEnabled,
+            onCheckedChange = onSetReducedMotion,
+            modifier = Modifier.testTag("settings_reduced_motion_switch"),
           )
         }
       }

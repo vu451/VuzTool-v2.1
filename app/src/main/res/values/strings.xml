@@ -37,6 +37,7 @@
     <!-- Settings & AI -->
     <string name="settings_language">Ngôn ngữ</string>
     <string name="settings_dynamic_color">Màu động (Material You)</string>
+    <string name="settings_reduced_motion">Giảm chuyển động (Reduced Motion)</string>
     <string name="settings_ai_advanced">Chế độ AI Nâng cao (Terminal/Agent)</string>
     <string name="settings_ai_cloud_sync">Đồng bộ lịch sử AI lên Cloud</string>
     <string name="ai_free_quota_exhausted">Đã hết %1$d lượt Firebase AI miễn phí hôm nay. Thêm Gemini API Key (BYOK) để dùng không giới hạn hoặc nâng cấp Pro.</string>

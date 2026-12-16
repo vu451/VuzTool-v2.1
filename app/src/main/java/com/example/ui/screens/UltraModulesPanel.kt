@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -31,6 +32,7 @@ import com.example.data.remote.UltraEcosystemClient
 import com.example.data.remote.VuzServerClient
 import com.example.data.remote.WatchSourceItem
 import com.example.tools.AuthorizedLoadTester
+import com.example.tools.DevFormatUtilities
 import com.example.tools.LoadTestConfig
 import com.example.tools.LoadTestProgress
 import com.example.tools.LoadTestResult
@@ -43,6 +45,14 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
+
+private enum class UltraSection(val id: String, val labelVi: String, val labelEn: String) {
+  ALL("all", "Tất cả", "All"),
+  SECURITY("security", "Security & Dev", "Security & Dev"),
+  LOAD_TEST("load", "Load Test", "Load Test"),
+  LINKS_KEYS("links", "Links & Keys", "Links & Keys"),
+  WATCHTOWER("watchtower", "Watchtower", "Watchtower"),
+}
 
 fun LazyListScope.ultraLabItems(
   language: AppLanguage,
@@ -107,12 +117,32 @@ private fun UltraLabDashboard(
   var watchHandle by remember { mutableStateOf("") }
   var watchFeedUrl by remember { mutableStateOf("") }
   var watchKeywords by remember { mutableStateOf("") }
+  var watchFilterQuery by remember { mutableStateOf("") }
   var confirmPurgeAll by remember { mutableStateOf(false) }
+
+  // Workspace filter, favorites, & Offline Dev Utilities
+  var activeSection by remember { mutableStateOf(UltraSection.ALL) }
+  var favoriteSections by remember { mutableStateOf(setOf(UltraSection.SECURITY)) }
+  var devInput by remember { mutableStateOf("") }
+  var devOutput by remember { mutableStateOf("") }
 
   fun copyText(label: String, content: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     cm.setPrimaryClip(ClipData.newPlainText(label, content))
     statusBanner = VuzStrings.t(language, "Đã sao chép $label vào Clipboard.", "Copied $label to clipboard.")
+  }
+
+  fun shareExportText(title: String, content: String) {
+    copyText(title, content)
+    runCatching {
+      val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, title)
+        putExtra(Intent.EXTRA_TEXT, content)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      context.startActivity(Intent.createChooser(intent, title))
+    }
   }
 
   suspend fun reloadBackendLists(tok: String) {
@@ -132,7 +162,65 @@ private fun UltraLabDashboard(
     }
   }
 
+  val showSecurity = activeSection == UltraSection.ALL || activeSection == UltraSection.SECURITY
+  val showLoad = activeSection == UltraSection.ALL || activeSection == UltraSection.LOAD_TEST
+  val showLinks = activeSection == UltraSection.ALL || activeSection == UltraSection.LINKS_KEYS
+  val showWatch = activeSection == UltraSection.ALL || activeSection == UltraSection.WATCHTOWER
+
   Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+      ) {
+        UltraSection.entries.forEach { sec ->
+          val isFav = sec in favoriteSections
+          FilterChip(
+            selected = activeSection == sec,
+            onClick = { activeSection = sec },
+            leadingIcon = if (sec != UltraSection.ALL && isFav) {
+              {
+                Icon(
+                  Icons.Filled.Star,
+                  contentDescription = null,
+                  tint = AmberWarning,
+                  modifier = Modifier.size(16.dp),
+                )
+              }
+            } else {
+              null
+            },
+            label = {
+              Text(
+                if (language == AppLanguage.VI) sec.labelVi else sec.labelEn,
+                maxLines = 1,
+              )
+            },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_filter_${sec.id}"),
+          )
+        }
+      }
+      if (activeSection != UltraSection.ALL) {
+        val isFav = activeSection in favoriteSections
+        IconButton(
+          onClick = {
+            favoriteSections = if (isFav) favoriteSections - activeSection else favoriteSections + activeSection
+          },
+          modifier = Modifier.testTag("ultra_favorite_toggle"),
+        ) {
+          Icon(
+            imageVector = if (isFav) Icons.Filled.Star else Icons.Filled.StarBorder,
+            contentDescription = VuzStrings.t(language, "Ghim mục yêu thích", "Pin favorite section"),
+            tint = if (isFav) AmberWarning else TextSecondary,
+          )
+        }
+      }
+    }
+
     statusBanner?.let { msg ->
       Surface(
         color = SurfaceElevated,
@@ -153,6 +241,7 @@ private fun UltraLabDashboard(
       }
     }
 
+    if (showSecurity) {
     // 1. Auth 401 & HTTPS Diagnostic
     CyberCard(accentColor = NeonCyan) {
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -337,6 +426,87 @@ private fun UltraLabDashboard(
       }
     }
 
+    // 2b. Offline Dev Utilities (Client-Side Only)
+    CyberCard(accentColor = NeonCyan.copy(alpha = 0.6f)) {
+      Text(
+        VuzStrings.t(language, "Tiện ích Dev Offline (JSON / XML / URL / JWT / SHA-256)", "Offline Dev Utilities (JSON / XML / URL / JWT / SHA-256)"),
+        style = MaterialTheme.typography.titleMedium,
+        color = TextPrimary,
+      )
+      Spacer(Modifier.height(6.dp))
+      OutlinedTextField(
+        value = devInput,
+        onValueChange = { devInput = it },
+        label = { Text(VuzStrings.t(language, "Dán JSON, XML (chặn DOCTYPE), URL, JWT hoặc text...", "Paste JSON, XML (no DOCTYPE), URL, JWT or text...")) },
+        minLines = 3,
+        maxLines = 6,
+        modifier = Modifier.fillMaxWidth().testTag("ultra_dev_util_input"),
+      )
+      Spacer(Modifier.height(8.dp))
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+      ) {
+        OutlinedButton(
+          onClick = {
+            devOutput = DevFormatUtilities.formatJson(devInput, pretty = true)
+              .getOrElse { "ERROR: ${it.message}" }
+          },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_dev_json_pretty"),
+        ) { Text("JSON Format") }
+        OutlinedButton(
+          onClick = {
+            devOutput = DevFormatUtilities.formatJson(devInput, pretty = false)
+              .getOrElse { "ERROR: ${it.message}" }
+          },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) { Text("Minify") }
+        OutlinedButton(
+          onClick = {
+            devOutput = DevFormatUtilities.formatXmlSafe(devInput)
+              .getOrElse { "ERROR: ${it.message}" }
+          },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_dev_xml_format"),
+        ) { Text("XML Safe") }
+        OutlinedButton(
+          onClick = { devOutput = DevFormatUtilities.urlEncode(devInput) },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) { Text("URL Enc") }
+        OutlinedButton(
+          onClick = {
+            devOutput = DevFormatUtilities.urlDecode(devInput)
+              .getOrElse { "ERROR: ${it.message}" }
+          },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) { Text("URL Dec") }
+        OutlinedButton(
+          onClick = {
+            devOutput = DevFormatUtilities.decodeJwt(devInput)
+              .getOrElse { "ERROR: ${it.message}" }
+          },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_dev_jwt_decode"),
+        ) { Text("JWT") }
+        OutlinedButton(
+          onClick = { devOutput = DevFormatUtilities.sha256Hex(devInput) },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_dev_sha256"),
+        ) { Text("SHA-256") }
+      }
+      if (devOutput.isNotBlank()) {
+        Spacer(Modifier.height(8.dp))
+        Surface(color = SurfaceElevated, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+          Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(devOutput, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+            OutlinedButton(
+              onClick = { copyText("dev_output", devOutput) },
+              modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text(VuzStrings.t(language, "Chép kết quả", "Copy Output")) }
+          }
+        }
+      }
+    }
+    } // end showSecurity
+
+    if (showLoad) {
     // 3. Authorized Load Tester (Strictly Bounded + Circuit Breaker + Stop)
     CyberCard(accentColor = AmberWarning) {
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -475,7 +645,9 @@ private fun UltraLabDashboard(
         }
       }
     }
+    } // end showLoad
 
+    if (showLinks) {
     // 4. Managed Links & API Key Workflow Manager
     CyberCard(accentColor = SurfaceBorder) {
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -575,6 +747,23 @@ private fun UltraLabDashboard(
             }
           }
         }
+        if (links.isNotEmpty()) {
+          Spacer(Modifier.height(6.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+              onClick = { shareExportText("vuz_managed_links.csv", DevFormatUtilities.exportLinksCsv(links)) },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ultra_links_export_csv"),
+            ) {
+              Text("Export CSV", maxLines = 1)
+            }
+            OutlinedButton(
+              onClick = { shareExportText("vuz_managed_links.json", DevFormatUtilities.exportLinksJson(links)) },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ultra_links_export_json"),
+            ) {
+              Text("Export JSON", maxLines = 1)
+            }
+          }
+        }
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = SurfaceBorder)
         OutlinedTextField(
@@ -591,6 +780,7 @@ private fun UltraLabDashboard(
               selected = keyScope == sc,
               onClick = { keyScope = sc },
               label = { Text(sc) },
+              modifier = Modifier.heightIn(min = 48.dp),
             )
           }
         }
@@ -644,12 +834,15 @@ private fun UltraLabDashboard(
                 )
               }
               if (!k.isRevoked) {
-                TextButton(onClick = {
-                  scope.launch {
-                    ecoClient.revokeKey(settings.backendUrl, accessToken, k.id, settings.localServerToken)
-                      .onSuccess { reloadBackendLists(accessToken) }
-                  }
-                }) {
+                TextButton(
+                  onClick = {
+                    scope.launch {
+                      ecoClient.revokeKey(settings.backendUrl, accessToken, k.id, settings.localServerToken)
+                        .onSuccess { reloadBackendLists(accessToken) }
+                    }
+                  },
+                  modifier = Modifier.heightIn(min = 48.dp),
+                ) {
                   Text(VuzStrings.t(language, "Thu hồi", "Revoke"), color = RoseDanger)
                 }
               }
@@ -658,7 +851,9 @@ private fun UltraLabDashboard(
         }
       }
     }
+    } // end showLinks
 
+    if (showWatch) {
     // 5. Social Watchtower (Public RSS/Atom Only + Delete All Data)
     CyberCard(accentColor = EmeraldSuccess) {
       Text(
@@ -735,7 +930,37 @@ private fun UltraLabDashboard(
             Text(VuzStrings.t(language, "Xóa hết", "Delete All"), color = RoseDanger)
           }
         }
-        watchSources.forEach { src ->
+        if (watchSources.isNotEmpty()) {
+          Spacer(Modifier.height(8.dp))
+          OutlinedTextField(
+            value = watchFilterQuery,
+            onValueChange = { watchFilterQuery = it },
+            label = { Text(VuzStrings.t(language, "Tìm theo kênh, nền tảng hoặc bài viết...", "Filter feeds or post titles...")) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("ultra_watch_filter_input"),
+          )
+          Spacer(Modifier.height(6.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+              onClick = { shareExportText("vuz_watchtower_digest.md", DevFormatUtilities.exportWatchtowerMarkdown(watchSources)) },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ultra_watch_export_md"),
+            ) { Text("Export MD", maxLines = 1) }
+            OutlinedButton(
+              onClick = { shareExportText("vuz_watchtower.json", DevFormatUtilities.exportWatchtowerJson(watchSources)) },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ultra_watch_export_json"),
+            ) { Text("Export JSON", maxLines = 1) }
+          }
+        }
+        val filteredSources = remember(watchSources, watchFilterQuery) {
+          val q = watchFilterQuery.trim().lowercase(Locale.ROOT)
+          if (q.isEmpty()) watchSources
+          else watchSources.filter { src ->
+            src.handleOrLabel.lowercase(Locale.ROOT).contains(q) ||
+              src.platform.lowercase(Locale.ROOT).contains(q) ||
+              src.items.any { it.title.lowercase(Locale.ROOT).contains(q) }
+          }
+        }
+        filteredSources.forEach { src ->
           Spacer(Modifier.height(8.dp))
           Surface(color = SurfaceElevated, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -778,6 +1003,7 @@ private fun UltraLabDashboard(
         }
       }
     }
+    } // end showWatch
   }
 
   if (confirmPurgeAll) {

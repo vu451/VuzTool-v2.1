@@ -95,7 +95,7 @@ class ToolEngine(
         when (action) {
           "http_get_status" -> {
             val rawUrl = resolveUrl(spec.optString("url"), cleanInput)
-            val req = Request.Builder().url(rawUrl).header("User-Agent", "VuzTool/3.0").get().build()
+            val req = Request.Builder().url(rawUrl).header("User-Agent", "VuzTool/${com.example.BuildConfig.VERSION_NAME}").get().build()
             pluginHttp.newCall(req).execute().use { resp ->
               ToolExecutionResult(
                 plugin.id,
@@ -114,7 +114,7 @@ class ToolEngine(
             val req = Request.Builder()
               .url(rawUrl)
               .header("Accept", "application/json")
-              .header("User-Agent", "VuzTool/3.0")
+              .header("User-Agent", "VuzTool/${com.example.BuildConfig.VERSION_NAME}")
               .get()
               .build()
             pluginHttp.newCall(req).execute().use { resp ->
@@ -153,7 +153,7 @@ class ToolEngine(
 
           "http_headers_audit" -> {
             val rawUrl = resolveUrl(spec.optString("url"), cleanInput)
-            val req = Request.Builder().url(rawUrl).header("User-Agent", "VuzTool/3.0").get().build()
+            val req = Request.Builder().url(rawUrl).header("User-Agent", "VuzTool/${com.example.BuildConfig.VERSION_NAME}").get().build()
             pluginHttp.newCall(req).execute().use { resp ->
               val expectedHeaders = listOf(
                 "Strict-Transport-Security",
@@ -245,7 +245,7 @@ class ToolEngine(
             val msg = spec.optString("message", "Vuz Tool webhook ping")
               .replace("{{input}}", cleanInput)
             val payload = JSONObject()
-              .put("source", "Vuz Tool v3.0")
+              .put("source", "Vuz Tool v${com.example.BuildConfig.VERSION_NAME}")
               .put("content", msg)
               .put("text", msg)
               .put("timestamp", System.currentTimeMillis())

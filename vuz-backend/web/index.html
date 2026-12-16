@@ -11,16 +11,22 @@
     <div class="brand">
       <span id="brandLogo" class="brand-logo"></span>
       <span>VUZ TOOL</span>
-      <span id="versionBadge" class="badge">v1.0.0 ULTRA</span>
+      <span id="versionBadge" class="badge">v1.1.1 ULTRA</span>
     </div>
     <nav class="nav">
       <a class="nav-link" href="/portal">User Portal</a>
       <a class="nav-link btn-violet" href="/admin">Admin Center</a>
+      <button id="btnReduceMotion" type="button" class="btn btn-sm">Motion: Full</button>
       <button id="btnTheme" type="button" class="btn btn-sm">Sáng</button>
     </nav>
   </header>
 
   <main class="container stack-md">
+    <section id="emergencyNotice" class="card banner-alert stack-sm hidden" role="alert">
+      <strong id="emergencyNoticeTitle">Cảnh báo Bảo trì Khẩn cấp (Emergency Lock)</strong>
+      <div id="emergencyNoticeDesc" class="muted small-text"></div>
+    </section>
+
     <section id="localUnlockCard" class="card banner-warn stack-sm hidden">
       <h2 class="section-title">Mở khóa Local Server (127.0.0.1)</h2>
       <p class="muted small-text">vuz_server.py yêu cầu X-Vuz-Session-Token hiển thị trên terminal.</p>

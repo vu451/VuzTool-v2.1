@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Vuz Tool — User Portal</title>
+  <title>Vuz Tool — User Portal &amp; ULTRA Lab</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -11,16 +11,23 @@
     <div class="brand">
       <span id="brandLogo" class="brand-logo"></span>
       <span>VUZ USER PORTAL</span>
+      <span class="badge badge-accent">ULTRA v1.1.1</span>
     </div>
     <nav class="nav">
       <a class="nav-link" href="/">Trang chủ</a>
       <a class="nav-link" href="/admin">Admin Center</a>
+      <button id="btnReduceMotion" type="button" class="btn btn-sm">Motion: Full</button>
       <button id="btnTheme" type="button" class="btn btn-sm">Sáng</button>
       <button id="btnLogout" type="button" class="btn btn-sm btn-danger hidden">Đăng xuất</button>
     </nav>
   </header>
 
-  <main class="container">
+  <main class="container stack-md">
+    <section id="emergencyBanner" class="card banner-alert stack-sm hidden" role="alert">
+      <strong>Khóa Khẩn Cấp (Emergency Lock) đang bật</strong>
+      <div id="emergencyBannerDesc" class="muted small-text"></div>
+    </section>
+
     <section id="localUnlockCard" class="card auth-card-wrap stack-sm hidden">
       <h2 class="section-title">Mở khóa Local Server</h2>
       <p class="muted">Nhập X-Vuz-Session-Token hiển thị khi chạy vuz_server.py.</p>
@@ -48,51 +55,76 @@
       </div>
     </section>
 
-    <section id="portalView" class="stack-md hidden">
-      <div class="grid">
-        <div class="card stack-sm">
-          <h3 class="section-title">Tài khoản &amp; License Ed25519</h3>
-          <div id="meSummary" class="muted">Loading...</div>
-          <div class="row-wrap">
-            <button id="btnVerifyLic" type="button" class="btn btn-primary">Xác thực Offline Grace</button>
-            <button id="btnTransferDev" type="button" class="btn">Chuyển thiết bị sang Browser</button>
+    <section id="portalView" class="app-shell hidden">
+      <aside id="portalSidebar" class="card sidebar" aria-label="ULTRA Workspace Navigation">
+        <div class="row-between">
+          <span class="sidebar-label strong small-text">ULTRA MODULES</span>
+          <button id="btnToggleSidebar" type="button" class="btn btn-sm" aria-label="Thu gọn thanh bên">⇄</button>
+        </div>
+        <nav id="portalSidebarNav" class="sidebar-nav"></nav>
+      </aside>
+
+      <div class="workspace-main">
+        <div class="card workspace-toolbar">
+          <input id="portalQuickSearch" class="global-search-input" type="search" placeholder="Tìm nhanh module hoặc công cụ (Web Inspector, JSON, JWT, Watchtower, Load Test)..." />
+          <div id="portalFavChips" class="row-wrap"></div>
+          <div id="portalRecentChips" class="row-wrap"></div>
+        </div>
+
+        <div id="secOverview" class="stack-md portal-section">
+          <div class="grid">
+            <div class="card stack-sm">
+              <h3 class="section-title">Tài khoản &amp; License Ed25519</h3>
+              <div id="meSummary" class="muted">Loading...</div>
+              <div class="row-wrap">
+                <button id="btnVerifyLic" type="button" class="btn btn-primary">Xác thực Offline Grace</button>
+                <button id="btnTransferDev" type="button" class="btn">Chuyển thiết bị sang Browser</button>
+              </div>
+              <pre id="edEnv" class="pre-box mono muted"></pre>
+            </div>
+
+            <div class="card stack-sm">
+              <h3 class="section-title">Kích hoạt Code &amp; Thanh toán VietQR</h3>
+              <input id="inRedeem" type="text" placeholder="VUZ-XXXX-XXXX-XXXX-XXXX" />
+              <button id="btnRedeem" type="button" class="btn btn-primary">Đổi mã kích hoạt</button>
+              <hr class="divider" />
+              <select id="selPlan">
+                <option value="MONTHLY">MONTHLY — 79,000 VND</option>
+                <option value="YEARLY">YEARLY — 690,000 VND</option>
+                <option value="LIFETIME">LIFETIME — 1,990,000 VND</option>
+              </select>
+              <button id="btnCreatePay" type="button" class="btn btn-violet">Tạo lệnh VietQR (Sao kê)</button>
+              <div id="payBox"></div>
+            </div>
           </div>
-          <pre id="edEnv" class="pre-box mono muted"></pre>
+
+          <div class="grid">
+            <div class="card stack-sm">
+              <h3 class="section-title">Chiến dịch Vượt Link nhận Trial</h3>
+              <div id="campList" class="stack-sm muted">Loading campaigns...</div>
+            </div>
+            <div class="card stack-sm">
+              <h3 class="section-title">Kho Plugin (SHA-256 Verified)</h3>
+              <div id="pluginList" class="stack-sm muted">Loading plugins...</div>
+            </div>
+          </div>
+
+          <div class="card stack-sm">
+            <h3 class="section-title">Lịch sử Thanh toán &amp; Thiết bị liên kết</h3>
+            <div id="historyBox" class="stack-sm muted"></div>
+          </div>
         </div>
 
-        <div class="card stack-sm">
-          <h3 class="section-title">Kích hoạt Code &amp; Thanh toán VietQR</h3>
-          <input id="inRedeem" type="text" placeholder="VUZ-XXXX-XXXX-XXXX-XXXX" />
-          <button id="btnRedeem" type="button" class="btn btn-primary">Đổi mã kích hoạt</button>
-          <hr class="divider" />
-          <select id="selPlan">
-            <option value="MONTHLY">MONTHLY — 79,000 VND</option>
-            <option value="YEARLY">YEARLY — 690,000 VND</option>
-            <option value="LIFETIME">LIFETIME — 1,990,000 VND</option>
-          </select>
-          <button id="btnCreatePay" type="button" class="btn btn-violet">Tạo lệnh VietQR (Sao kê)</button>
-          <div id="payBox"></div>
-        </div>
-      </div>
-
-      <div class="grid">
-        <div class="card stack-sm">
-          <h3 class="section-title">Chiến dịch Vượt Link nhận Trial</h3>
-          <div id="campList" class="stack-sm muted">Loading campaigns...</div>
-        </div>
-        <div class="card stack-sm">
-          <h3 class="section-title">Kho Plugin (SHA-256 Verified)</h3>
-          <div id="pluginList" class="stack-sm muted">Loading plugins...</div>
-        </div>
-      </div>
-
-      <div class="card stack-sm">
-        <h3 class="section-title">Lịch sử Thanh toán &amp; Thiết bị liên kết</h3>
-        <div id="historyBox" class="stack-sm muted"></div>
+        <div id="secWebDev" class="stack-md portal-section hidden"></div>
+        <div id="secLinksKeys" class="stack-md portal-section hidden"></div>
+        <div id="secWatchtower" class="stack-md portal-section hidden"></div>
+        <div id="secLoadTest" class="stack-md portal-section hidden"></div>
+        <div id="secDiag" class="stack-md portal-section hidden"></div>
       </div>
     </section>
   </main>
 
+  <nav id="portalBottomNav" class="bottom-nav hidden" aria-label="Portal sections"></nav>
   <script type="module" src="/static/portal.js"></script>
 </body>
 </html>

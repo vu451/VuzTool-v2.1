@@ -319,11 +319,11 @@ def run_self_test() -> int:
 
         generated = generate_manifest(
             tmp,
-            version_name="1.0.0",
-            version_code=6,
+            version_name="1.1.1",
+            version_code=7,
             channel="Stable",
             repo_slug="vu451/VuzTool-v2.1",
-            tag_name="v1.0.0",
+            tag_name="v1.1.1",
             signer_cert_sha256="a" * 64,
             git_sha="testsha",
             notes_vi="Release notes test",
@@ -393,11 +393,11 @@ def main() -> int:
     parser.add_argument("--out-manifest", type=pathlib.Path, help="Output release-manifest.json path")
     parser.add_argument("--out-update-json", type=pathlib.Path, help="Output update.json path")
     parser.add_argument("--out-sums", type=pathlib.Path, help="Output SHA256SUMS.txt path")
-    parser.add_argument("--version-name", default="1.0.0")
-    parser.add_argument("--version-code", type=int, default=6)
+    parser.add_argument("--version-name", default="1.1.1")
+    parser.add_argument("--version-code", type=int, default=7)
     parser.add_argument("--channel", default="Stable")
     parser.add_argument("--repo", default="vu451/VuzTool-v2.1")
-    parser.add_argument("--tag", default="v1.0.0")
+    parser.add_argument("--tag", default="v1.1.1")
     parser.add_argument("--signer-sha256", default="")
     parser.add_argument("--git-sha", default="")
     parser.add_argument("--notes-file", type=pathlib.Path)

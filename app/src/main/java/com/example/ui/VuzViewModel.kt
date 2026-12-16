@@ -615,6 +615,10 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { repo.prefs.setDynamicColorEnabled(enabled) }
   }
 
+  fun setReducedMotionEnabled(enabled: Boolean) {
+    viewModelScope.launch { repo.prefs.setReducedMotionEnabled(enabled) }
+  }
+
   fun setSelectedThemePack(packId: String) {
     viewModelScope.launch {
       repo.prefs.setSelectedThemePackId(packId)

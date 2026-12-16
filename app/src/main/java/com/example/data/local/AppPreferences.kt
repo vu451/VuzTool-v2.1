@@ -71,6 +71,7 @@ data class SystemSettingsState(
   val appLockTimeoutMinutes: Int = 5,
   val appLockLastBackgroundAtMs: Long = 0L,
   val shareSessionTainted: Boolean = false,
+  val reducedMotionEnabled: Boolean = false,
 )
 
 data class StoredLicenseEnvelope(
@@ -131,6 +132,7 @@ class AppPreferences(private val context: Context) {
     val LIC_ENV_PAYLOAD_ENC = stringPreferencesKey("lic_env_payload_enc")
     val LIC_ENV_SIG_ENC = stringPreferencesKey("lic_env_sig_enc")
     val LIC_ENV_PUB = stringPreferencesKey("lic_env_pub")
+    val REDUCED_MOTION = booleanPreferencesKey("reduced_motion_enabled")
   }
 
   val settingsFlow: Flow<SystemSettingsState> = context.vuzPrefs.data.map { p ->
@@ -182,6 +184,7 @@ class AppPreferences(private val context: Context) {
       appLockTimeoutMinutes = (p[Keys.APP_LOCK_TIMEOUT_MINS] ?: 5).coerceIn(0, 60),
       appLockLastBackgroundAtMs = p[Keys.APP_LOCK_LAST_BG_MS] ?: 0L,
       shareSessionTainted = p[Keys.SHARE_SESSION_TAINTED] ?: false,
+      reducedMotionEnabled = p[Keys.REDUCED_MOTION] ?: false,
     )
   }
 
@@ -211,6 +214,10 @@ class AppPreferences(private val context: Context) {
 
   suspend fun setDynamicColorEnabled(enabled: Boolean) {
     context.vuzPrefs.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+  }
+
+  suspend fun setReducedMotionEnabled(enabled: Boolean) {
+    context.vuzPrefs.edit { it[Keys.REDUCED_MOTION] = enabled }
   }
 
   suspend fun setAiAdvancedMode(enabled: Boolean) {

@@ -320,8 +320,17 @@ CREATE TABLE IF NOT EXISTS social_watch_sources (
   items_json TEXT NOT NULL DEFAULT '[]',
   is_paused INTEGER NOT NULL DEFAULT 0,
   last_error TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  tags_json TEXT NOT NULL DEFAULT '[]',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS system_flags (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  updated_by TEXT NOT NULL DEFAULT 'system'
 );
 """
 
@@ -381,6 +390,8 @@ class Database:
                 "ALTER TABLE users ADD COLUMN is_plugin_banned INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE audit_logs ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE audit_logs ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE social_watch_sources ADD COLUMN notes TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE social_watch_sources ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'",
             ):
                 try:
                     conn.execute(alter)
@@ -425,7 +436,7 @@ class Database:
                 ts = now_ms()
                 rel_url = "https://github.com/vu451/VuzTool-v2.1/releases/latest"
                 for ch, ver, notes in [
-                    ("Stable", __version__, "VZ TOOL ULTRA 1.0.0: Liquid Glass UI, P0 Auth/HTTPS Diagnostics, Web Security Inspector, Authorized Load Tester & Lawful Link/Watchtower"),
+                    ("Stable", __version__, f"VZ TOOL ULTRA {__version__}: Liquid Glass UI, P0 Auth/HTTPS Diagnostics, Web Security Inspector, Authorized Load Tester & Lawful Link/Watchtower"),
                     ("Beta", f"{__version__}-beta", "Pre-release channel for VZ TOOL ULTRA Web Admin & Termux X11 validation"),
                     ("Dev", f"{__version__}-dev", "Nightly experimental build"),
                 ]:
@@ -566,3 +577,25 @@ class Database:
                 return False
             conn.execute("INSERT INTO replay_nonces(nonce, device_id, seen_at) VALUES (?, ?, ?)", (nonce, device_id, ts))
             return True
+
+    def get_flag(self, key: str, default: str = "") -> Dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT key, value, updated_at, updated_by FROM system_flags WHERE key=?",
+                (key,),
+            ).fetchone()
+        if row is None:
+            return {"key": key, "value": default, "updated_at": 0, "updated_by": "system"}
+        return dict(row)
+
+    def set_flag(self, key: str, value: str, actor: str = "system") -> int:
+        ts = now_ms()
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO system_flags(key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)",
+                (key, str(value), ts, actor),
+            )
+        return ts
+
+    def is_emergency_locked(self) -> bool:
+        return self.get_flag("emergency_lock", "0")["value"] == "1"

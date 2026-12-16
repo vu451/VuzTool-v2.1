@@ -16,13 +16,19 @@
     <nav class="nav">
       <a id="navHomeLink" class="nav-link" href="/">Trang chủ</a>
       <a id="navPortalLink" class="nav-link" href="/portal">User Portal</a>
+      <button id="btnReduceMotion" type="button" class="btn btn-sm">Motion: Full</button>
       <button id="btnTheme" type="button" class="btn btn-sm">Sáng</button>
       <button id="btnLang" type="button" class="btn btn-sm">EN</button>
       <button id="btnLogout" type="button" class="btn btn-sm btn-danger hidden">Đăng xuất</button>
     </nav>
   </header>
 
-  <main class="container">
+  <main class="container stack-md">
+    <section id="emergencyLockBanner" class="card banner-alert stack-sm hidden" role="alert">
+      <strong id="emergencyBannerTitle">KHÓA KHẨN CẤP (EMERGENCY LOCK) ĐANG BẬT</strong>
+      <div id="emergencyBannerReason" class="muted small-text"></div>
+    </section>
+
     <section id="localUnlockCard" class="card auth-card-wrap stack-sm hidden">
       <h2 id="unlockHeading" class="section-title">Mở khóa Local Server</h2>
       <p id="unlockDescText" class="muted"></p>
@@ -41,9 +47,21 @@
       <button id="btnAdLogin" type="button" class="btn btn-violet w-full">Truy cập Web Admin</button>
     </section>
 
-    <section id="adminApp" class="hidden">
-      <div id="desktopTabs" class="tabs desktop-tabs" role="tablist"></div>
-      <div id="tabOutlet"></div>
+    <section id="adminApp" class="app-shell hidden">
+      <aside id="desktopSidebar" class="card sidebar" aria-label="Admin sections sidebar">
+        <div class="row-between">
+          <span class="sidebar-label strong small-text">ADMIN MENU</span>
+          <button id="btnToggleAdminSidebar" type="button" class="btn btn-sm" aria-label="Toggle sidebar">⇄</button>
+        </div>
+        <nav id="desktopTabs" class="sidebar-nav" role="tablist"></nav>
+      </aside>
+      <div class="workspace-main">
+        <div class="card workspace-toolbar">
+          <input id="adminQuickSearch" class="global-search-input" type="search" placeholder="Tìm nhanh tab hoặc chức năng (2FA, OTA, Backup, Preset, Emergency Lock)..." />
+          <div id="adminJumpChips" class="row-wrap"></div>
+        </div>
+        <div id="tabOutlet"></div>
+      </div>
     </section>
   </main>
 

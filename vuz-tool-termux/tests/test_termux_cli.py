@@ -108,7 +108,7 @@ class TermuxEditionTests(unittest.TestCase):
 
                 st, ota = client.ota_latest("Stable")
                 self.assertEqual(st, 200)
-                self.assertEqual(ota["release"]["version"], "1.0.0")
+                self.assertEqual(ota["release"]["version"], "1.1.1")
             finally:
                 server.shutdown()
                 server.server_close()
@@ -124,6 +124,33 @@ class TermuxEditionTests(unittest.TestCase):
         )
         parsed = json.loads(proc.stdout)
         self.assertIn("cpu_cores", parsed)
+
+    def test_doctor_command_and_auth_diagnostics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            server = build_http_server("127.0.0.1", 0, tmp_path / "srv")
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                proc = subprocess.run(
+                    [sys.executable, "-m", "vuz_termux", "doctor", "--url", f"http://127.0.0.1:{port}", "--json"],
+                    cwd=str(ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=True,
+                )
+                doc = json.loads(proc.stdout)
+                self.assertTrue(doc["ok"])
+                self.assertEqual(doc["backend_health"]["http_status"], 200)
+                self.assertIn("auth_diagnostics", doc)
+                self.assertEqual(doc["auth_diagnostics"]["http_status"], 200)
+                self.assertIn("termux_x11", doc)
+                self.assertIn("ai_kit", doc)
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":

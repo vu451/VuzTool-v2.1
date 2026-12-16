@@ -41,6 +41,24 @@ ADMIN_PERMISSIONS = (
     "ai.manage",
 )
 
+ADMIN_ROLE_PRESETS: Dict[str, tuple[str, ...]] = {
+    "super_admin": ADMIN_PERMISSIONS,
+    "admin": ADMIN_PERMISSIONS,
+    "operator": (
+        "payments.confirm",
+        "plugins.manage",
+        "monitoring.view",
+        "users.manage",
+        "licenses.manage",
+        "codes.manage",
+        "audit.view",
+    ),
+    "viewer": (
+        "monitoring.view",
+        "audit.view",
+    ),
+}
+
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.]{3,32}$")
 RESERVED_USERNAMES = {"root", "system", "administrator", "null", "undefined"}
 

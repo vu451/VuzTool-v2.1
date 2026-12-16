@@ -21,6 +21,7 @@ from . import __version__
 from .db import Database, now_ms
 from .security import (
     ADMIN_PERMISSIONS,
+    ADMIN_ROLE_PRESETS,
     RESERVED_USERNAMES,
     USERNAME_RE,
     KeyRing,
@@ -43,6 +44,7 @@ from .ultra_modules import (
     collect_host_metrics,
     diagnose_auth_request,
     fetch_public_rss_feed,
+    inspect_web_target,
     validate_public_http_url,
 )
 
@@ -117,11 +119,24 @@ class VuzBackendApp:
         return out
 
     def _session_cookie_header(self, token: str, headers: Dict[str, str], clear: bool = False) -> str:
-        proto = (headers.get("x-forwarded-proto") or "").strip().lower()
+        proto = (headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
         secure_attr = "; Secure" if proto == "https" else ""
         if clear:
             return f"vuz_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{secure_attr}"
         return f"vuz_session={urllib.parse.quote(token, safe='')}; HttpOnly; SameSite=Strict; Path=/; Max-Age=900{secure_attr}"
+
+    def _refresh_cookie_header(self, token: str, headers: Dict[str, str], clear: bool = False) -> str:
+        proto = (headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        secure_attr = "; Secure" if proto == "https" else ""
+        if clear:
+            return f"vuz_refresh=; HttpOnly; SameSite=Strict; Path=/api/auth; Max-Age=0{secure_attr}"
+        return f"vuz_refresh={urllib.parse.quote(token, safe='')}; HttpOnly; SameSite=Strict; Path=/api/auth; Max-Age=2592000{secure_attr}"
+
+    def _auth_cookie_headers(self, access_token: str, refresh_token: str, headers: Dict[str, str], clear: bool = False) -> Dict[str, str]:
+        return {
+            "Set-Cookie": self._session_cookie_header(access_token, headers, clear=clear),
+            "X-Extra-Set-Cookie": self._refresh_cookie_header(refresh_token, headers, clear=clear),
+        }
 
     def _parse_json(self, body: bytes) -> Dict[str, Any]:
         if not body:
@@ -327,11 +342,49 @@ class VuzBackendApp:
         }
 
     @staticmethod
-    def _is_allowed_local_origin(origin: str) -> bool:
+    def _allowed_browser_hosts(headers: Dict[str, str]) -> set[str]:
+        hosts = {"127.0.0.1", "localhost", "::1"}
+        for hdr_name in ("host", "x-forwarded-host"):
+            raw = (headers.get(hdr_name) or "").split(",")[0].strip().lower()
+            if raw:
+                hosts.add(raw)
+                hosts.add(raw.split(":", 1)[0].strip("[]"))
+        return {h for h in hosts if h}
+
+    def _is_allowed_origin(self, origin: str, headers: Dict[str, str]) -> bool:
         if not origin:
             return True
         parsed = urllib.parse.urlparse(origin)
-        return parsed.scheme == "http" and (parsed.hostname or "") in ("127.0.0.1", "localhost")
+        scheme = (parsed.scheme or "").lower()
+        if scheme not in ("http", "https"):
+            return False
+        host = (parsed.hostname or "").lower().strip("[]")
+        netloc = (parsed.netloc or "").lower()
+        if not host:
+            return False
+        if host in ("127.0.0.1", "localhost", "::1"):
+            return True
+        allowed = self._allowed_browser_hosts(headers)
+        if host in allowed or netloc in allowed:
+            fwd_proto = (headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+            if fwd_proto in ("http", "https"):
+                return scheme == fwd_proto
+            return True
+        return False
+
+    def _check_csrf_for_mutation(self, method: str, path: str, headers: Dict[str, str]) -> None:
+        if method not in ("POST", "PUT", "PATCH", "DELETE"):
+            return
+        if path.startswith("/api/termux/") or path == "/api/payments/webhook" or path == "/api/admin/ota/import-manifest":
+            return
+        referer = (headers.get("referer") or "").strip()
+        if referer and not (headers.get("origin") or "").strip():
+            parsed = urllib.parse.urlparse(referer)
+            r_host = (parsed.hostname or "").lower().strip("[]")
+            r_netloc = (parsed.netloc or "").lower()
+            allowed = self._allowed_browser_hosts(headers)
+            if not r_host or (r_host not in allowed and r_netloc not in allowed):
+                raise HttpError(403, "Cross-origin Referer blocked", "ORIGIN_BLOCKED")
 
     def _require_local_session_token(self, headers: Dict[str, str]) -> None:
         if not self.require_local_token:
@@ -429,8 +482,9 @@ class VuzBackendApp:
                 raise HttpError(403, "CORS preflight disabled", "CORS_DISABLED")
 
             origin = norm_headers.get("origin", "").strip()
-            if origin and (path.startswith("/api/termux/") or not self._is_allowed_local_origin(origin)):
+            if origin and (path.startswith("/api/termux/") or not self._is_allowed_origin(origin, norm_headers)):
                 raise HttpError(403, "Cross-origin request blocked", "ORIGIN_BLOCKED")
+            self._check_csrf_for_mutation(method.upper(), path, norm_headers)
 
             if not path.startswith("/api/"):
                 return self._serve_web(path)
@@ -540,7 +594,20 @@ class VuzBackendApp:
                     "uptime_sec": round(time.time() - self.started_at, 2),
                     "super_admin_initialized": sa_exists,
                     "users_count": users_cnt,
+                    "emergency_locked": self.db.is_emergency_locked(),
                     "ed25519_public_key_hex": self.keyring.ed25519_public_hex,
+                },
+            )
+
+        if path == "/api/staging/echo" and method in ("GET", "HEAD"):
+            return self._json_resp(
+                200,
+                {
+                    "ok": True,
+                    "service": "vuz-staging-echo",
+                    "version": __version__,
+                    "ts_ms": now_ms(),
+                    "echo": "vuz-staging",
                 },
             )
 
@@ -777,12 +844,14 @@ class VuzBackendApp:
                 uid = cur.lastrowid
                 user_row = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
             self._grant_license(int(uid), "FREE", device_id, "self_register")
+            if self.db.is_emergency_locked():
+                raise HttpError(503, "System is temporarily in Emergency Maintenance Lock", "MAINTENANCE_LOCKED")
             bundle = self._issue_session_tokens(user_row, device_id)
             bundle["recovery_codes"] = codes
             return self._json_resp(
                 201,
                 {"ok": True, **bundle},
-                extra_headers={"Set-Cookie": self._session_cookie_header(bundle["access_token"], headers)},
+                extra_headers=self._auth_cookie_headers(bundle["access_token"], bundle["refresh_token"], headers),
             )
 
         if path in ("/api/auth/login", "/api/login") and method == "POST":
@@ -825,17 +894,20 @@ class VuzBackendApp:
                     self.db.audit(username, "auth.password_rehash", username, "Migrated pbkdf2_sha256 to modern KDF", "INFO")
                 else:
                     conn.execute("UPDATE users SET failed_attempts=0, lockout_until=0 WHERE id=?", (user["id"],))
+            if self.db.is_emergency_locked() and user["role"] != "super_admin":
+                raise HttpError(503, "System is in Emergency Lock (Super Admin only)", "MAINTENANCE_LOCKED")
             self.db.audit(username, "auth.login", username, f"device={device_id}", "INFO")
             bundle = self._issue_session_tokens(user, device_id)
             return self._json_resp(
                 200,
                 {"ok": True, **bundle},
-                extra_headers={"Set-Cookie": self._session_cookie_header(bundle["access_token"], headers)},
+                extra_headers=self._auth_cookie_headers(bundle["access_token"], bundle["refresh_token"], headers),
             )
 
         if path == "/api/auth/refresh" and method == "POST":
             data = self._parse_json(body)
-            rt = str(data.get("refresh_token", "")).strip()
+            cookies = self._parse_cookies(headers)
+            rt = str(data.get("refresh_token", "")).strip() or cookies.get("vuz_refresh", "").strip()
             device_id = str(data.get("device_id", "")).strip()
             if not rt:
                 raise HttpError(400, "refresh_token required", "BAD_REQUEST")
@@ -857,6 +929,8 @@ class VuzBackendApp:
                 user = conn.execute("SELECT * FROM users WHERE id=?", (row["user_id"],)).fetchone()
                 if user is None or user["is_locked"]:
                     raise HttpError(403, "Account locked or removed", "ACCOUNT_LOCKED")
+                if self.db.is_emergency_locked() and user["role"] != "super_admin":
+                    raise HttpError(503, "System is in Emergency Lock", "MAINTENANCE_LOCKED")
                 new_rt = f"vuzrt_{secrets.token_urlsafe(32)}"
                 new_hash = sha256_hex(new_rt)
                 conn.execute("UPDATE refresh_tokens SET is_revoked=1, replaced_by=? WHERE id=?", (new_hash, row["id"]))
@@ -879,13 +953,13 @@ class VuzBackendApp:
             return self._json_resp(
                 200,
                 {"ok": True, "access_token": access_token, "refresh_token": new_rt, "expires_in": 900},
-                extra_headers={"Set-Cookie": self._session_cookie_header(access_token, headers)},
+                extra_headers=self._auth_cookie_headers(access_token, new_rt, headers),
             )
 
         if path == "/api/auth/logout" and method == "POST":
             actor = self._require_auth(headers)
             data = self._parse_json(body)
-            rt = str(data.get("refresh_token", "")).strip()
+            rt = str(data.get("refresh_token", "")).strip() or self._parse_cookies(headers).get("vuz_refresh", "").strip()
             with self.db.connect() as conn:
                 if rt:
                     conn.execute("UPDATE refresh_tokens SET is_revoked=1 WHERE token_hash=? AND user_id=?", (sha256_hex(rt), actor["user_id"]))
@@ -894,7 +968,7 @@ class VuzBackendApp:
             return self._json_resp(
                 200,
                 {"ok": True},
-                extra_headers={"Set-Cookie": self._session_cookie_header("", headers, clear=True)},
+                extra_headers=self._auth_cookie_headers("", "", headers, clear=True),
             )
 
         # ---- Bank Webhook (HMAC signed) ----
@@ -936,6 +1010,8 @@ class VuzBackendApp:
 
         # ---- Authenticated User Routes ----
         actor = self._require_auth(headers)
+        if self.db.is_emergency_locked() and actor["role"] != "super_admin" and method in ("POST", "PUT", "PATCH", "DELETE"):
+            raise HttpError(503, "System is in Emergency Lock (Super Admin only)", "MAINTENANCE_LOCKED")
         self._verify_anti_replay_if_signed(actor, headers, method, path, body, require_signature=False)
 
         if path == "/api/me" and method == "GET":
@@ -1210,6 +1286,51 @@ class VuzBackendApp:
                 raise HttpError(403, "Host metrics require localhost or Admin role", "FORBIDDEN")
             return self._json_resp(200, collect_host_metrics(self.data_dir))
 
+        if path == "/api/tools/web-inspect" and method == "POST":
+            if not self.limiter.allow(f"web_inspect:{actor['user_id']}", max_requests=20, window_seconds=60):
+                raise HttpError(429, "Too many web inspections", "RATE_LIMITED")
+            data = self._parse_json(body)
+            target_url = str(data.get("url", "")).strip()[:500]
+            res = inspect_web_target(target_url, allow_loopback_for_test=self.allow_loopback_probes_for_test)
+            if not res.get("ok"):
+                raise HttpError(400, str(res.get("error", "Inspection failed")), str(res.get("code", "INSPECT_ERROR")))
+            self.db.audit(actor["username"], "tools.web_inspect", target_url[:140], f"grade={res['grade']},score={res['score']}", "INFO")
+            return self._json_resp(200, res)
+
+        if path == "/api/links/export" and method == "GET":
+            fmt = (query.get("format", ["json"])[0] or "json").strip().lower()
+            with self.db.connect() as conn:
+                rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT id, slug, target_url, campaign, source_tag, last_status, last_http_code, redirect_target, last_checked_at, created_at FROM managed_links WHERE owner_user_id=? ORDER BY id DESC LIMIT 500",
+                        (actor["user_id"],),
+                    ).fetchall()
+                ]
+            if fmt == "csv":
+                buf = io.StringIO()
+                writer = csv.writer(buf)
+                writer.writerow(["id", "slug", "target_url", "campaign", "source_tag", "last_status", "last_http_code", "redirect_target", "created_at"])
+                for r in rows:
+                    writer.writerow([
+                        r["id"],
+                        self._csv_safe(r["slug"]),
+                        self._csv_safe(r["target_url"]),
+                        self._csv_safe(r["campaign"]),
+                        self._csv_safe(r["source_tag"]),
+                        self._csv_safe(r["last_status"]),
+                        r["last_http_code"],
+                        self._csv_safe(r["redirect_target"]),
+                        r["created_at"],
+                    ])
+                return 200, {
+                    "Content-Type": "text/csv; charset=utf-8",
+                    "Content-Disposition": 'attachment; filename="vuz_managed_links.csv"',
+                    "X-Content-Type-Options": "nosniff",
+                    "Cache-Control": "no-store",
+                }, buf.getvalue().encode("utf-8")
+            return self._json_resp(200, {"ok": True, "exported_at": now_ms(), "links": rows})
+
         # ---- VZ TOOL ULTRA: Lawful Link & Key Workflow Manager ----
         if path == "/api/links":
             if method == "GET":
@@ -1376,6 +1497,40 @@ class VuzBackendApp:
             self.db.audit(actor["username"], "watchtower.purge_all", "all", "Deleted all synced Watchtower sources & cache", "INFO")
             return self._json_resp(200, {"ok": True})
 
+        if path == "/api/watchtower/export" and method == "GET":
+            fmt = (query.get("format", ["json"])[0] or "json").strip().lower()
+            with self.db.connect() as conn:
+                sources = []
+                for r in conn.execute(
+                    "SELECT * FROM social_watch_sources WHERE owner_user_id=? ORDER BY id DESC LIMIT 100",
+                    (actor["user_id"],),
+                ).fetchall():
+                    d = dict(r)
+                    d["keywords"] = json.loads(d.pop("keywords_json", "[]") or "[]")
+                    d["items"] = json.loads(d.pop("items_json", "[]") or "[]")
+                    d["tags"] = json.loads(d.pop("tags_json", "[]") or "[]")
+                    d["is_paused"] = bool(d["is_paused"])
+                    sources.append(d)
+            if fmt == "md":
+                lines = ["# VZ TOOL ULTRA — Social Watchtower Digest", ""]
+                for s in sources:
+                    lines.append(f"## [{s['platform']}] {s['handle_or_label']}")
+                    lines.append(f"- Feed: {s['feed_url']}")
+                    if s.get("tags"):
+                        lines.append(f"- Tags: {', '.join(s['tags'])}")
+                    if s.get("notes"):
+                        lines.append(f"- Notes: {s['notes']}")
+                    for it in s.get("items", []):
+                        lines.append(f"  - [{it.get('title', 'Post')}]({it.get('url', '')}) ({it.get('published', '')})")
+                    lines.append("")
+                return 200, {
+                    "Content-Type": "text/markdown; charset=utf-8",
+                    "Content-Disposition": 'attachment; filename="vuz_watchtower_digest.md"',
+                    "X-Content-Type-Options": "nosniff",
+                    "Cache-Control": "no-store",
+                }, "\n".join(lines).encode("utf-8")
+            return self._json_resp(200, {"ok": True, "exported_at": now_ms(), "sources": sources})
+
         if path == "/api/watchtower/sources":
             if method == "GET":
                 with self.db.connect() as conn:
@@ -1387,6 +1542,8 @@ class VuzBackendApp:
                         d = dict(r)
                         d["keywords"] = json.loads(d.pop("keywords_json", "[]") or "[]")
                         d["items"] = json.loads(d.pop("items_json", "[]") or "[]")
+                        d["tags"] = json.loads(d.pop("tags_json", "[]") or "[]")
+                        d["notes"] = d.get("notes", "")
                         d["is_paused"] = bool(d["is_paused"])
                         rows.append(d)
                 return self._json_resp(200, {"ok": True, "sources": rows})
@@ -1448,6 +1605,21 @@ class VuzBackendApp:
                             (next_paused, now_ms(), sid),
                         )
                     return self._json_resp(200, {"ok": True, "is_paused": bool(next_paused)})
+                if len(parts) == 5 and parts[4] == "meta" and method == "POST":
+                    data = self._parse_json(body)
+                    notes = str(data.get("notes", "")).strip()[:400]
+                    raw_tags = data.get("tags", [])
+                    if isinstance(raw_tags, str):
+                        raw_tags = [x.strip() for x in raw_tags.split(",") if x.strip()]
+                    tags = [str(tg).strip()[:32] for tg in (raw_tags if isinstance(raw_tags, list) else []) if str(tg).strip()][:10]
+                    with self.db.connect() as conn:
+                        res = conn.execute(
+                            "UPDATE social_watch_sources SET notes=?, tags_json=?, updated_at=? WHERE id=? AND owner_user_id=?",
+                            (notes, json.dumps(tags), now_ms(), sid, actor["user_id"]),
+                        )
+                        if res.rowcount == 0:
+                            raise HttpError(404, "Watchtower source not found", "NOT_FOUND")
+                    return self._json_resp(200, {"ok": True, "notes": notes, "tags": tags})
                 if len(parts) == 5 and parts[4] == "refresh" and method == "POST":
                     if not self.limiter.allow(f"wt_ref:{actor['user_id']}", max_requests=15, window_seconds=60):
                         raise HttpError(429, "Too many watchtower refreshes", "RATE_LIMITED")
@@ -1518,6 +1690,8 @@ class VuzBackendApp:
                         "ota_verified_at": int(ota_dict.get("last_verified_at") or 0),
                         "ota_verify_detail": ota_dict.get("last_verify_detail", ""),
                         "last_backup_at": int(last_backup_row[0] or 0) if last_backup_row else 0,
+                        "emergency_locked": self.db.is_emergency_locked(),
+                        "emergency_reason": self.db.get_flag("emergency_lock_reason", "")["value"],
                     }
                 return self._json_resp(200, {"ok": True, "stats": stats, "setup": setup_status})
 
@@ -1551,6 +1725,53 @@ class VuzBackendApp:
                     },
                 )
 
+            if path == "/api/admin/role-presets" and method == "GET":
+                return self._json_resp(
+                    200,
+                    {
+                        "ok": True,
+                        "all_permissions": list(ADMIN_PERMISSIONS),
+                        "presets": {k: list(v) for k, v in ADMIN_ROLE_PRESETS.items()},
+                    },
+                )
+
+            if path == "/api/admin/emergency-lock":
+                if method == "GET":
+                    self._require_perm(actor, "monitoring.view")
+                    flag = self.db.get_flag("emergency_lock", "0")
+                    reason_flag = self.db.get_flag("emergency_lock_reason", "")
+                    return self._json_resp(
+                        200,
+                        {
+                            "ok": True,
+                            "locked": flag["value"] == "1",
+                            "reason": reason_flag["value"],
+                            "updated_at": flag["updated_at"],
+                            "updated_by": flag["updated_by"],
+                        },
+                    )
+                if method == "POST":
+                    if actor["role"] != "super_admin":
+                        raise HttpError(403, "Only Super Admin can toggle Emergency Lock", "SUPER_ADMIN_ONLY")
+                    data = self._parse_json(body)
+                    locked = bool(data.get("locked", True))
+                    reason = str(data.get("reason", "Manual maintenance lock")).strip()[:200]
+                    ts = self.db.set_flag("emergency_lock", "1" if locked else "0", actor["username"])
+                    self.db.set_flag("emergency_lock_reason", reason if locked else "", actor["username"])
+                    if locked:
+                        with self.db.connect() as conn:
+                            conn.execute(
+                                "UPDATE refresh_tokens SET is_revoked=1 WHERE user_id IN (SELECT id FROM users WHERE role!='super_admin')"
+                            )
+                    self.db.audit(
+                        actor["username"],
+                        "security.emergency_lock",
+                        "system",
+                        f"locked={locked},reason={reason}",
+                        "ALERT" if locked else "WARN",
+                    )
+                    return self._json_resp(200, {"ok": True, "locked": locked, "reason": reason if locked else "", "updated_at": ts})
+
             if path == "/api/admin/admins" and method == "POST":
                 if actor["role"] != "super_admin":
                     self.db.audit(actor["username"], "security.superadmin_escalation_blocked", "/api/admin/admins", "Non-super-admin tried to create Admin", "ALERT")
@@ -1560,7 +1781,12 @@ class VuzBackendApp:
                     raise HttpError(403, "Cannot create a second Super Admin", "SINGLE_SUPER_ADMIN")
                 uname = str(data.get("username", "")).strip()
                 pw = str(data.get("password", ""))
-                perms = [p for p in data.get("permissions", []) if p in ADMIN_PERMISSIONS]
+                preset = str(data.get("preset", "")).strip().lower()
+                raw_perms = data.get("permissions")
+                if preset in ("operator", "viewer", "admin") and not raw_perms:
+                    perms = list(ADMIN_ROLE_PRESETS[preset])
+                else:
+                    perms = [p for p in (raw_perms or []) if p in ADMIN_PERMISSIONS]
                 if not USERNAME_RE.match(uname):
                     raise HttpError(400, "Invalid admin username", "INVALID_USERNAME")
                 prob = password_problem(pw, uname)
@@ -1575,7 +1801,7 @@ class VuzBackendApp:
                     )
                     aid = cur.lastrowid
                 self._grant_license(int(aid), "LIFETIME", "ADMIN-CONSOLE", actor["username"])
-                self.db.audit(actor["username"], "admin.create", uname, f"perms={perms}", "INFO")
+                self.db.audit(actor["username"], "admin.create", uname, f"preset={preset or 'custom'},perms={perms}", "INFO")
                 return self._json_resp(201, {"ok": True, "admin_id": aid, "username": uname, "permissions": perms})
 
             if path == "/api/admin/users" and method == "GET":
@@ -2275,6 +2501,103 @@ class VuzBackendApp:
                     }
                 self.db.audit(actor["username"], "backup.export", "snapshot", "JSON backup exported", "INFO")
                 return self._json_resp(200, {"ok": True, "backup": snapshot})
+
+            if path == "/api/admin/backup/restore" and method == "POST":
+                if actor["role"] != "super_admin":
+                    raise HttpError(403, "Super Admin only", "SUPER_ADMIN_ONLY")
+                data = self._parse_json(body)
+                snap = data.get("backup") if isinstance(data.get("backup"), dict) else data
+                if not isinstance(snap, dict) or not any(
+                    k in snap for k in ("plans", "campaigns", "remote_config_state", "feature_flags")
+                ):
+                    raise HttpError(400, "Invalid backup JSON schema", "INVALID_BACKUP")
+                restored_counts = {"plans": 0, "campaigns": 0, "remote_config_state": 0, "feature_flags": 0}
+                ts_now = now_ms()
+                with self.db.connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        for p in snap.get("plans", []) if isinstance(snap.get("plans"), list) else []:
+                            if not isinstance(p, dict) or not p.get("code"):
+                                continue
+                            conn.execute(
+                                """INSERT OR REPLACE INTO license_plans(
+                                    code, name_vi, name_en, price_vnd, duration_days,
+                                    allowed_categories_json, max_device_transfers, offline_grace_hours, promo_text, is_active
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                (
+                                    str(p["code"])[:32],
+                                    str(p.get("name_vi", p["code"])),
+                                    str(p.get("name_en", p["code"])),
+                                    max(0, int(p.get("price_vnd", 0))),
+                                    max(0, int(p.get("duration_days", 0))),
+                                    str(p.get("allowed_categories_json", "[]")),
+                                    min(2, max(1, int(p.get("max_device_transfers", 2)))),
+                                    min(168, max(1, int(p.get("offline_grace_hours", 168)))),
+                                    str(p.get("promo_text", "")),
+                                    1 if p.get("is_active", 1) else 0,
+                                ),
+                            )
+                            restored_counts["plans"] += 1
+
+                        if isinstance(snap.get("campaigns"), list):
+                            for c in snap["campaigns"]:
+                                if not isinstance(c, dict) or not c.get("name") or not c.get("target_url"):
+                                    continue
+                                if c.get("id") is not None:
+                                    conn.execute(
+                                        """INSERT OR REPLACE INTO campaigns(id, name, target_url, steps_count, reward_plan_code, reward_days, cooldown_hours, is_active)
+                                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                                        (
+                                            int(c["id"]),
+                                            str(c["name"])[:120],
+                                            str(c["target_url"])[:400],
+                                            max(1, int(c.get("steps_count", 2))),
+                                            str(c.get("reward_plan_code", "TRIAL"))[:24],
+                                            max(1, int(c.get("reward_days", 3))),
+                                            max(1, int(c.get("cooldown_hours", 24))),
+                                            1 if c.get("is_active", 1) else 0,
+                                        ),
+                                    )
+                                    restored_counts["campaigns"] += 1
+
+                        for rc in snap.get("remote_config_state", []) if isinstance(snap.get("remote_config_state"), list) else []:
+                            if not isinstance(rc, dict) or rc.get("env") not in ("production", "staging"):
+                                continue
+                            payload_str = str(rc.get("payload_json", "{}"))
+                            json.loads(payload_str)
+                            conn.execute(
+                                "INSERT OR REPLACE INTO remote_config_state(env, config_version, payload_json, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)",
+                                (rc["env"], max(1, int(rc.get("config_version", 1))), payload_str, ts_now, actor["username"]),
+                            )
+                            restored_counts["remote_config_state"] += 1
+
+                        for fl in snap.get("feature_flags", []) if isinstance(snap.get("feature_flags"), list) else []:
+                            if not isinstance(fl, dict) or not fl.get("flag_key") or fl.get("env") not in ("production", "staging"):
+                                continue
+                            conn.execute(
+                                """INSERT OR REPLACE INTO feature_flags(
+                                    flag_key, env, enabled, kill_switch, min_version_code, rollout_pct, target, region, description, updated_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                (
+                                    str(fl["flag_key"])[:48],
+                                    fl["env"],
+                                    1 if fl.get("enabled", 1) else 0,
+                                    1 if fl.get("kill_switch", 0) else 0,
+                                    max(1, int(fl.get("min_version_code", 1))),
+                                    min(100, max(0, int(fl.get("rollout_pct", 100)))),
+                                    str(fl.get("target", "all"))[:24],
+                                    str(fl.get("region", "ALL"))[:16],
+                                    str(fl.get("description", ""))[:200],
+                                    ts_now,
+                                ),
+                            )
+                            restored_counts["feature_flags"] += 1
+                        conn.execute("COMMIT")
+                    except Exception as exc:
+                        conn.execute("ROLLBACK")
+                        raise HttpError(400, f"Backup restore aborted cleanly: {exc}", "RESTORE_FAILED")
+                self.db.audit(actor["username"], "backup.restore", "snapshot", json.dumps(restored_counts), "WARN")
+                return self._json_resp(200, {"ok": True, "restored": restored_counts})
 
         raise HttpError(404, f"Endpoint not found: {method} {path}", "NOT_FOUND")
 

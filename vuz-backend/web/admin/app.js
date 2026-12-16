@@ -1,7 +1,9 @@
 import {
   apiFetch,
+  applyReduceMotion,
   applyTheme,
   configureApiClient,
+  getSavedReduceMotion,
   getSavedTheme,
   unlockLocalToken,
 } from "../api.js";
@@ -35,6 +37,16 @@ const ALL_PERMS = [
   "ai.manage",
 ];
 
+const ADMIN_SIDEBAR_KEY = "vuz_admin_sidebar_collapsed";
+const TAB_KEYWORDS = {
+  overview: "kpi stats telemetry 2fa setup emergency lock host 401 runtime",
+  config: "remote config ed25519 ai policy feature flags kill switch promote rollback",
+  users: "users accounts delegated admin role preset operator viewer license 2-device",
+  payments: "vietqr momo payment codes pricing plan",
+  plugins: "plugin store catalog vuzpkg ota manifest abuse report",
+  audit: "backup json restore audit hash chain csv",
+};
+
 const state = {
   user: null,
   activeTab: "overview",
@@ -44,6 +56,8 @@ const state = {
   pluginsQuery: { q: "", status: "ALL" },
   auditQuery: { page: 1, q: "", severity: "" },
   auditVerify: null,
+  sidebarCollapsed: localStorage.getItem(ADMIN_SIDEBAR_KEY) === "1",
+  rolePresets: null,
 };
 
 function $(id) {
@@ -54,6 +68,22 @@ function setThemeToggleLabel() {
   const cur = getSavedTheme();
   const btn = $("btnTheme");
   if (btn) btn.textContent = cur === "dark" ? t("themeLight") : t("themeDark");
+}
+
+function setMotionToggleLabel() {
+  const btn = $("btnReduceMotion");
+  if (btn) btn.textContent = getSavedReduceMotion() ? "Motion: Reduced" : "Motion: Full";
+}
+
+function syncEmergencyBanner(setupInfo) {
+  const banner = $("emergencyLockBanner");
+  const reasonNode = $("emergencyBannerReason");
+  if (!banner) return;
+  const locked = Boolean(setupInfo && setupInfo.emergency_locked);
+  banner.classList.toggle("hidden", !locked);
+  if (locked && reasonNode) {
+    reasonNode.textContent = setupInfo.emergency_reason || t("emergencyLockDesc");
+  }
 }
 
 function setLangToggleLabel() {
@@ -87,7 +117,10 @@ function applyStaticLabels() {
   if (adPass) adPass.placeholder = t("password");
   const adTotp = $("adTotp");
   if (adTotp) adTotp.placeholder = t("totpPlaceholder");
+  const qs = $("adminQuickSearch");
+  if (qs) qs.placeholder = t("quickSearchPh");
   setThemeToggleLabel();
+  setMotionToggleLabel();
   setLangToggleLabel();
 }
 
@@ -103,26 +136,55 @@ function renderNavigation() {
   const allowed = getAllowedTabs(state.user);
   const desktopTabs = $("desktopTabs");
   const mobileNav = $("mobileBottomNav");
+  const sidebar = $("desktopSidebar");
+  if (sidebar) sidebar.classList.toggle("collapsed", state.sidebarCollapsed);
 
-  const deskButtons = allowed.map((tab) =>
-    el("button", {
-      type: "button",
-      class: `btn tab-btn${state.activeTab === tab.id ? " active" : ""}`,
-      text: t(tab.labelKey),
-      dataset: { tab: tab.id },
-      onClick: () => selectTab(tab.id),
-    })
+  const q = ($("adminQuickSearch")?.value || "").trim().toLowerCase();
+  const filteredTabs = q
+    ? allowed.filter((tab) => {
+        const hay = `${t(tab.labelKey)} ${tab.id} ${TAB_KEYWORDS[tab.id] || ""}`.toLowerCase();
+        return hay.includes(q);
+      })
+    : allowed;
+
+  const deskButtons = filteredTabs.map((tab) =>
+    el(
+      "button",
+      {
+        type: "button",
+        class: `sidebar-btn${state.activeTab === tab.id ? " active" : ""}`,
+        dataset: { tab: tab.id },
+        onClick: () => selectTab(tab.id),
+      },
+      el("span", { class: "sidebar-label", text: t(tab.labelKey) })
+    )
   );
   deskButtons.push(
-    el("button", {
-      type: "button",
-      id: "btnRefreshTab",
-      class: "btn",
-      text: `↻ ${t("refresh")}`,
-      onClick: () => renderActiveTab(true),
-    })
+    el(
+      "button",
+      {
+        type: "button",
+        id: "btnRefreshTab",
+        class: "sidebar-btn",
+        onClick: () => renderActiveTab(true),
+      },
+      el("span", { class: "sidebar-label", text: `↻ ${t("refresh")}` })
+    )
   );
   clearAndAppend(desktopTabs, deskButtons);
+
+  const jumpChipsWrap = $("adminJumpChips");
+  if (jumpChipsWrap) {
+    const chips = filteredTabs.map((tab) =>
+      el("button", {
+        type: "button",
+        class: `chip${state.activeTab === tab.id ? " active" : ""}`,
+        text: t(tab.labelKey),
+        onClick: () => selectTab(tab.id),
+      })
+    );
+    clearAndAppend(jumpChipsWrap, chips);
+  }
 
   const mobButtons = allowed.map((tab) =>
     el("button", {
@@ -419,6 +481,17 @@ async function renderOverview(container) {
   const hm = hostMetrics || {};
   const mem = hm.memory || {};
   const dsk = hm.disk || {};
+  const runtimeBadges = [];
+  if (hm.runtimes) {
+    for (const [rtName, rtInfo] of Object.entries(hm.runtimes)) {
+      runtimeBadges.push(
+        el("span", {
+          class: `badge ${rtInfo.available ? "badge-ok" : ""}`,
+          text: `${rtName}: ${rtInfo.available ? "READY" : "N/A"}`,
+        })
+      );
+    }
+  }
   const hostBadges = hostMetrics
     ? [
         el("span", { class: "badge badge-ok", text: `Host: ${hm.hostname || "localhost"} (${hm.platform || "OS"})` }),
@@ -428,7 +501,7 @@ async function renderOverview(container) {
         }),
         el("span", {
           class: "badge",
-          text: mem.total_mb ? `RAM: ${mem.used_mb}/${mem.total_mb} MB` : "RAM: N/A",
+          text: mem.total_mb ? `RAM: ${mem.used_mb ?? Math.round((mem.total_mb - (mem.available_mb || 0)) * 10) / 10}/${mem.total_mb} MB` : "RAM: N/A",
         }),
         el("span", {
           class: "badge",
@@ -438,6 +511,7 @@ async function renderOverview(container) {
           class: `badge ${Array.isArray(hm.listening_ports) && hm.listening_ports.length > 0 ? "badge-ok" : ""}`,
           text: `Ports: ${Array.isArray(hm.listening_ports) && hm.listening_ports.length > 0 ? hm.listening_ports.join(", ") : "8787"}`,
         }),
+        ...runtimeBadges,
       ]
     : [];
   const hostAndDiagCard = el(
@@ -449,12 +523,54 @@ async function renderOverview(container) {
     diagOut
   );
 
+  syncEmergencyBanner(setupInfo);
+  const emergLocked = Boolean(setupInfo.emergency_locked);
+  const emergReasonIn = el("input", {
+    type: "text",
+    value: setupInfo.emergency_reason || "",
+    placeholder: t("emergencyReasonPh"),
+  });
+  const emergencyCard =
+    state.user.role === "super_admin"
+      ? el(
+          "div",
+          { class: `card stack-sm ${emergLocked ? "banner-alert" : ""}`, id: "emergencyLockCard" },
+          el(
+            "div",
+            { class: "row-between" },
+            el("h3", { class: "section-title", text: t("emergencyLockTitle") }),
+            el("span", { class: `badge ${emergLocked ? "badge-alert" : "badge-ok"}`, text: emergLocked ? "LOCKED" : "NORMAL" })
+          ),
+          el("p", { class: "muted small-text", text: t("emergencyLockDesc") }),
+          el("div", { class: "row-wrap" }, emergReasonIn, el("button", {
+            type: "button",
+            class: `btn ${emergLocked ? "btn-primary" : "btn-danger"}`,
+            text: emergLocked ? t("emergencyLockBtnOff") : t("emergencyLockBtnOn"),
+            onClick: () =>
+              showConfirmModal({
+                title: emergLocked ? t("emergencyLockBtnOff") : t("emergencyLockBtnOn"),
+                body: t("emergencyLockDesc"),
+                danger: !emergLocked,
+                onConfirm: async () => {
+                  const r = await apiFetch("/api/admin/emergency-lock", {
+                    method: "POST",
+                    body: JSON.stringify({ locked: !emergLocked, reason: emergReasonIn.value.trim() || "Manual lock" }),
+                  });
+                  showToast(r.locked ? "Emergency Lock ON" : "Emergency Lock OFF", r.locked ? "error" : "ok");
+                  await renderActiveTab(false);
+                },
+              }),
+          }))
+        )
+      : el("div", { class: "hidden" });
+
   clearAndAppend(
     container,
     el(
       "div",
       { class: "stack-md" },
       el("div", { class: "kpi-grid" }, ...kpiCards),
+      emergencyCard,
       firstSetupCard,
       hostAndDiagCard,
       aiCard,
@@ -832,12 +948,38 @@ async function renderUsers(container) {
   const blocks = [];
 
   if (state.user.role === "super_admin") {
+    if (!state.rolePresets) {
+      const rp = await apiFetch("/api/admin/role-presets").catch(() => null);
+      state.rolePresets = (rp && rp.presets) || {
+        admin: ALL_PERMS,
+        operator: ["monitoring.view", "payments.confirm", "plugins.manage", "campaigns.manage", "users.manage"],
+        viewer: ["monitoring.view", "audit.view"],
+      };
+    }
     const newAdUser = el("input", { type: "text", placeholder: "Admin username" });
     const newAdPass = el("input", { type: "password", placeholder: "Password (>= 8 chars)" });
     const permInputs = ALL_PERMS.map((p) => {
       const cb = el("input", { type: "checkbox", value: p });
       return { p, cb, label: el("label", { class: "check-label" }, cb, el("span", { class: "small-text", text: p })) };
     });
+    const presetSel = el(
+      "select",
+      {
+        onChange: (ev) => {
+          const k = ev.target.value;
+          if (k !== "custom" && state.rolePresets && state.rolePresets[k]) {
+            const set = new Set(state.rolePresets[k]);
+            permInputs.forEach((x) => {
+              x.cb.checked = set.has(x.p);
+            });
+          }
+        },
+      },
+      el("option", { value: "custom", text: "Custom" }),
+      el("option", { value: "operator", text: "Operator (Support & Moderation)" }),
+      el("option", { value: "viewer", text: "Viewer (Read-Only Telemetry & Audit)" }),
+      el("option", { value: "admin", text: "Full Delegated Admin" })
+    );
     const btnCreateAd = el("button", {
       type: "button",
       class: "btn btn-violet",
@@ -847,7 +989,12 @@ async function renderUsers(container) {
         try {
           await apiFetch("/api/admin/admins", {
             method: "POST",
-            body: JSON.stringify({ username: newAdUser.value.trim(), password: newAdPass.value, permissions: perms }),
+            body: JSON.stringify({
+              username: newAdUser.value.trim(),
+              password: newAdPass.value,
+              preset: presetSel.value,
+              permissions: perms,
+            }),
           });
           showToast("Created Delegated Admin", "ok");
           await renderActiveTab(false);
@@ -861,7 +1008,7 @@ async function renderUsers(container) {
         "div",
         { class: "card stack-sm" },
         el("h3", { class: "section-title", text: t("createAdminTitle") }),
-        el("div", { class: "grid" }, newAdUser, newAdPass),
+        el("div", { class: "grid" }, newAdUser, newAdPass, el("div", {}, el("label", { class: "field-label", text: t("rolePresetLabel") }), presetSel)),
         el("div", { class: "row-wrap" }, ...permInputs.map((x) => x.label)),
         el("div", {}, btnCreateAd)
       )
@@ -1338,12 +1485,12 @@ async function renderPlugins(container) {
 
   // OTA panel
   const otaCh = el("select", {}, el("option", { value: "Stable", text: "Stable" }), el("option", { value: "Beta", text: "Beta" }), el("option", { value: "Dev", text: "Dev" }));
-  const otaVer = el("input", { type: "text", value: "3.0.0", placeholder: "Version" });
-  const otaVc = el("input", { type: "number", value: "5", min: "1", placeholder: "version_code" });
-  const otaMinVc = el("input", { type: "number", value: "5", min: "1", placeholder: "min_version_code" });
+  const otaVer = el("input", { type: "text", value: "1.1.1", placeholder: "Version" });
+  const otaVc = el("input", { type: "number", value: "7", min: "1", placeholder: "version_code" });
+  const otaMinVc = el("input", { type: "number", value: "7", min: "1", placeholder: "min_version_code" });
   const otaPct = el("input", { type: "number", value: "100", min: "0", max: "100", placeholder: "rollout_pct" });
   const otaMand = el("input", { type: "checkbox" });
-  const otaNotes = el("input", { type: "text", value: "Vuz Tool v3.0.0", placeholder: "Release Notes" });
+  const otaNotes = el("input", { type: "text", value: "VZ TOOL ULTRA v1.1.1", placeholder: "Release Notes" });
   const btnPubOta = el("button", {
     type: "button",
     class: "btn btn-primary",
@@ -1401,7 +1548,7 @@ async function renderPlugins(container) {
   });
   const otaManifestInput = el("textarea", {
     rows: "3",
-    placeholder: '{"versionName":"3.0.0","versionCode":5,"apkUrl":"https://...","sha256":"..."}',
+    placeholder: '{"versionName":"1.1.1","versionCode":7,"apkUrl":"https://...","sha256":"..."}',
   });
   const btnImportManifest = el("button", {
     type: "button",
@@ -1753,6 +1900,47 @@ async function renderAudit(container) {
         })
       : null;
 
+  const restoreJsonIn = el("textarea", { rows: "3", class: "mono", placeholder: "{\"plans\":[],\"campaigns\":[],\"remote_config_state\":[],\"feature_flags\":[]}" });
+  const restoreFileIn = el("input", {
+    type: "file",
+    accept: ".json,application/json",
+    onChange: async (ev) => {
+      const f = ev.target.files && ev.target.files[0];
+      if (!f) return;
+      restoreJsonIn.value = await f.text();
+    },
+  });
+  const btnRestore =
+    state.user.role === "super_admin"
+      ? el("button", {
+          type: "button",
+          class: "btn btn-danger",
+          text: t("restoreBtn"),
+          onClick: () => {
+            let parsed;
+            try {
+              parsed = JSON.parse(restoreJsonIn.value);
+            } catch {
+              showToast("JSON Backup không hợp lệ", "error");
+              return;
+            }
+            showConfirmModal({
+              title: t("confirmRestoreTitle"),
+              body: t("restoreDesc"),
+              danger: true,
+              onConfirm: async () => {
+                const res = await apiFetch("/api/admin/backup/restore", {
+                  method: "POST",
+                  body: JSON.stringify(parsed),
+                });
+                showToast(`Restored: ${JSON.stringify(res.restored || {})}`, "ok");
+                await renderActiveTab(false);
+              },
+            });
+          },
+        })
+      : null;
+
   const searchIn = el("input", { type: "search", value: q.q, placeholder: t("searchAuditPlaceholder") });
   const sevSel = el(
     "select",
@@ -1810,6 +1998,17 @@ async function renderAudit(container) {
         el("div", { class: "row-wrap" }, btnVerify, btnCsv, btnBackup),
         backupOut
       ),
+      state.user.role === "super_admin"
+        ? el(
+            "div",
+            { class: "card stack-sm" },
+            el("h3", { class: "section-title", text: t("restoreTitle") }),
+            el("p", { class: "muted small-text", text: t("restoreDesc") }),
+            restoreFileIn,
+            restoreJsonIn,
+            el("div", {}, btnRestore)
+          )
+        : null,
       el(
         "div",
         { class: "card stack-sm" },
@@ -1872,6 +2071,27 @@ function wireStaticEvents() {
     applyTheme(next);
     setThemeToggleLabel();
   });
+
+  if ($("btnReduceMotion")) {
+    $("btnReduceMotion").addEventListener("click", () => {
+      applyReduceMotion(!getSavedReduceMotion());
+      setMotionToggleLabel();
+    });
+  }
+
+  if ($("btnToggleAdminSidebar")) {
+    $("btnToggleAdminSidebar").addEventListener("click", () => {
+      state.sidebarCollapsed = !state.sidebarCollapsed;
+      localStorage.setItem(ADMIN_SIDEBAR_KEY, state.sidebarCollapsed ? "1" : "0");
+      renderNavigation();
+    });
+  }
+
+  if ($("adminQuickSearch")) {
+    $("adminQuickSearch").addEventListener("input", () => {
+      if (state.user) renderNavigation();
+    });
+  }
 
   $("btnLang").addEventListener("click", () => {
     const next = getLang() === "vi" ? "en" : "vi";
@@ -1955,6 +2175,7 @@ configureApiClient({
 });
 
 applyTheme(getSavedTheme());
+applyReduceMotion(getSavedReduceMotion());
 applyStaticLabels();
 wireStaticEvents();
 refreshSessionAndTab();

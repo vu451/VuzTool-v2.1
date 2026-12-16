@@ -323,3 +323,70 @@ def stop_x11_desktop() -> Dict[str, Any]:
                 pass
     return {"ok": True, "stopped_processes": stopped}
 
+
+def collect_doctor_report(client: Any, *, include_auth_diag: bool = True) -> Dict[str, Any]:
+    """Run full Termux + Local Backend + Auth 401 + Ed25519 + X11 + AI Kit readiness check."""
+    sys_diag = collect_system_diagnostics()
+    x11_diag = inspect_x11_desktop_status()
+    off_ok, off_msg, off_payload = client.verify_cached_license_offline()
+
+    kit_diag: Dict[str, Any] = {}
+    try:
+        from .vuz_kit import collect_kit_status
+
+        kit_diag = collect_kit_status()
+    except Exception as exc:
+        kit_diag = {"ok": False, "error": str(exc)}
+
+    health_status, health_body = client.health()
+    auth_diag: Optional[Dict[str, Any]] = None
+    if include_auth_diag:
+        ast, abody = client.auth_diagnostics()
+        auth_diag = {"http_status": ast, **abody}
+
+    recommendations: List[str] = []
+    if health_status == 0:
+        recommendations.append(
+            f"Backend unreachable at {client.base_url}. Start vuz-backend via: cd vuz-backend && python3 vuz_server.py"
+        )
+    elif health_status == 401 or (auth_diag and not auth_diag.get("token_valid", True)):
+        code = (auth_diag or {}).get("diagnosis_code") or health_body.get("code") or "HTTP_401"
+        hint = (auth_diag or {}).get("hint") or "Provide X-Vuz-Session-Token or re-authenticate via login."
+        recommendations.append(f"Auth 401 ({code}): {hint}")
+
+    if health_status == 200 and health_body.get("emergency_locked"):
+        recommendations.append("Backend Emergency Lock is ACTIVE: non-super-admin logins and mutations return 503.")
+
+    if not off_ok:
+        recommendations.append(f"Offline Ed25519 license notice: {off_msg}")
+
+    if not x11_diag.get("allow_external_apps"):
+        recommendations.append("Termux:X11: Run `vuz --x11-enable-external` to allow external Termux:X11 app IPC.")
+
+    if not x11_diag.get("binaries", {}).get("termux-x11"):
+        recommendations.append("Optional desktop: install `pkg install termux-x11-nightly xfce4` for GUI desktop.")
+
+    router_ready = bool((kit_diag.get("router") or {}).get("running"))
+    if not router_ready:
+        recommendations.append("9Router daemon offline (optional for AI Kit): run `vuz --kit-start`.")
+
+    overall_ok = health_status == 200 and (
+        not include_auth_diag or (auth_diag is not None and auth_diag.get("http_status") == 200)
+    )
+    return {
+        "ok": overall_ok,
+        "backend_url": client.base_url,
+        "backend_health": {"http_status": health_status, **health_body},
+        "auth_diagnostics": auth_diag,
+        "license_offline": {
+            "ok": off_ok,
+            "message": off_msg,
+            "plan_code": (off_payload or {}).get("plan_code") if isinstance(off_payload, dict) else None,
+        },
+        "system": sys_diag,
+        "termux_x11": x11_diag,
+        "ai_kit": kit_diag,
+        "recommendations": recommendations,
+    }
+
+

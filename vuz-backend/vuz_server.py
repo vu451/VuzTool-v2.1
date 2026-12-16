@@ -30,7 +30,10 @@ def make_handler(app: VuzBackendApp):
             self.send_response(status)
             resp_headers.setdefault("Content-Length", str(len(resp_bytes)))
             for k, v in resp_headers.items():
-                self.send_header(k, v)
+                if k == "X-Extra-Set-Cookie":
+                    self.send_header("Set-Cookie", v)
+                else:
+                    self.send_header(k, v)
             self.end_headers()
             if method != "HEAD" and resp_bytes:
                 self.wfile.write(resp_bytes)
@@ -69,6 +72,7 @@ def make_handler(app: VuzBackendApp):
                 app.termux_jobs.stop_job(job_id)
 
         def do_GET(self) -> None: self._dispatch("GET")
+        def do_HEAD(self) -> None: self._dispatch("HEAD")
         def do_POST(self) -> None: self._dispatch("POST")
         def do_PUT(self) -> None: self._dispatch("PUT")
         def do_DELETE(self) -> None: self._dispatch("DELETE")

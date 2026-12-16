@@ -173,7 +173,7 @@ internal fun VuzKitVxControllerCard(
           color = TextSecondary,
         )
       }
-      NeonBadge(text = "v3.1", color = NeonCyan)
+      NeonBadge(text = "v${com.example.BuildConfig.VERSION_NAME}", color = NeonCyan)
     }
     Spacer(Modifier.height(10.dp))
 

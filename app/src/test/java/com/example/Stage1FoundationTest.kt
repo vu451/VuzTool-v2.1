@@ -25,8 +25,8 @@ class Stage1FoundationTest {
 
   @Test
   fun buildConfig_matchesSynchronizedV1Baseline() {
-    assertEquals("1.0.0", BuildConfig.VERSION_NAME)
-    assertTrue("VERSION_CODE should be >= 6", BuildConfig.VERSION_CODE >= 6)
+    assertEquals("1.1.1", BuildConfig.VERSION_NAME)
+    assertTrue("VERSION_CODE should be >= 7", BuildConfig.VERSION_CODE >= 7)
     assertTrue(
       "DISTRIBUTION_CHANNEL must be direct or store",
       BuildConfig.DISTRIBUTION_CHANNEL in setOf("direct", "store"),

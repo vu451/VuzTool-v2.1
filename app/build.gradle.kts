@@ -51,10 +51,10 @@ android {
     applicationId = "com.aistudio.vuztool.kxmpzq"
     minSdk = 26
     targetSdk = 36
-    val vuzBaseCode = (project.findProperty("VUZ_VERSION_CODE") as? String)?.toIntOrNull() ?: 5
+    val vuzBaseCode = (project.findProperty("VUZ_VERSION_CODE") as? String)?.toIntOrNull() ?: 7
     val ciBuildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
     versionCode = (ciBuildNumber?.coerceAtLeast(vuzBaseCode)) ?: vuzBaseCode
-    versionName = (project.findProperty("VUZ_VERSION_NAME") as? String ?: "3.0.0").trim()
+    versionName = (project.findProperty("VUZ_VERSION_NAME") as? String ?: "1.1.1").trim()
 
     buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"$resolvedDistChannel\"")
 

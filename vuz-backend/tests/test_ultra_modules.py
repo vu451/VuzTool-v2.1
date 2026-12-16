@@ -58,6 +58,17 @@ class _DemoFeedHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(xxe)
             return
+        if self.path == "/inspect-page":
+            html = b'<html><head><meta name="generator" content="VuzWeb 1.1"></head><body><img src="http://cdn.example.org/a.png"></body></html>'
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Server", "VuzTestHTTP/1.1")
+            self.send_header("Set-Cookie", "sid=abc; HttpOnly; SameSite=Strict")
+            self.end_headers()
+            self.wfile.write(html)
+            return
         self.send_response(404)
         self.end_headers()
 
@@ -111,7 +122,7 @@ class UltraModulesBackendTests(unittest.TestCase):
     def test_auth_diagnostics_and_version_v1(self) -> None:
         st_h, _, health = self._call("GET", "/api/health")
         self.assertEqual(st_h, 200)
-        self.assertEqual(health["version"], "1.0.0")
+        self.assertEqual(health["version"], "1.1.1")
 
         st_d0, _, diag0 = self._call("GET", "/api/diagnostics/auth")
         self.assertEqual(st_d0, 200)
@@ -245,6 +256,185 @@ class UltraModulesBackendTests(unittest.TestCase):
         self.assertEqual(st_p, 200)
         _, _, after = self._call("GET", "/api/watchtower/sources", headers=self.auth_hdrs)
         self.assertEqual(after["sources"], [])
+
+    def test_web_inspect_staging_echo_exports_and_runtimes(self) -> None:
+        st_echo, _, echo = self._call("GET", "/api/staging/echo")
+        self.assertEqual(st_echo, 200)
+        self.assertEqual(echo["echo"], "vuz-staging")
+
+        st_hm, _, hm = self._call("GET", "/api/system/host-metrics", headers=self.auth_hdrs)
+        self.assertEqual(st_hm, 200)
+        self.assertIn("runtimes", hm)
+        self.assertIn("python3", hm["runtimes"])
+
+        # Web inspector returns score, findings, and tech hints
+        st_ins, _, ins = self._call(
+            "POST",
+            "/api/tools/web-inspect",
+            {"url": f"http://127.0.0.1:{self.port}/inspect-page"},
+            headers=self.auth_hdrs,
+        )
+        self.assertEqual(st_ins, 200, ins)
+        self.assertIn("score", ins)
+        self.assertTrue(any("VuzTestHTTP" in h for h in ins["tech_hints"]))
+
+        # CSV export formula-injection escape check
+        st_lnk, _, _ = self._call(
+            "POST",
+            "/api/links",
+            {"slug": "promo1", "target_url": f"http://127.0.0.1:{self.port}/inspect-page", "campaign": "=cmd|calc"},
+            headers=self.auth_hdrs,
+        )
+        self.assertEqual(st_lnk, 201)
+        st_csv, hdr_csv, raw_csv = self.app.handle("GET", "/api/links/export?format=csv", self.auth_hdrs, b"")
+        self.assertEqual(st_csv, 200)
+        self.assertIn("text/csv", hdr_csv["Content-Type"])
+        csv_text = raw_csv.decode("utf-8")
+        self.assertIn("'=cmd|calc", csv_text)
+
+        # Watchtower meta tags/notes + Markdown export
+        st_w, _, w_res = self._call(
+            "POST",
+            "/api/watchtower/sources",
+            {"platform": "rss", "handle_or_label": "DocsFeed", "feed_url": f"http://127.0.0.1:{self.port}/rss.xml"},
+            headers=self.auth_hdrs,
+        )
+        self.assertEqual(st_w, 201)
+        sid = w_res["id"]
+        st_m, _, meta = self._call(
+            "POST",
+            f"/api/watchtower/sources/{sid}/meta",
+            {"notes": "Security release tracker", "tags": ["release", "tls"]},
+            headers=self.auth_hdrs,
+        )
+        self.assertEqual(st_m, 200)
+        self.assertEqual(meta["tags"], ["release", "tls"])
+
+        st_md, _, raw_md = self.app.handle("GET", "/api/watchtower/export?format=md", self.auth_hdrs, b"")
+        self.assertEqual(st_md, 200)
+        md_text = raw_md.decode("utf-8")
+        self.assertIn("Security release tracker", md_text)
+        self.assertIn("release, tls", md_text)
+
+    def test_proxy_origin_csrf_cookie_refresh_role_presets_lock_and_restore(self) -> None:
+        # 1. Proxy-aware HTTPS origin allowed; third-party origin and mismatched referer blocked
+        st_ok, _, _ = self._call(
+            "GET",
+            "/api/health",
+            headers={
+                "Host": "127.0.0.1:8787",
+                "X-Forwarded-Host": "vuz.example.com",
+                "X-Forwarded-Proto": "https",
+                "Origin": "https://vuz.example.com",
+            },
+        )
+        self.assertEqual(st_ok, 200)
+
+        st_evil, _, _ = self._call(
+            "POST",
+            "/api/links",
+            {"slug": "xss1", "target_url": "https://example.org"},
+            headers={
+                **self.auth_hdrs,
+                "Host": "vuz.example.com",
+                "Origin": "https://evil.example.net",
+            },
+        )
+        self.assertEqual(st_evil, 403)
+
+        st_ref_blk, _, _ = self._call(
+            "POST",
+            "/api/links",
+            {"slug": "xss2", "target_url": "https://example.org"},
+            headers={
+                **self.auth_hdrs,
+                "Host": "vuz.example.com",
+                "Referer": "https://evil.example.net/attack.html",
+            },
+        )
+        self.assertEqual(st_ref_blk, 403)
+
+        # 2. Refresh token rotation via vuz_refresh cookie
+        st_l, hdr_l, login_res = self._call(
+            "POST",
+            "/api/auth/login",
+            {"username": "vuz_root", "password": "SuperAdmin#2026", "device_id": "ADM-WEB"},
+        )
+        self.assertEqual(st_l, 200)
+        refresh_cookie = hdr_l.get("X-Extra-Set-Cookie", "").split(";", 1)[0]
+        self.assertTrue(refresh_cookie.startswith("vuz_refresh="))
+        st_rf, hdr_rf, rf_res = self._call(
+            "POST",
+            "/api/auth/refresh",
+            {"device_id": "ADM-WEB"},
+            headers={"Cookie": refresh_cookie},
+        )
+        self.assertEqual(st_rf, 200, rf_res)
+        self.assertNotEqual(rf_res["refresh_token"], login_res["refresh_token"])
+        self.assertIn("vuz_session=", hdr_rf.get("Set-Cookie", ""))
+
+        sa_hdr = {"Authorization": f"Bearer {rf_res['access_token']}"}
+
+        # 3. Role preset (viewer)
+        st_pr, _, presets = self._call("GET", "/api/admin/role-presets", headers=sa_hdr)
+        self.assertEqual(st_pr, 200)
+        self.assertIn("viewer", presets["presets"])
+        st_adm, _, adm_res = self._call(
+            "POST",
+            "/api/admin/admins",
+            {"username": "vuz_viewer1", "password": "ViewerPass#2026", "preset": "viewer"},
+            headers=sa_hdr,
+        )
+        self.assertEqual(st_adm, 201)
+        self.assertEqual(sorted(adm_res["permissions"]), ["audit.view", "monitoring.view"])
+
+        # 4. Emergency Lock blocks user mutations & login while allowing Super Admin unlock
+        st_lock, _, lock_res = self._call(
+            "POST",
+            "/api/admin/emergency-lock",
+            {"locked": True, "reason": "Scheduled maintenance"},
+            headers=sa_hdr,
+        )
+        self.assertEqual(st_lock, 200)
+        self.assertTrue(lock_res["locked"])
+
+        st_blocked_mut, _, mut_err = self._call(
+            "POST",
+            "/api/links",
+            {"slug": "locked_out", "target_url": "https://example.org"},
+            headers=self.auth_hdrs,
+        )
+        self.assertEqual(st_blocked_mut, 503)
+        self.assertEqual(mut_err["code"], "MAINTENANCE_LOCKED")
+
+        st_unlock, _, unlock_res = self._call(
+            "POST",
+            "/api/admin/emergency-lock",
+            {"locked": False},
+            headers=sa_hdr,
+        )
+        self.assertEqual(st_unlock, 200)
+        self.assertFalse(unlock_res["locked"])
+
+        # 5. Backup export -> modify config -> restore backup atomically
+        st_bak, _, bak = self._call("GET", "/api/admin/backup", headers=sa_hdr)
+        self.assertEqual(st_bak, 200)
+        self._call(
+            "POST",
+            "/api/admin/config",
+            {"env": "production", "free_ai_daily_quota": 999, "note": "pre-restore change"},
+            headers=sa_hdr,
+        )
+        st_rest, _, rest = self._call(
+            "POST",
+            "/api/admin/backup/restore",
+            {"backup": bak["backup"]},
+            headers=sa_hdr,
+        )
+        self.assertEqual(st_rest, 200, rest)
+        self.assertGreaterEqual(rest["restored"]["remote_config_state"], 1)
+        _, _, cfg_after = self._call("GET", "/api/admin/config?env=production", headers=sa_hdr)
+        self.assertEqual(cfg_after["config"]["free_ai_daily_quota"], 20)
 
 
 if __name__ == "__main__":
