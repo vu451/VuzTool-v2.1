@@ -80,6 +80,7 @@ body {
   margin: 0;
   padding: 0;
   min-height: 100%;
+  overflow-x: clip;
   background:
     radial-gradient(900px 420px at 12% -6%, rgba(105, 167, 255, 0.16), transparent 60%),
     radial-gradient(760px 380px at 88% 4%, rgba(167, 139, 250, 0.14), transparent 62%),
@@ -90,6 +91,20 @@ body {
   font-size: 16px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+
+body.portal-theme {
+  background:
+    radial-gradient(900px 420px at 12% -6%, rgba(0, 216, 245, 0.15), transparent 60%),
+    radial-gradient(720px 360px at 90% 8%, rgba(105, 167, 255, 0.12), transparent 62%),
+    var(--bg);
+}
+
+body.admin-theme {
+  background:
+    radial-gradient(900px 420px at 15% -6%, rgba(167, 139, 250, 0.18), transparent 60%),
+    radial-gradient(720px 360px at 88% 8%, rgba(255, 100, 124, 0.12), transparent 62%),
+    var(--bg);
 }
 
 a {
@@ -114,6 +129,7 @@ a:hover {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.85rem;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .muted {
@@ -134,7 +150,7 @@ a:hover {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 12px 16px;
+  padding: calc(10px + env(safe-area-inset-top)) 16px 10px;
   background: var(--bg-elevated);
   border-bottom: 1px solid var(--border);
   backdrop-filter: blur(16px) saturate(140%);
@@ -144,7 +160,8 @@ a:hover {
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
   font-weight: 700;
   font-size: 1rem;
   letter-spacing: 0.02em;
@@ -188,7 +205,7 @@ a:hover {
 .container {
   max-width: 1200px;
   margin: 0 auto;
-  padding: 16px 16px 88px;
+  padding: 16px 14px calc(96px + env(safe-area-inset-bottom));
 }
 
 .auth-card-wrap {
@@ -498,32 +515,42 @@ textarea {
     z-index: 40;
     display: flex;
     overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
     background: var(--bg-elevated);
     border-top: 1px solid var(--border);
-    padding: 6px;
-    gap: 4px;
+    backdrop-filter: blur(18px) saturate(140%);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    gap: 6px;
+  }
+
+  .bottom-nav::-webkit-scrollbar {
+    display: none;
   }
 
   .bottom-nav-btn {
     flex: 1 0 auto;
-    min-width: 68px;
-    min-height: 48px;
-    padding: 4px 8px;
-    border: 0;
-    border-radius: 10px;
+    min-width: 72px;
+    min-height: 50px;
+    padding: 6px 10px;
+    border: 1px solid transparent;
+    border-radius: 12px;
     background: transparent;
     color: var(--text-muted);
-    font-size: 0.75rem;
+    font-size: 0.74rem;
     font-weight: 600;
     cursor: pointer;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
+    white-space: nowrap;
   }
 
   .bottom-nav-btn.active {
-    background: var(--surface-hover);
+    background: rgba(105, 167, 255, 0.16);
+    border-color: rgba(105, 167, 255, 0.35);
     color: var(--cyan);
   }
 }
@@ -896,22 +923,115 @@ th {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 36px;
-  padding: 4px 12px;
+  min-height: 40px;
+  padding: 6px 14px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--bg-elevated);
   color: var(--text);
-  font-size: 0.82rem;
+  font-size: 0.84rem;
   font-weight: 600;
   cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .chip:hover,
 .chip.active {
   border-color: var(--cyan);
-  background: rgba(105, 167, 255, 0.15);
+  background: rgba(105, 167, 255, 0.16);
   color: var(--cyan);
+}
+
+.chip-rail {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.chip-rail::-webkit-scrollbar {
+  display: none;
+}
+
+/* Split Role Entry Cards (User Workspace vs Private Admin) */
+.split-hub-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 14px;
+}
+
+.split-role-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  border-radius: 20px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.split-role-card-user {
+  border-color: rgba(105, 167, 255, 0.42);
+  background: linear-gradient(155deg, rgba(0, 216, 245, 0.11), rgba(105, 167, 255, 0.05));
+}
+
+.split-role-card-admin {
+  border-color: rgba(167, 139, 250, 0.45);
+  background: linear-gradient(155deg, rgba(167, 139, 250, 0.13), rgba(255, 100, 124, 0.06));
+}
+
+.role-pill {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.role-pill-user {
+  background: rgba(105, 167, 255, 0.18);
+  color: var(--cyan);
+  border-color: rgba(105, 167, 255, 0.42);
+}
+
+.role-pill-admin {
+  background: rgba(255, 100, 124, 0.16);
+  color: var(--danger);
+  border-color: rgba(255, 100, 124, 0.4);
+}
+
+/* 200+ Feature Explorer Grid */
+.feature-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.feature-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px;
+  background: var(--bg);
+}
+
+.qr-frame {
+  display: inline-flex;
+  padding: 12px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  align-self: flex-start;
 }
 
 .progress-track {
@@ -941,6 +1061,36 @@ th {
   }
   .app-shell {
     display: block;
+  }
+  .topbar {
+    gap: 8px;
+    padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+  }
+  .nav {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .nav-link {
+    min-height: 44px;
+    padding: 0 10px;
+    font-size: 0.85rem;
+  }
+  .card {
+    border-radius: 16px;
+    padding: 14px;
+  }
+  .hero-title {
+    font-size: 1.25rem;
+  }
+  .inline-input {
+    max-width: 100%;
+  }
+  .global-search-input {
+    max-width: 100%;
+  }
+  .btn-sm {
+    min-height: 44px;
+    padding: 8px 12px;
   }
 }
 

@@ -286,6 +286,7 @@ fun VuzToolApp(
   var pendingToolOpen by remember { mutableStateOf<ToolDefinition?>(null) }
   var pendingToolCategory by remember { mutableStateOf<ToolCategory?>(null) }
   var pendingToolWebWatch by remember { mutableStateOf(false) }
+  var pendingToolUltraLab by remember { mutableStateOf(false) }
   var pendingAiPrompt by remember { mutableStateOf<String?>(null) }
   var pendingStudioTab by remember { mutableStateOf<StudioTab?>(null) }
   var pendingStudioCode by remember { mutableStateOf<String?>(null) }
@@ -702,6 +703,7 @@ fun VuzToolApp(
                   },
                   onAuditBridgeCommand = vm::auditBridgeCommand,
                   onOpenSetupCenter = { showSetupCenterSheet = true },
+                  onSaveLocalServerToken = vm::setLocalServerToken,
                 )
 
                 MainDestination.PERSONAL -> PersonalScreen(
@@ -787,6 +789,13 @@ fun VuzToolApp(
                   onDeleteWebWatch = vm::deleteWebWatch,
                   onNavigateLicenses = { currentDest = MainDestination.LICENSES },
                   onShowBanner = vm::postBanner,
+                  settings = settings,
+                  initialTabUltraLab = pendingToolUltraLab,
+                  onConsumeInitialUltraLab = { pendingToolUltraLab = false },
+                  onOpenStudioTab = { tab ->
+                    pendingStudioTab = tab
+                    currentDest = MainDestination.DEV_STUDIO
+                  },
                 )
 
                 MainDestination.STORE -> Box(
@@ -1356,6 +1365,10 @@ fun VuzToolApp(
                   pendingToolOpen = ToolDefinitions.find("net_connectivity_state")
                   currentDest = MainDestination.TOOLS
                 }
+              }
+              "open_ultra_hub" -> {
+                pendingToolUltraLab = true
+                currentDest = MainDestination.TOOLS
               }
             }
             onConsumeBridgeRequest()

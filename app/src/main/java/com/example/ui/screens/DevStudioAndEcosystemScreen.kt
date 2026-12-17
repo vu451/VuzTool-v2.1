@@ -83,6 +83,7 @@ fun DevStudioAndEcosystemScreen(
   onAskAiWithContext: (prompt: String) -> Unit = {},
   onAuditBridgeCommand: (target: String, details: String, severity: String) -> Unit = { _, _, _ -> },
   onOpenSetupCenter: () -> Unit = {},
+  onSaveLocalServerToken: (String) -> Unit = {},
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -142,6 +143,7 @@ fun DevStudioAndEcosystemScreen(
         onNavigateLicenses = onNavigateLicenses,
         onShowBanner = onShowBanner,
         onAuditBridgeCommand = onAuditBridgeCommand,
+        onSaveLocalServerToken = onSaveLocalServerToken,
       )
       StudioTab.VUZ_KIT -> VuzAiKitProPanel(
         language = language,
@@ -211,6 +213,7 @@ private fun EcosystemPowerPanel(
   onNavigateLicenses: () -> Unit,
   onShowBanner: (String) -> Unit,
   onAuditBridgeCommand: (String, String, String) -> Unit,
+  onSaveLocalServerToken: (String) -> Unit = {},
 ) {
   var privSnap by remember { mutableStateOf(PrivilegeAndTermuxBridge.inspectPrivileges(context)) }
   val vpnState by VuzDnsVpnService.state.collectAsStateWithLifecycle()
@@ -218,7 +221,10 @@ private fun EcosystemPowerPanel(
   var selectedDns by remember { mutableStateOf("1.1.1.1") }
   var customDns by remember { mutableStateOf("") }
   var hudOpacity by remember { mutableStateOf(hudState.opacity) }
-  var termuxCmd by remember { mutableStateOf("vuz --diag") }
+  var termuxCmd by remember { mutableStateOf("vuz doctor --json") }
+  var dispatchMode by remember { mutableStateOf(TermuxBridgeDispatchMode.AUTO) }
+  var showTokenEditor by remember { mutableStateOf(false) }
+  var tokenDraft by remember(localSessionToken) { mutableStateOf(localSessionToken) }
   var pendingVpnConsentIntent by remember { mutableStateOf<android.content.Intent?>(null) }
   var showOverlayRationale by remember { mutableStateOf(false) }
   var pendingTermuxConfirm by remember { mutableStateOf<Pair<String, AiRiskAssessment>?>(null) }
@@ -456,19 +462,85 @@ private fun EcosystemPowerPanel(
 
     // 4. Termux 2-Way Bridge
     item {
+      val bridgeState by PrivilegeAndTermuxBridge.execState.collectAsStateWithLifecycle()
       CyberCard(accentColor = SurfaceBorder) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-          Text("Termux Bridge (RUN_COMMAND)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          Text("Termux Bridge (SSE / RUN_COMMAND)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
           if (!DistributionPolicy.allowTermuxBridge) {
             NeonBadge("DIRECT ONLY", TextMuted)
           } else if (!isProUser) {
             NeonBadge("PRO", AmberWarning)
+          } else {
+            NeonBadge(
+              if (localSessionToken.isBlank()) "RUN_CMD" else "SSE+CMD",
+              if (localSessionToken.isBlank()) AmberWarning else EmeraldSuccess,
+            )
           }
         }
         Spacer(Modifier.height(6.dp))
         if (!DistributionPolicy.allowTermuxBridge) {
           Text(storeRestrictedMsg, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         } else {
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            TermuxBridgeDispatchMode.entries.forEach { mode ->
+              FilterChip(
+                selected = dispatchMode == mode,
+                onClick = { dispatchMode = mode },
+                label = {
+                  Text(
+                    when (mode) {
+                      TermuxBridgeDispatchMode.AUTO -> "AUTO"
+                      TermuxBridgeDispatchMode.RUN_COMMAND_ONLY -> "RUN_COMMAND"
+                      TermuxBridgeDispatchMode.LOCAL_SSE_ONLY -> "LOCAL SSE"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                  )
+                },
+              )
+            }
+            AssistChip(
+              onClick = { showTokenEditor = !showTokenEditor },
+              label = {
+                Text(
+                  if (localSessionToken.isBlank()) VuzStrings.t(language, "Nhập Token 127.0.0.1", "Set Local Token")
+                  else VuzStrings.t(language, "Token OK", "Token OK"),
+                  style = MaterialTheme.typography.labelSmall,
+                )
+              },
+            )
+          }
+          if (showTokenEditor) {
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              OutlinedTextField(
+                value = tokenDraft,
+                onValueChange = { tokenDraft = it },
+                label = { Text("X-Vuz-Session-Token") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+              )
+              FilledTonalButton(
+                onClick = {
+                  onSaveLocalServerToken(tokenDraft.trim())
+                  showTokenEditor = false
+                  onShowBanner(VuzStrings.t(language, "Đã lưu Local Session Token.", "Saved Local Session Token."))
+                },
+                modifier = Modifier.heightIn(min = 48.dp),
+              ) {
+                Text(VuzStrings.t(language, "Lưu", "Save"))
+              }
+            }
+          }
+          Spacer(Modifier.height(6.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            listOf("vuz doctor --json", "vuz --diag", "vuz --kit-status", "vuz --x11-status").forEach { preset ->
+              AssistChip(
+                onClick = { termuxCmd = preset },
+                label = { Text(preset, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+              )
+            }
+          }
+          Spacer(Modifier.height(6.dp))
           OutlinedTextField(
             value = termuxCmd,
             onValueChange = { termuxCmd = it },
@@ -477,29 +549,68 @@ private fun EcosystemPowerPanel(
             modifier = Modifier.fillMaxWidth(),
           )
           Spacer(Modifier.height(8.dp))
-          Button(
-            onClick = {
-              if (!isProUser) {
-                onShowBanner(VuzStrings.t(language, "Termux Bridge yêu cầu Vz Tool Pro.", "Termux Bridge requires Vz Tool Pro."))
-                onNavigateLicenses()
-                return@Button
-              }
-              val cleanCmd = termuxCmd.trim()
-              if (cleanCmd.isNotEmpty()) {
-                val assessment = AiRiskGuard.assess(cleanCmd)
-                if (assessment.blocked) {
-                  onAuditBridgeCommand("termux", "BLOCKED: ${cleanCmd.take(160)}", "ALERT")
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+              onClick = {
+                if (!isProUser) {
+                  onShowBanner(VuzStrings.t(language, "Termux Bridge yêu cầu Vz Tool Pro.", "Termux Bridge requires Vz Tool Pro."))
+                  onNavigateLicenses()
+                  return@Button
                 }
-                pendingTermuxConfirm = cleanCmd to assessment
+                val cleanCmd = termuxCmd.trim()
+                if (cleanCmd.isNotEmpty()) {
+                  val assessment = AiRiskGuard.assess(cleanCmd)
+                  if (assessment.blocked) {
+                    onAuditBridgeCommand("termux", "BLOCKED: ${cleanCmd.take(160)}", "ALERT")
+                  }
+                  pendingTermuxConfirm = cleanCmd to assessment
+                }
+              },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("termux_bridge_run_button"),
+            ) {
+              Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(
+                if (isProUser) VuzStrings.t(language, "Chạy qua Termux Bridge", "Execute in Termux")
+                else VuzStrings.t(language, "Nâng cấp Pro để chạy Termux Bridge", "Upgrade Pro for Termux Bridge"),
+                maxLines = 1,
+              )
+            }
+            if (bridgeState.running) {
+              OutlinedButton(
+                onClick = {
+                  ecoScope.launch(Dispatchers.IO) {
+                    PrivilegeAndTermuxBridge.stopActiveExecution(
+                      localServerUrl = localServerUrl,
+                      localSessionToken = localSessionToken,
+                      deviceId = CryptoVault.computeDeviceId(context),
+                    )
+                  }
+                },
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = RoseDanger),
+                modifier = Modifier.heightIn(min = 48.dp),
+              ) {
+                Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
               }
-            },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("termux_bridge_run_button"),
-          ) {
-            Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(
-              if (isProUser) VuzStrings.t(language, "Chạy qua Termux Bridge", "Execute in Termux")
-              else VuzStrings.t(language, "Nâng cấp Pro để chạy Termux Bridge", "Upgrade Pro for Termux Bridge")
+            }
+          }
+          if (bridgeState.command.isNotBlank() || bridgeState.stdout.isNotBlank() || bridgeState.stderr.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            val outRaw = buildString {
+              if (bridgeState.stdout.isNotBlank()) appendLine(bridgeState.stdout)
+              if (bridgeState.stderr.isNotBlank()) {
+                appendLine("--- stderr ---")
+                appendLine(bridgeState.stderr)
+              }
+            }.trim()
+            TerminalOutputBox(
+              title = bridgeState.command.ifBlank { "Termux Bridge" },
+              lines = listOfNotNull(
+                bridgeState.channel?.let { "Channel" to if (language == AppLanguage.VI) it.labelVi else it.labelEn },
+                "Status" to bridgeState.statusMessage,
+                bridgeState.exitCode?.let { "Exit" to "$it" },
+              ),
+              rawOutput = outRaw.ifBlank { bridgeState.statusMessage },
             )
           }
         }
@@ -692,6 +803,7 @@ private fun EcosystemPowerPanel(
             command = cmd,
             localServerUrl = localServerUrl,
             localSessionToken = localSessionToken,
+            preferredChannel = dispatchMode,
             onAudit = onAuditBridgeCommand,
           )
           onShowBanner(res.statusMessage.ifBlank { "Termux Bridge: exit ${res.exitCode}" })
@@ -1449,13 +1561,33 @@ private fun TermuxDoctorPanel(
           }
         }
         Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+          listOf("vuz doctor --json", "vuz --diag", "vuz --kit-status", "vuz --x11-status").forEach { quickCmd ->
+            AssistChip(
+              onClick = {
+                scope.launch {
+                  val res = PrivilegeAndTermuxBridge.executeTermuxCommand(
+                    context = context,
+                    command = quickCmd,
+                    localServerUrl = localServerUrl,
+                    localSessionToken = localSessionToken,
+                    onAudit = onAuditBridgeCommand,
+                  )
+                  onShowBanner(res.statusMessage)
+                }
+              },
+              label = { Text(quickCmd, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+            )
+          }
+        }
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           Button(
             onClick = {
               scope.launch {
                 val res = PrivilegeAndTermuxBridge.executeTermuxCommand(
                   context = context,
-                  command = "python3 vuz.py --diag",
+                  command = "vuz doctor --json",
                   localServerUrl = localServerUrl,
                   localSessionToken = localSessionToken,
                   onAudit = onAuditBridgeCommand,
@@ -1585,7 +1717,7 @@ private fun TermuxDoctorPanel(
           }
         }.trim()
         TerminalOutputBox(
-          title = "python3 vuz.py --diag",
+          title = execState.command.ifBlank { "vuz doctor --json" },
           lines = structuredLines,
           rawOutput = raw.ifBlank { execState.statusMessage },
         )

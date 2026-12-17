@@ -43,9 +43,9 @@ Three security zones are strictly enforced:
 ---
 
 ## 3. Source Code & Modified Files Inventory (Sections 11.3–11.4)
-- **Backend & Web (`vuz-backend/`):** `vuz_backend/db.py`, `vuz_backend/security.py`, `vuz_backend/ultra_modules.py`, `vuz_backend/app.py`, `vuz_server.py`, `web/api.js`, `web/styles.css`, `web/index.html`, `web/index.js`, `web/portal.html`, `web/portal.js`, `web/admin.html`, `web/admin/i18n.js`, `web/admin/app.js`, `tests/test_ultra_modules.py`.
+- **Backend & Web (`vuz-backend/`):** `vuz_backend/db.py`, `vuz_backend/security.py`, `vuz_backend/catalog_200.py`, `vuz_backend/ultra_modules.py`, `vuz_backend/app.py`, `vuz_server.py`, `web/api.js`, `web/styles.css`, `web/index.html`, `web/index.js`, `web/portal.html`, `web/portal.js`, `web/admin.html`, `web/admin/i18n.js`, `web/admin/app.js`, `tests/test_ultra_modules.py`.
 - **Termux CLI (`vuz-tool-termux/`):** `vuz_termux/backend_client.py`, `vuz_termux/tools.py`, `vuz_termux/cli.py`, `tests/test_termux_cli.py`, `tests/test_vuz_kit.py`.
-- **Android (`app/`):** `tools/DevFormatUtilities.kt`, `data/local/AppPreferences.kt`, `ui/theme/Theme.kt`, `ui/components/AppDesignComponents.kt`, `ui/VuzViewModel.kt`, `ui/screens/SettingsScreen.kt`, `ui/screens/UltraModulesPanel.kt`, `MainActivity.kt`, `res/values/strings.xml`, `test/java/com/example/UltraModulesSecurityAndLoadTest.kt`.
+- **Android (`app/`):** `tools/Ultra200Catalog.kt`, `tools/DevFormatUtilities.kt`, `tools/PrivilegeAndTermuxBridge.kt`, `tools/TermuxCommandResultReceiver.kt`, `data/local/AppPreferences.kt`, `ui/theme/Theme.kt`, `ui/components/AppDesignComponents.kt`, `ui/VuzViewModel.kt`, `ui/screens/SettingsScreen.kt`, `ui/screens/ToolCenterScreen.kt`, `ui/screens/DevStudioAndEcosystemScreen.kt`, `ui/screens/UltraModulesPanel.kt`, `MainActivity.kt`, `res/values/strings.xml`, `test/java/com/example/UltraModulesSecurityAndLoadTest.kt`, `test/java/com/example/TermuxBridgeAndNetworkDiagTest.kt`.
 - **Config & Docs:** `.env.example`, `CHANGELOG.md`, `docs/VZ_TOOL_ULTRA_DOSSIER.md`.
 
 ---
@@ -77,11 +77,14 @@ Three security zones are strictly enforced:
 - `GET /api/diagnostics/auth` — Secret-free diagnostic returning header presence (`Authorization`, `X-Vuz-Session-Token`, cookies), `X-Forwarded-Proto`/`X-Forwarded-Host`, `server_epoch_sec`, and remediation hints for HTTP `401` (`VZ-1002`, `VZ-1003`, `VZ-4003`).
 - `POST /api/auth/login`, `POST /api/auth/refresh` — Rotates `vuz_refresh` HttpOnly cookie + JSON refresh token; detects token reuse and revokes token family.
 - `GET/POST /api/staging/echo` — Bounded safe staging endpoint for owner-authorized load/HTTP sanity tests.
+- `GET /api/catalog/ultra200?category=&q=` — Full 200-module ULTRA catalog (Categories `A..J`) with honest execution target bindings.
 - `POST /api/tools/web-inspect` — Authenticated SSRF-safe HTTP/redirect/header/CSP/TLS inspector.
+- `POST /api/tools/dns-lookup` — Authenticated SSRF-safe public DNS (`A`/`AAAA`/Reverse PTR) lookup rejecting loopback, private, and `.local`/`.internal` targets.
 - `GET/POST /api/links`, `POST /api/links/{id}/check`, `DELETE /api/links/{id}`, `GET /api/links/export?format=csv|json` — Formula-injection-safe CSV & JSON exports.
 - `GET/POST /api/keys`, `POST /api/keys/{id}/revoke` — SHA-256 hashed API keys (`key_once` displayed once).
 - `GET/POST /api/watchtower/sources`, `PATCH /api/watchtower/sources/{id}/meta`, `POST /api/watchtower/sources/{id}/refresh|toggle`, `DELETE /api/watchtower/sources/{id}`, `DELETE /api/watchtower/all`, `GET /api/watchtower/export?format=md|json`.
 - `GET /api/system/host-metrics`, `GET /api/system/runtimes` — Admin/localhost gated live OS telemetry and capability probe (CPU, RAM, disk, Docker/QEMU/X11/Termux/adb binary availability without faking VMs).
+- `GET /api/admin/server-diagnostics` — Admin `monitoring.view` endpoint returning local port probes (`8787`, `8788`, `5900`, `11434`, `20128`), SQLite DB size & table row counts, Termux job queue snapshot, and recent `WARN`/`ALERT` audit entries.
 - `GET /api/admin/role-presets`, `POST /api/admin/admins`, `POST /api/admin/emergency-lock`, `GET /api/admin/backup`, `POST /api/admin/backup/restore`.
 
 ---

@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.security.SecureByokStore
 import com.example.data.local.SystemSettingsState
 import com.example.data.model.AppLanguage
+import com.example.data.model.ToolDefinition
 import com.example.data.remote.AuthDiagnosticReport
 import com.example.data.remote.IssuedApiKeyCreated
 import com.example.data.remote.IssuedApiKeyItem
@@ -36,6 +37,11 @@ import com.example.tools.DevFormatUtilities
 import com.example.tools.LoadTestConfig
 import com.example.tools.LoadTestProgress
 import com.example.tools.LoadTestResult
+import com.example.tools.ToolDefinitions
+import com.example.tools.Ultra200Catalog
+import com.example.tools.UltraCategory
+import com.example.tools.UltraExecutionTarget
+import com.example.tools.UltraFeatureEntry
 import com.example.tools.WebSecurityInspector
 import com.example.tools.WebSecurityReport
 import com.example.ui.components.CyberCard
@@ -46,8 +52,9 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
-private enum class UltraSection(val id: String, val labelVi: String, val labelEn: String) {
+enum class UltraSection(val id: String, val labelVi: String, val labelEn: String) {
   ALL("all", "Tất cả", "All"),
+  CATALOG_200("catalog_200", "200+ ULTRA", "200+ ULTRA"),
   SECURITY("security", "Security & Dev", "Security & Dev"),
   LOAD_TEST("load", "Load Test", "Load Test"),
   LINKS_KEYS("links", "Links & Keys", "Links & Keys"),
@@ -57,9 +64,18 @@ private enum class UltraSection(val id: String, val labelVi: String, val labelEn
 fun LazyListScope.ultraLabItems(
   language: AppLanguage,
   settings: SystemSettingsState,
+  initialSection: UltraSection = UltraSection.ALL,
+  onOpenTool: (ToolDefinition) -> Unit = {},
+  onOpenStudioTab: (StudioTab) -> Unit = {},
 ) {
   item(key = "ultra_lab_host_panel") {
-    UltraLabDashboard(language = language, settings = settings)
+    UltraLabDashboard(
+      language = language,
+      settings = settings,
+      initialSection = initialSection,
+      onOpenTool = onOpenTool,
+      onOpenStudioTab = onOpenStudioTab,
+    )
   }
 }
 
@@ -67,6 +83,9 @@ fun LazyListScope.ultraLabItems(
 private fun UltraLabDashboard(
   language: AppLanguage,
   settings: SystemSettingsState,
+  initialSection: UltraSection = UltraSection.ALL,
+  onOpenTool: (ToolDefinition) -> Unit = {},
+  onOpenStudioTab: (StudioTab) -> Unit = {},
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -120,11 +139,14 @@ private fun UltraLabDashboard(
   var watchFilterQuery by remember { mutableStateOf("") }
   var confirmPurgeAll by remember { mutableStateOf(false) }
 
-  // Workspace filter, favorites, & Offline Dev Utilities
-  var activeSection by remember { mutableStateOf(UltraSection.ALL) }
-  var favoriteSections by remember { mutableStateOf(setOf(UltraSection.SECURITY)) }
+  // Workspace filter, favorites, 200+ Catalog & Offline Dev Utilities
+  var activeSection by remember(initialSection) { mutableStateOf(initialSection) }
+  var favoriteSections by remember { mutableStateOf(setOf(UltraSection.CATALOG_200, UltraSection.SECURITY)) }
   var devInput by remember { mutableStateOf("") }
+  var devSecondaryInput by remember { mutableStateOf("") }
   var devOutput by remember { mutableStateOf("") }
+  var catalogQuery by remember { mutableStateOf("") }
+  var catalogCategory by remember { mutableStateOf<UltraCategory?>(UltraCategory.A_WEB_DEV) }
 
   fun copyText(label: String, content: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -142,6 +164,60 @@ private fun UltraLabDashboard(
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       }
       context.startActivity(Intent.createChooser(intent, title))
+    }
+  }
+
+  fun runDevUtilAction(actionId: String) {
+    activeSection = UltraSection.SECURITY
+    devOutput = when (actionId) {
+      "json_pretty" -> DevFormatUtilities.formatJson(devInput.ifBlank { "{\"vuz\":\"1.1.1\",\"ok\":true}" }, true).getOrElse { "ERROR: ${it.message}" }
+      "json_minify" -> DevFormatUtilities.formatJson(devInput.ifBlank { "{\"vuz\":\"1.1.1\",\"ok\":true}" }, false).getOrElse { "ERROR: ${it.message}" }
+      "xml_safe" -> DevFormatUtilities.formatXmlSafe(devInput.ifBlank { "<vuz><status>ok</status></vuz>" }).getOrElse { "ERROR: ${it.message}" }
+      "url_encode" -> DevFormatUtilities.urlEncode(devInput)
+      "b64_encode" -> DevFormatUtilities.base64Encode(devInput)
+      "b64_decode" -> DevFormatUtilities.base64Decode(devInput).getOrElse { "ERROR: ${it.message}" }
+      "regex_test" -> DevFormatUtilities.testRegex(devSecondaryInput.ifBlank { "[a-zA-Z0-9_-]+" }, devInput.ifBlank { "vuz_tool_111" }).getOrElse { "ERROR: ${it.message}" }
+      "jwt_decode" -> DevFormatUtilities.decodeJwt(devInput).getOrElse { "ERROR: ${it.message}" }
+      "sha256" -> DevFormatUtilities.sha256Hex(devInput)
+      "timestamp" -> DevFormatUtilities.convertTimestamp(devInput.ifBlank { "now" }).getOrElse { "ERROR: ${it.message}" }
+      "entropy" -> DevFormatUtilities.scorePasswordEntropy(devInput)
+      "uuid4" -> DevFormatUtilities.generateUuidV4()
+      "json_diff" -> DevFormatUtilities.diffJsonKeys(devInput.ifBlank { "{}" }, devSecondaryInput.ifBlank { "{}" }).getOrElse { "ERROR: ${it.message}" }
+      else -> "Action $actionId ready in Dev Utilities."
+    }
+  }
+
+  fun launchCatalogFeature(entry: UltraFeatureEntry) {
+    when (val target = entry.target) {
+      is UltraExecutionTarget.NativeTool -> {
+        val def = ToolDefinitions.find(target.toolId)
+        if (def != null) {
+          onOpenTool(def)
+        } else {
+          statusBanner = "Tool ${target.toolId} ready in Tools."
+        }
+      }
+      is UltraExecutionTarget.DevUtil -> runDevUtilAction(target.actionId)
+      is UltraExecutionTarget.UltraPanel -> {
+        activeSection = when (target.sectionId) {
+          "security" -> UltraSection.SECURITY
+          "load" -> UltraSection.LOAD_TEST
+          "links" -> UltraSection.LINKS_KEYS
+          "watchtower" -> UltraSection.WATCHTOWER
+          else -> UltraSection.ALL
+        }
+      }
+      is UltraExecutionTarget.StudioTabLink -> {
+        val tab = runCatching { StudioTab.valueOf(target.tabName) }.getOrNull() ?: StudioTab.ECOSYSTEM
+        onOpenStudioTab(tab)
+      }
+      is UltraExecutionTarget.TermuxCli -> {
+        copyText("termux_cmd", target.command)
+        onOpenStudioTab(StudioTab.TERMUX_DOCTOR)
+      }
+      is UltraExecutionTarget.GuidedBoundary -> {
+        statusBanner = "#${entry.number}: " + VuzStrings.t(language, target.noteVi, target.noteEn)
+      }
     }
   }
 
@@ -166,6 +242,7 @@ private fun UltraLabDashboard(
   val showLoad = activeSection == UltraSection.ALL || activeSection == UltraSection.LOAD_TEST
   val showLinks = activeSection == UltraSection.ALL || activeSection == UltraSection.LINKS_KEYS
   val showWatch = activeSection == UltraSection.ALL || activeSection == UltraSection.WATCHTOWER
+  val showCatalog200 = activeSection == UltraSection.CATALOG_200
 
   Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
     Row(
@@ -236,6 +313,121 @@ private fun UltraLabDashboard(
           Text(msg, style = MaterialTheme.typography.bodySmall, color = TextPrimary, modifier = Modifier.weight(1f))
           IconButton(onClick = { statusBanner = null }) {
             Icon(Icons.Filled.Close, contentDescription = "Dismiss banner", tint = TextSecondary)
+          }
+        }
+      }
+    }
+
+    if (activeSection == UltraSection.ALL) {
+      CyberCard(accentColor = ElectricPurple) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              VuzStrings.t(language, "Danh mục 200+ Tính năng ULTRA (A–J)", "200+ ULTRA Capabilities Catalog (A–J)"),
+              style = MaterialTheme.typography.titleMedium,
+              color = TextPrimary,
+            )
+            Text(
+              VuzStrings.t(
+                language,
+                "Toàn bộ 200 tính năng Web Dev, Security, Android, Companion PC, Termux Sandbox, Load Test, Network, Customization, Admin & AI.",
+                "All 200 capabilities across Web Dev, Security, Android, Host PC, Termux, Load Test, Network, Customization, Admin & AI.",
+              ),
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+            )
+          }
+          NeonBadge("200", ElectricPurple)
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(
+          onClick = { activeSection = UltraSection.CATALOG_200 },
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ultra_open_200_catalog_btn"),
+        ) {
+          Icon(Icons.Filled.Apps, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(8.dp))
+          Text(VuzStrings.t(language, "Mở danh mục 200+ tính năng", "Explore 200+ Features"))
+        }
+      }
+    }
+
+    if (showCatalog200) {
+      val catalogItems = remember(catalogQuery, catalogCategory) {
+        val catFilter = if (catalogQuery.isNotBlank()) null else catalogCategory
+        Ultra200Catalog.search(catalogQuery, catFilter)
+      }
+      CyberCard(accentColor = ElectricPurple) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            VuzStrings.t(language, "VZ TOOL ULTRA — 200+ Chức năng (A–J)", "VZ TOOL ULTRA — 200+ Features (A–J)"),
+            style = MaterialTheme.typography.titleMedium,
+            color = TextPrimary,
+            modifier = Modifier.weight(1f),
+          )
+          NeonBadge("${catalogItems.size} / ${Ultra200Catalog.allFeatures.size}", NeonCyan)
+        }
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+          value = catalogQuery,
+          onValueChange = { catalogQuery = it },
+          label = { Text(VuzStrings.t(language, "Tìm theo số (#1..#200) hoặc tên chức năng...", "Search #1..#200 or capability name...")) },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("ultra_200_search_input"),
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+          FilterChip(
+            selected = catalogCategory == null,
+            onClick = { catalogCategory = null },
+            label = { Text(VuzStrings.t(language, "Tất cả (200)", "All (200)")) },
+          )
+          UltraCategory.entries.forEach { cat ->
+            FilterChip(
+              selected = catalogCategory == cat,
+              onClick = { catalogCategory = cat },
+              label = { Text(if (language == AppLanguage.VI) cat.labelVi else cat.labelEn, maxLines = 1) },
+            )
+          }
+        }
+        Spacer(Modifier.height(8.dp))
+        catalogItems.take(80).forEach { feat ->
+          val modeLabel = when (feat.target) {
+            is UltraExecutionTarget.NativeTool -> "NATIVE"
+            is UltraExecutionTarget.DevUtil -> "DEV UTIL"
+            is UltraExecutionTarget.UltraPanel -> "ULTRA LAB"
+            is UltraExecutionTarget.TermuxCli -> "TERMUX CLI"
+            is UltraExecutionTarget.StudioTabLink -> "STUDIO"
+            is UltraExecutionTarget.GuidedBoundary -> "GUIDE"
+          }
+          Surface(
+            color = SurfaceElevated,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  "#${feat.number} • ${if (language == AppLanguage.VI) feat.titleVi else feat.titleEn}",
+                  style = MaterialTheme.typography.labelLarge,
+                  color = TextPrimary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 2.dp)) {
+                  NeonBadge(feat.category.code, NeonCyan)
+                  NeonBadge(modeLabel, ElectricPurple)
+                  if (feat.proOnly) NeonBadge("PRO", AmberWarning)
+                }
+              }
+              FilledTonalButton(
+                onClick = { launchCatalogFeature(feat) },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_feat_run_${feat.number}"),
+              ) {
+                Text(VuzStrings.t(language, "Mở", "Run"))
+              }
+            }
           }
         }
       }
@@ -437,10 +629,18 @@ private fun UltraLabDashboard(
       OutlinedTextField(
         value = devInput,
         onValueChange = { devInput = it },
-        label = { Text(VuzStrings.t(language, "Dán JSON, XML (chặn DOCTYPE), URL, JWT hoặc text...", "Paste JSON, XML (no DOCTYPE), URL, JWT or text...")) },
+        label = { Text(VuzStrings.t(language, "Dữ liệu chính (JSON, XML, URL, JWT, Timestamp, Password...)", "Primary input (JSON, XML, URL, JWT, Timestamp, Password...)")) },
         minLines = 3,
         maxLines = 6,
         modifier = Modifier.fillMaxWidth().testTag("ultra_dev_util_input"),
+      )
+      Spacer(Modifier.height(6.dp))
+      OutlinedTextField(
+        value = devSecondaryInput,
+        onValueChange = { devSecondaryInput = it },
+        label = { Text(VuzStrings.t(language, "Dữ liệu phụ (Mẫu Regex hoặc JSON phải để Diff)", "Secondary input (Regex pattern or Right JSON for Diff)")) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("ultra_dev_secondary_input"),
       )
       Spacer(Modifier.height(8.dp))
       Row(
@@ -448,48 +648,69 @@ private fun UltraLabDashboard(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
       ) {
         OutlinedButton(
-          onClick = {
-            devOutput = DevFormatUtilities.formatJson(devInput, pretty = true)
-              .getOrElse { "ERROR: ${it.message}" }
-          },
+          onClick = { runDevUtilAction("json_pretty") },
           modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_dev_json_pretty"),
         ) { Text("JSON Format") }
         OutlinedButton(
-          onClick = {
-            devOutput = DevFormatUtilities.formatJson(devInput, pretty = false)
-              .getOrElse { "ERROR: ${it.message}" }
-          },
+          onClick = { runDevUtilAction("json_minify") },
           modifier = Modifier.heightIn(min = 48.dp),
         ) { Text("Minify") }
         OutlinedButton(
-          onClick = {
-            devOutput = DevFormatUtilities.formatXmlSafe(devInput)
-              .getOrElse { "ERROR: ${it.message}" }
-          },
+          onClick = { runDevUtilAction("xml_safe") },
           modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_dev_xml_format"),
         ) { Text("XML Safe") }
         OutlinedButton(
-          onClick = { devOutput = DevFormatUtilities.urlEncode(devInput) },
+          onClick = { runDevUtilAction("url_encode") },
           modifier = Modifier.heightIn(min = 48.dp),
         ) { Text("URL Enc") }
         OutlinedButton(
           onClick = {
-            devOutput = DevFormatUtilities.urlDecode(devInput)
-              .getOrElse { "ERROR: ${it.message}" }
+            devOutput = DevFormatUtilities.urlDecode(devInput).getOrElse { "ERROR: ${it.message}" }
           },
           modifier = Modifier.heightIn(min = 48.dp),
         ) { Text("URL Dec") }
         OutlinedButton(
-          onClick = {
-            devOutput = DevFormatUtilities.decodeJwt(devInput)
-              .getOrElse { "ERROR: ${it.message}" }
-          },
+          onClick = { runDevUtilAction("jwt_decode") },
           modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_dev_jwt_decode"),
         ) { Text("JWT") }
         OutlinedButton(
-          onClick = { devOutput = DevFormatUtilities.sha256Hex(devInput) },
+          onClick = { runDevUtilAction("sha256") },
           modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_dev_sha256"),
         ) { Text("SHA-256") }
+      }
+      Spacer(Modifier.height(6.dp))
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+      ) {
+        OutlinedButton(
+          onClick = { runDevUtilAction("b64_encode") },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) { Text("Base64 Enc") }
+        OutlinedButton(
+          onClick = { runDevUtilAction("b64_decode") },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) { Text("Base64 Dec") }
+        OutlinedButton(
+          onClick = { runDevUtilAction("regex_test") },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) { Text("Regex") }
+        OutlinedButton(
+          onClick = { runDevUtilAction("timestamp") },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) { Text("Timestamp") }
+        OutlinedButton(
+          onClick = { runDevUtilAction("entropy") },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) { Text("Entropy") }
+        OutlinedButton(
+          onClick = { runDevUtilAction("uuid4") },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) { Text("UUIDv4") }
+        OutlinedButton(
+          onClick = { runDevUtilAction("json_diff") },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) { Text("JSON Diff") }
       }
       if (devOutput.isNotBlank()) {
         Spacer(Modifier.height(8.dp))

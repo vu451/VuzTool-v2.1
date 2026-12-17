@@ -561,3 +561,159 @@ def fetch_public_rss_feed(
             break
 
     return True, items, ""
+
+
+_HOSTNAME_RE = re.compile(r"^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$")
+
+
+def dns_lookup_public(host: str) -> Dict[str, Any]:
+    """Perform SSRF-safe DNS resolution (A/AAAA + PTR) for public hostnames only."""
+    cleaned = (host or "").strip().lower().rstrip(".")
+    if cleaned.startswith(("http://", "https://")):
+        cleaned = (urllib.parse.urlparse(cleaned).hostname or "").lower()
+    if not cleaned:
+        return {"ok": False, "error": "Hostname is required", "code": "INVALID_HOST"}
+    if cleaned in _DANGEROUS_HOSTS or cleaned.endswith((".local", ".internal", ".localhost", ".lan")):
+        return {"ok": False, "error": f"Blocked internal hostname: {cleaned}", "code": "FORBIDDEN_HOST"}
+    try:
+        ipaddress.ip_address(cleaned)
+        return {"ok": False, "error": "Provide a domain hostname instead of a raw IP address", "code": "RAW_IP_NOT_ALLOWED"}
+    except ValueError:
+        pass
+    if not _HOSTNAME_RE.match(cleaned):
+        return {"ok": False, "error": f"Invalid public hostname format: {cleaned}", "code": "INVALID_HOST"}
+
+    t0 = time.monotonic()
+    ipv4: List[str] = []
+    ipv6: List[str] = []
+    blocked_private: List[str] = []
+    try:
+        infos = socket.getaddrinfo(cleaned, 443, type=socket.SOCK_STREAM)
+        for info in infos:
+            addr_str = info[4][0].split("%")[0]
+            try:
+                ip_obj = ipaddress.ip_address(addr_str)
+            except ValueError:
+                continue
+            if _is_private_ip(ip_obj):
+                blocked_private.append(addr_str)
+                continue
+            if isinstance(ip_obj, ipaddress.IPv4Address):
+                if addr_str not in ipv4:
+                    ipv4.append(addr_str)
+            else:
+                if addr_str not in ipv6:
+                    ipv6.append(addr_str)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "error": f"DNS lookup failed: {str(exc)[:180]}",
+            "code": "DNS_FAILED",
+            "hostname": cleaned,
+        }
+
+    if blocked_private and not ipv4 and not ipv6:
+        return {
+            "ok": False,
+            "error": f"Hostname resolved only to private/reserved IP ({blocked_private[0]})",
+            "code": "SSRF_PRIVATE_BLOCKED",
+        }
+
+    latency_ms = int((time.monotonic() - t0) * 1000)
+    canonical = ""
+    if ipv4:
+        try:
+            canonical = socket.gethostbyaddr(ipv4[0])[0]
+        except Exception:
+            canonical = ""
+    return {
+        "ok": True,
+        "hostname": cleaned,
+        "ipv4": ipv4[:12],
+        "ipv6": ipv6[:12],
+        "reverse_ptr": canonical,
+        "latency_ms": latency_ms,
+        "blocked_private_count": len(blocked_private),
+    }
+
+
+def collect_admin_server_diagnostics(
+    db: Any,
+    termux_jobs: Any,
+    data_dir: Path,
+    *,
+    server_started_at_ms: int = 0,
+) -> Dict[str, Any]:
+    """Collect detailed local server diagnostics, port status, SQLite table telemetry, and error logs for Admins."""
+    host_metrics = collect_host_metrics(data_dir)
+
+    port_targets = [
+        (8787, "Vuz Backend HTTP"),
+        (8788, "Vuz Aux / Proxy"),
+        (5900, "VNC / X11 Display"),
+        (11434, "Ollama Local LLM"),
+        (20128, "9Router Local Gateway"),
+    ]
+    port_matrix: List[Dict[str, Any]] = []
+    for port, desc in port_targets:
+        is_open = False
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(0.08)
+        try:
+            is_open = s.connect_ex(("127.0.0.1", port)) == 0
+        except OSError:
+            is_open = False
+        finally:
+            s.close()
+        port_matrix.append({"port": port, "service": desc, "listening": is_open})
+
+    db_file = getattr(db, "db_path", data_dir / "vuz.db")
+    db_size_kb = 0.0
+    try:
+        p = Path(db_file)
+        if p.is_file():
+            db_size_kb = round(p.stat().st_size / 1024.0, 1)
+    except OSError:
+        db_size_kb = 0.0
+
+    table_counts: Dict[str, int] = {}
+    recent_errors: List[Dict[str, Any]] = []
+    with db.connect() as conn:
+        for tbl in (
+            "users",
+            "user_licenses",
+            "payment_requests",
+            "plugins",
+            "audit_logs",
+            "managed_links",
+            "issued_api_keys",
+            "social_watch_sources",
+        ):
+            try:
+                table_counts[tbl] = int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+            except Exception:
+                table_counts[tbl] = -1
+        try:
+            recent_errors = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT id, timestamp, actor, action, target, details, severity FROM audit_logs "
+                    "WHERE severity IN ('WARN', 'ALERT') ORDER BY id DESC LIMIT 25"
+                ).fetchall()
+            ]
+        except Exception:
+            recent_errors = []
+
+    now_epoch_ms = int(time.time() * 1000)
+    uptime_sec = max(0, (now_epoch_ms - server_started_at_ms) // 1000) if server_started_at_ms > 0 else 0
+    return {
+        "ok": True,
+        "uptime_sec": uptime_sec,
+        "db_size_kb": db_size_kb,
+        "table_counts": table_counts,
+        "ports": port_matrix,
+        "recent_errors": recent_errors,
+        "host": host_metrics,
+        "termux_jobs": termux_jobs.metrics_snapshot() if termux_jobs is not None else {},
+    }
+

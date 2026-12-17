@@ -9,6 +9,8 @@ import com.example.data.remote.WatchSourceItem
 import com.example.tools.AuthorizedLoadTester
 import com.example.tools.DevFormatUtilities
 import com.example.tools.LoadTestConfig
+import com.example.tools.Ultra200Catalog
+import com.example.tools.UltraCategory
 import com.example.tools.WebSecurityInspector
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -265,5 +267,42 @@ class UltraModulesSecurityAndLoadTest {
     assertTrue(prefs.settingsFlow.first().reducedMotionEnabled)
     prefs.setReducedMotionEnabled(false)
     assertFalse(prefs.settingsFlow.first().reducedMotionEnabled)
+  }
+
+  @Test
+  fun ultra200Catalog_containsAll200UniqueItemsAcross10Categories() {
+    val all = Ultra200Catalog.allFeatures
+    assertEquals(200, all.size)
+    assertEquals((1..200).toList(), all.map { it.number })
+    UltraCategory.entries.forEach { cat ->
+      assertEquals(20, all.count { it.category == cat })
+    }
+    val dnsResults = Ultra200Catalog.search("DNS", null)
+    assertTrue(dnsResults.any { it.number == 17 })
+    assertEquals(20, Ultra200Catalog.search("", UltraCategory.E_SANDBOX).size)
+  }
+
+  @Test
+  fun devFormatUtilities_handlesBase64RegexTimestampEntropyUuidAndJsonDiff() {
+    val b64 = DevFormatUtilities.base64Encode("Vuz Ultra 1.1.1", urlSafe = true)
+    assertFalse(b64.contains("="))
+    assertEquals("Vuz Ultra 1.1.1", DevFormatUtilities.base64Decode(b64).getOrThrow())
+
+    val regexOut = DevFormatUtilities.testRegex("\\d+", "v1.1.1 build 7").getOrThrow()
+    assertTrue(regexOut.contains("\"match_count\": 4"))
+
+    val tsOut = DevFormatUtilities.convertTimestamp("1700000000").getOrThrow()
+    assertTrue(tsOut.contains("2023-11-14"))
+
+    val entropyOut = DevFormatUtilities.scorePasswordEntropy("Vuz#Ultra2026!Secure")
+    assertTrue(entropyOut.contains("VERY_STRONG"))
+
+    val uuid = DevFormatUtilities.generateUuidV4()
+    assertEquals(36, uuid.length)
+
+    val diff = DevFormatUtilities.diffJsonKeys("""{"a":1,"b":2}""", """{"b":3,"c":4}""").getOrThrow()
+    assertTrue(diff.contains("\"c\""))
+    assertTrue(diff.contains("\"a\""))
+    assertTrue(diff.contains("\"b\""))
   }
 }

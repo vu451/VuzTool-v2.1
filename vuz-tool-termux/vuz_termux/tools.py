@@ -245,12 +245,35 @@ def emit_android_bridge_payload(action: str, data: Dict[str, Any]) -> Dict[str, 
     """Write bridge exchange payload for 2-way Termux <-> Android APK inspection and emit deep link command."""
     bridge_dir = Path.home() / ".vuztool" / "bridge"
     bridge_dir.mkdir(parents=True, exist_ok=True)
-    payload = {"action": action, "timestamp_ms": int(time.time() * 1000), "data": data}
+    ts_ms = int(time.time() * 1000)
+    payload = {"action": action, "timestamp_ms": ts_ms, "data": data}
     out_file = bridge_dir / "latest_bridge.json"
     out_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
-    encoded = base64.urlsafe_b64encode(json.dumps({"action": action, "ts": payload["timestamp_ms"]}).encode()).decode()
-    deep_link = f"vuztool://bridge?payload={urllib.parse.quote(encoded)}"
+    raw_target = str(data.get("target") or data.get("platform") or "termux_host").strip()
+    safe_target = "".join(ch for ch in raw_target if ch.isalnum() or ch in "._-")[:64] or "termux_host"
+
+    summary_parts: List[str] = []
+    if data.get("python"):
+        summary_parts.append(f"Py {data.get('python')}")
+    if data.get("ram_used_pct") is not None:
+        summary_parts.append(f"RAM {data.get('ram_used_pct')}%")
+    if data.get("cpu_cores") is not None:
+        summary_parts.append(f"CPU {data.get('cpu_cores')}")
+    if data.get("summary") and not summary_parts:
+        summary_parts.append(str(data.get("summary")))
+    safe_summary = " | ".join(summary_parts).replace("\x1b", "")[:180]
+
+    envelope = {
+        "action": action,
+        "ts": ts_ms,
+        "target": safe_target,
+        "summary": safe_summary,
+    }
+    encoded = base64.urlsafe_b64encode(
+        json.dumps(envelope, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    deep_link = f"vuztool://bridge?payload={encoded}"
     launched = False
     if shutil.which("am"):
         try:

@@ -102,6 +102,12 @@ data class TermuxExecState(
   val updatedAtMs: Long = 0L,
 )
 
+enum class TermuxBridgeDispatchMode(val labelVi: String, val labelEn: String) {
+  AUTO("Tự động (SSE -> RUN_COMMAND)", "Auto (SSE -> RUN_COMMAND)"),
+  LOCAL_SSE_ONLY("Chỉ Local Server (SSE)", "Local Server SSE Only"),
+  RUN_COMMAND_ONLY("Chỉ Termux RUN_COMMAND", "Termux RUN_COMMAND Only"),
+}
+
 data class BridgeDeepLinkRequest(
   val action: String,
   val target: String = "",
@@ -124,6 +130,7 @@ object PrivilegeAndTermuxBridge {
     "open_termux_doctor",
     "open_network_doctor",
     "termux_diagnostics",
+    "open_ultra_hub",
   )
 
   private val forbiddenBridgePayloadKeys = setOf(
@@ -437,7 +444,7 @@ object PrivilegeAndTermuxBridge {
           detailEn = if (healthOk) "Running at $baseUrl ($healthDetail)" else "Not reachable at $baseUrl ($healthDetail). Fallback RUN_COMMAND will be used.",
           fixStepsVi = "Chạy Vuz Local Server trong Termux để hỗ trợ JSON & stream stdout/stderr qua SSE:",
           fixStepsEn = "Start Vuz Local Server in Termux for JSON + SSE stdout/stderr streaming:",
-          fixCommand = "cd ~/VuzTool-git/vuz-backend && python3 vuz_server.py --host 127.0.0.1 --port 8787",
+          fixCommand = "cd ~/VuzTool-v2.1/vuz-backend && python3 vuz_server.py --host 127.0.0.1 --port 8787",
         ),
       )
 
@@ -482,7 +489,7 @@ object PrivilegeAndTermuxBridge {
   }
 
   /**
-   * Executes a Termux command using the prioritized execution channel:
+   * Executes a Termux command using the requested or prioritized execution channel:
    * 1) Local server (127.0.0.1) with X-Vuz-Session-Token & SSE streaming
    * 2) Fallback: RUN_COMMAND background Intent with PendingIntent result receiver.
    * All commands are strictly evaluated by PolicyEngine before dispatch.
@@ -493,6 +500,7 @@ object PrivilegeAndTermuxBridge {
     localServerUrl: String = DEFAULT_LOCAL_SERVER_URL,
     localSessionToken: String = "",
     timeoutSec: Int = DEFAULT_TIMEOUT_SEC,
+    preferredChannel: TermuxBridgeDispatchMode = TermuxBridgeDispatchMode.AUTO,
     onAudit: (target: String, details: String, severity: String) -> Unit = { _, _, _ -> },
   ): TermuxExecState = withContext(Dispatchers.IO) {
     val cleanCmd = command.trim()
@@ -533,38 +541,73 @@ object PrivilegeAndTermuxBridge {
     val clampedTimeout = timeoutSec.coerceIn(1, MAX_TIMEOUT_SEC)
 
     try {
-      // Priority 1: Local Server (127.0.0.1) with Session Token + HMAC Anti-Replay + SSE
-      val baseUrl = if (isLocalLoopbackUrl(localServerUrl)) localServerUrl.trimEnd('/') else DEFAULT_LOCAL_SERVER_URL
-      val devId = CryptoVault.computeDeviceId(context)
-      val serverRes = tryExecuteViaLocalServerSse(
-        baseUrl = baseUrl,
-        sessionToken = localSessionToken,
-        deviceId = devId,
-        command = cleanCmd,
-        timeoutSec = clampedTimeout,
-      )
-      if (serverRes != null) {
-        onAudit(
-          "termux_local_sse",
-          "cmd=${cleanCmd.take(140)} exit=${serverRes.exitCode}",
-          if ((serverRes.exitCode ?: 0) == 0) "INFO" else "WARN",
+      val canRunCommandFallback =
+        com.example.security.DistributionPolicy.allowTermuxBridge &&
+          isPackageInstalled(context.packageManager, "com.termux") &&
+          ContextCompat.checkSelfPermission(context, PERMISSION_TERMUX_RUN_COMMAND) == PackageManager.PERMISSION_GRANTED
+
+      var localFailureNote: String? = null
+
+      if (preferredChannel != TermuxBridgeDispatchMode.RUN_COMMAND_ONLY) {
+        val baseUrl = if (isLocalLoopbackUrl(localServerUrl)) localServerUrl.trimEnd('/') else DEFAULT_LOCAL_SERVER_URL
+        val devId = CryptoVault.computeDeviceId(context)
+        val serverRes = tryExecuteViaLocalServerSse(
+          baseUrl = baseUrl,
+          sessionToken = localSessionToken,
+          deviceId = devId,
+          command = cleanCmd,
+          timeoutSec = clampedTimeout,
+          allowFallbackOnAuthError = (preferredChannel == TermuxBridgeDispatchMode.AUTO && canRunCommandFallback),
         )
-        return@withContext serverRes
+        if (serverRes != null) {
+          onAudit(
+            "termux_local_sse",
+            "cmd=${cleanCmd.take(140)} exit=${serverRes.exitCode}",
+            if ((serverRes.exitCode ?: 0) == 0) "INFO" else "WARN",
+          )
+          return@withContext serverRes
+        }
+        if (preferredChannel == TermuxBridgeDispatchMode.LOCAL_SSE_ONLY) {
+          val msg = if (localSessionToken.isBlank()) {
+            "Thiếu X-Vuz-Session-Token cho Local Server (127.0.0.1). Dán token từ ~/.vuztool/local_session_token."
+          } else {
+            "Không kết nối được Local Server $baseUrl/api/termux/exec."
+          }
+          val localOnlyErr = TermuxExecState(
+            running = false,
+            channel = TermuxExecChannel.LOCAL_SERVER_SSE,
+            command = cleanCmd,
+            stderr = msg,
+            exitCode = 1,
+            statusMessage = msg,
+            updatedAtMs = System.currentTimeMillis(),
+          )
+          _execState.value = localOnlyErr
+          return@withContext localOnlyErr
+        }
+        if (localSessionToken.isBlank()) {
+          localFailureNote = "Local SSE bỏ qua (chưa nhập Session Token)"
+        }
       }
 
-      // Priority 2: Fallback RUN_COMMAND background with PendingIntent
+      // Priority 2 (or RUN_COMMAND_ONLY): RUN_COMMAND Intent with PendingIntent callback
       val (dispatched, msg) = launchTermuxCommand(
         context = context,
         executablePath = "/data/data/com.termux/files/usr/bin/bash",
         arguments = arrayOf("-lc", cleanCmd),
         background = true,
       )
+      val combinedStatus = if (dispatched && localFailureNote != null) {
+        "$msg ($localFailureNote -> RUN_COMMAND)"
+      } else {
+        msg
+      }
       val state = TermuxExecState(
         running = dispatched,
         channel = TermuxExecChannel.RUN_COMMAND_INTENT,
         command = cleanCmd,
-        statusMessage = msg,
-        stderr = if (dispatched) "" else msg,
+        statusMessage = combinedStatus,
+        stderr = if (dispatched) "" else combinedStatus,
         exitCode = if (dispatched) null else 1,
         updatedAtMs = System.currentTimeMillis(),
       )
@@ -586,6 +629,7 @@ object PrivilegeAndTermuxBridge {
     deviceId: String,
     command: String,
     timeoutSec: Int,
+    allowFallbackOnAuthError: Boolean = false,
   ): TermuxExecState? {
     val payload = JSONObject().apply {
       put("command", command)
@@ -605,14 +649,21 @@ object PrivilegeAndTermuxBridge {
       if (!resp.isSuccessful) {
         // 404 means local server doesn't have /api/termux/exec; fall back cleanly.
         if (resp.code == 404) return null
+        // When AUTO mode has a valid RUN_COMMAND fallback, fall back instead of trapping user on 401/403.
+        if ((resp.code == 401 || resp.code == 403) && allowFallbackOnAuthError) return null
         val errBody = resp.body?.string().orEmpty().take(400)
+        val authHint = if (resp.code == 401 || resp.code == 403) {
+          "\n[Gợi ý 401] Dán X-Vuz-Session-Token từ ~/.vuztool/local_session_token hoặc bật RUN_COMMAND trong Termux Doctor."
+        } else {
+          ""
+        }
         val failState = TermuxExecState(
           running = false,
           channel = TermuxExecChannel.LOCAL_SERVER_SSE,
           command = command,
-          stderr = "Local server HTTP ${resp.code}: $errBody",
+          stderr = "Local server HTTP ${resp.code}: $errBody$authHint",
           exitCode = 1,
-          statusMessage = "Server error HTTP ${resp.code}",
+          statusMessage = if (resp.code == 401) "Local HTTP 401 (Thiếu/sai Session Token)" else "Server error HTTP ${resp.code}",
           updatedAtMs = System.currentTimeMillis(),
         )
         _execState.value = failState
@@ -822,11 +873,13 @@ object PrivilegeAndTermuxBridge {
       pendingNonces.add(nonce)
 
       val callbackIntent = Intent(context, TermuxCommandResultReceiver::class.java).apply {
+        setPackage(context.packageName)
         putExtra(TermuxCommandResultReceiver.EXTRA_BRIDGE_NONCE, nonce)
       }
       val flags = PendingIntent.FLAG_UPDATE_CURRENT or
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-      val pendingIntent = PendingIntent.getBroadcast(context, nonce.hashCode(), callbackIntent, flags)
+      val reqCode = nonce.hashCode() and 0x7FFFFFFF
+      val pendingIntent = PendingIntent.getBroadcast(context, reqCode, callbackIntent, flags)
 
       val intent = Intent("com.termux.RUN_COMMAND").apply {
         setClassName("com.termux", "com.termux.app.RunCommandService")
@@ -837,10 +890,22 @@ object PrivilegeAndTermuxBridge {
         putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0")
         putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pendingIntent)
       }
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        context.startForegroundService(intent)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && background) {
+        try {
+          context.startForegroundService(intent)
+        } catch (_: Exception) {
+          context.startService(intent)
+        }
       } else {
-        context.startService(intent)
+        try {
+          context.startService(intent)
+        } catch (_: Exception) {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+          } else {
+            throw IllegalStateException("Unable to start Termux RunCommandService")
+          }
+        }
       }
       true to "Đã gửi lệnh sang Termux Bridge: ${arguments.joinToString(" ")}"
     }.getOrElse { err ->

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import subprocess
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 BACKEND_ROOT = ROOT.parent / "vuz-backend"
@@ -22,6 +24,7 @@ from vuz_termux.backend_client import TermuxBackendClient
 from vuz_termux.tools import (
     collect_system_diagnostics,
     decode_jwt_unverified,
+    emit_android_bridge_payload,
     score_password_strength,
     strip_jpeg_exif_bytes,
     verify_and_run_plugin,
@@ -151,6 +154,25 @@ class TermuxEditionTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+
+    def test_emit_android_bridge_payload_unpadded_base64url(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            with patch.object(Path, "home", return_value=fake_home):
+                res = emit_android_bridge_payload(
+                    "open_ultra_hub",
+                    {"target": "dns_lookup", "python": "3.12", "ram_used_pct": 42, "cpu_cores": 8},
+                )
+            uri = res["deep_link"]
+            self.assertTrue(uri.startswith("vuztool://bridge?payload="))
+            b64_part = uri.split("payload=", 1)[1]
+            self.assertNotIn("=", b64_part)
+            padded = b64_part + "=" * ((4 - len(b64_part) % 4) % 4)
+            decoded = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
+            self.assertEqual(decoded["action"], "open_ultra_hub")
+            self.assertEqual(decoded["target"], "dns_lookup")
+            self.assertIn("Py 3.12", decoded["summary"])
+            self.assertTrue(Path(res["bridge_file"]).is_file())
 
 
 if __name__ == "__main__":

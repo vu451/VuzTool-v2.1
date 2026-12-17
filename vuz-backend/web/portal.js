@@ -21,12 +21,13 @@ function $(id) {
 }
 
 const SECTIONS = [
-  { id: "overview", containerId: "secOverview", icon: "◈", label: "Tổng quan & License", keywords: "account license ed25519 payment plugin campaign" },
-  { id: "webdev", containerId: "secWebDev", icon: "🛡", label: "Web Dev & Sec", keywords: "web inspect tls header csp hsts json xml url jwt sha256" },
-  { id: "linkskeys", containerId: "secLinksKeys", icon: "🔗", label: "Links & API Keys", keywords: "link shortener redirect csv json api key scoped" },
-  { id: "watchtower", containerId: "secWatchtower", icon: "📡", label: "Social Watchtower", keywords: "rss atom youtube reddit github watchtower feed export markdown" },
-  { id: "loadtest", containerId: "secLoadTest", icon: "⚡", label: "Load Tester", keywords: "load test staging echo circuit breaker rps latency" },
-  { id: "diag", containerId: "secDiag", icon: "🩺", label: "401 & Host Diag", keywords: "auth 401 host metrics runtime docker tmux proot qemu" },
+  { id: "overview", containerId: "secOverview", icon: "◈", label: "Tổng quan & License", shortLabel: "Tổng quan", keywords: "account license ed25519 payment plugin campaign" },
+  { id: "catalog200", containerId: "secCatalog200", icon: "✦", label: "200+ ULTRA", shortLabel: "200+ Lab", keywords: "200 catalog features a b c d e f g h i j web dev security android termux" },
+  { id: "webdev", containerId: "secWebDev", icon: "🛡", label: "Web Dev & DNS", shortLabel: "Web/DNS", keywords: "web inspect dns lookup tls header csp hsts json xml base64 regex uuid entropy timestamp url jwt sha256" },
+  { id: "linkskeys", containerId: "secLinksKeys", icon: "🔗", label: "Links & API Keys", shortLabel: "Links", keywords: "link shortener redirect csv json api key scoped" },
+  { id: "watchtower", containerId: "secWatchtower", icon: "📡", label: "Social Watchtower", shortLabel: "Watch", keywords: "rss atom youtube reddit github watchtower feed export markdown" },
+  { id: "loadtest", containerId: "secLoadTest", icon: "⚡", label: "Load Tester", shortLabel: "Load", keywords: "load test staging echo circuit breaker rps latency" },
+  { id: "diag", containerId: "secDiag", icon: "🩺", label: "Termux & 401", shortLabel: "Termux", keywords: "auth 401 host metrics runtime docker tmux proot qemu termux bridge" },
 ];
 
 const FAV_STORAGE_KEY = "vuz_portal_favs";
@@ -41,6 +42,10 @@ const state = {
   loadTestRunning: false,
   loadTestAbort: null,
   watchtowerFilter: "",
+  ultraCatalog: null,
+  ultraCategory: "ALL",
+  ultraSearch: "",
+  pendingTermuxCmd: "vuz doctor --json",
 };
 
 try {
@@ -86,13 +91,32 @@ function showMode(mode) {
 }
 
 function renderQuickChips() {
+  const secWrap = $("portalSectionChips");
+  if (secWrap) {
+    const query = ($("portalQuickSearch")?.value || "").trim().toLowerCase();
+    const visible = query
+      ? SECTIONS.filter((s) => s.label.toLowerCase().includes(query) || s.keywords.includes(query))
+      : SECTIONS;
+    clearAndAppend(
+      secWrap,
+      visible.map((sec) =>
+        el("button", {
+          type: "button",
+          class: `chip${state.activeSection === sec.id ? " active" : ""}`,
+          text: `${sec.icon} ${sec.shortLabel || sec.label}`,
+          onClick: () => selectSection(sec.id),
+        })
+      )
+    );
+  }
+
   const favWrap = $("portalFavChips");
   const recWrap = $("portalRecentChips");
   if (!favWrap || !recWrap) return;
 
   const favNodes = [];
   if (state.favorites.length) {
-    favNodes.push(el("span", { class: "muted small-text", text: "★ Yêu thích:" }));
+    favNodes.push(el("span", { class: "muted small-text", text: "★ Ghim:" }));
     for (const fid of state.favorites) {
       const sec = SECTIONS.find((s) => s.id === fid);
       if (!sec) continue;
@@ -100,13 +124,14 @@ function renderQuickChips() {
         el("button", {
           type: "button",
           class: `chip${state.activeSection === fid ? " active" : ""}`,
-          text: `${sec.icon} ${sec.label}`,
+          text: `${sec.icon} ${sec.shortLabel || sec.label}`,
           onClick: () => selectSection(fid),
         })
       );
     }
   }
   clearAndAppend(favWrap, favNodes);
+  favWrap.classList.toggle("hidden", favNodes.length === 0);
 
   const recNodes = [];
   if (state.recents.length) {
@@ -118,13 +143,14 @@ function renderQuickChips() {
         el("button", {
           type: "button",
           class: "chip",
-          text: sec.label,
+          text: sec.shortLabel || sec.label,
           onClick: () => selectSection(rid),
         })
       );
     }
   }
   clearAndAppend(recWrap, recNodes);
+  recWrap.classList.toggle("hidden", recNodes.length === 0);
 }
 
 function renderSidebarAndNav() {
@@ -169,7 +195,7 @@ function renderSidebarAndNav() {
       el("button", {
         type: "button",
         class: `bottom-nav-btn${state.activeSection === sec.id ? " active" : ""}`,
-        text: `${sec.icon} ${sec.label.split(" ")[0]}`,
+        text: `${sec.icon} ${sec.shortLabel || sec.label.split(" ")[0]}`,
         onClick: () => selectSection(sec.id),
       })
     );
@@ -187,7 +213,8 @@ async function selectSection(sectionId) {
   }
   renderQuickChips();
   renderSidebarAndNav();
-  if (sectionId === "webdev") renderWebDevSection();
+  if (sectionId === "catalog200") await renderCatalog200Section();
+  else if (sectionId === "webdev") renderWebDevSection();
   else if (sectionId === "linkskeys") await renderLinksKeysSection();
   else if (sectionId === "watchtower") await renderWatchtowerSection();
   else if (sectionId === "loadtest") renderLoadTesterSection();
@@ -325,7 +352,173 @@ function renderPlugins(pls) {
   clearAndAppend($("pluginList"), nodes.length ? nodes : buildEmptyState("Kho plugin chưa có mục nào."));
 }
 
-// ==================== WEB DEV & SECURITY INSPECTOR ====================
+// ==================== 200+ ULTRA FEATURES HUB ====================
+async function launchUltraFeature(item) {
+  const kind = item.exec_kind || "";
+  if (kind === "web_inspect") {
+    await selectSection("webdev");
+    const inp = $("portalInspectUrlInput");
+    if (inp) inp.focus();
+    showToast(`#${item.number}: ${item.title_vi}`, "ok");
+  } else if (kind === "dns_lookup") {
+    await selectSection("webdev");
+    const inp = $("portalDnsHostInput");
+    if (inp) inp.focus();
+    showToast(`#${item.number}: ${item.title_vi}`, "ok");
+  } else if (kind === "web_dev_util") {
+    await selectSection("webdev");
+    const inp = $("portalDevUtilInput");
+    if (inp) inp.focus();
+    showToast(`#${item.number}: Mở Dev Utilities (${item.target})`, "ok");
+  } else if (kind === "links") {
+    await selectSection("linkskeys");
+  } else if (kind === "watchtower") {
+    await selectSection("watchtower");
+  } else if (kind === "load_test") {
+    await selectSection("loadtest");
+  } else if (kind === "auth_diag" || kind === "host_metrics") {
+    await selectSection("diag");
+  } else if (kind === "account" || kind === "plugins") {
+    await selectSection("overview");
+  } else if (kind === "termux_cli") {
+    state.pendingTermuxCmd = item.target || "vuz doctor --json";
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(state.pendingTermuxCmd).catch(() => {});
+    }
+    await selectSection("diag");
+    showToast(`Đã chuẩn bị lệnh Termux: ${state.pendingTermuxCmd}`, "ok");
+  } else if (kind === "admin_diag" || kind === "admin_route") {
+    showConfirmModal({
+      title: `#${item.number} ${item.title_vi}`,
+      body: "Chức năng này nằm trong Private Admin Center (/admin) và yêu cầu quyền Admin/Super Admin. Mở Admin Center ngay?",
+      confirmText: "Mở /admin",
+      onConfirm: () => {
+        window.location.href = "/admin";
+      },
+    });
+  } else {
+    showConfirmModal({
+      title: `#${item.number} ${item.title_vi}`,
+      body:
+        kind === "android_app"
+          ? `Tính năng Android native (mã: ${item.target}). Mở ứng dụng Vz Tool trên Android hoặc dùng mục "200+ ULTRA" ngay trong APK để thực thi trực tiếp.`
+          : `Hướng dẫn thực thi minh bạch (${item.target}): Vz Tool luôn chạy công cụ thật trên thiết bị/Host của bạn, không giả lập hệ điều hành ảo hay vượt rào bảo mật.`,
+      confirmText: "Đã hiểu",
+      onConfirm: () => {},
+    });
+  }
+}
+
+async function renderCatalog200Section() {
+  const host = $("secCatalog200");
+  if (!host) return;
+  if (!state.ultraCatalog) {
+    clearAndAppend(host, el("div", { class: "card muted", text: "Đang tải danh mục 200+ ULTRA..." }));
+    try {
+      state.ultraCatalog = await apiFetch("/api/catalog/ultra200", { skipLocalHandler: true });
+    } catch (e) {
+      clearAndAppend(host, el("div", { class: "card badge badge-alert", text: e.message }));
+      return;
+    }
+  }
+  const allItems = state.ultraCatalog.items || [];
+  const cats = state.ultraCatalog.categories || [];
+  const chipRail = el("div", { class: "chip-rail" });
+  const countBadge = el("span", { class: "badge badge-ok" });
+  const gridWrap = el("div", { class: "feature-grid" });
+
+  const searchIn = el("input", {
+    type: "search",
+    value: state.ultraSearch,
+    placeholder: "Tìm theo số (#1..#200) hoặc tên (DNS, Termux, Base64, JSON, Watchtower...)",
+    onInput: (ev) => {
+      state.ultraSearch = ev.target.value;
+      refreshCatalogGrid();
+    },
+  });
+
+  const renderCategoryChips = () => {
+    const chips = [
+      el("button", {
+        type: "button",
+        class: `chip${state.ultraCategory === "ALL" ? " active" : ""}`,
+        text: `Tất cả (${allItems.length})`,
+        onClick: () => {
+          state.ultraCategory = "ALL";
+          renderCategoryChips();
+          refreshCatalogGrid();
+        },
+      }),
+      ...cats.map((c) =>
+        el("button", {
+          type: "button",
+          class: `chip${state.ultraCategory === c.code ? " active" : ""}`,
+          text: c.title_vi,
+          onClick: () => {
+            state.ultraCategory = c.code;
+            renderCategoryChips();
+            refreshCatalogGrid();
+          },
+        })
+      ),
+    ];
+    clearAndAppend(chipRail, chips);
+  };
+
+  const refreshCatalogGrid = () => {
+    const q = state.ultraSearch.trim().toLowerCase();
+    const filtered = allItems.filter((it) => {
+      if (state.ultraCategory !== "ALL" && it.category !== state.ultraCategory) return false;
+      if (!q) return true;
+      const hay = `#${it.number} ${it.category} ${it.title_vi} ${it.title_en} ${it.exec_kind} ${it.target}`.toLowerCase();
+      return hay.includes(q);
+    });
+    countBadge.textContent = `Hiển thị ${filtered.length} / ${allItems.length}`;
+    const cards = filtered.slice(0, 200).map((it) =>
+      el(
+        "article",
+        { class: "feature-card" },
+        el(
+          "div",
+          { class: "stack-sm" },
+          el(
+            "div",
+            { class: "row-between" },
+            el("span", { class: "badge role-pill role-pill-user", text: `#${it.number} • Nhóm ${it.category}` }),
+            el("span", { class: "badge", text: it.exec_kind })
+          ),
+          el("strong", { text: it.title_vi }),
+          el("div", { class: "muted small-text", text: it.title_en })
+        ),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm btn-primary w-full",
+          text: "Mở / Chạy",
+          onClick: () => launchUltraFeature(it),
+        })
+      )
+    );
+    clearAndAppend(gridWrap, cards.length ? cards : [buildEmptyState("Không tìm thấy tính năng khớp bộ lọc.")]);
+  };
+
+  renderCategoryChips();
+  refreshCatalogGrid();
+
+  clearAndAppend(
+    host,
+    el(
+      "div",
+      { class: "card stack-sm" },
+      el("div", { class: "row-between" }, el("h3", { class: "section-title", text: "200+ ULTRA Feature Hub (A–J)" }), countBadge),
+      el("p", { class: "muted small-text", text: "Đầy đủ 200 chức năng từ Master Prompt chia 10 nhóm (A–J), tối ưu lọc & chạy 1 chạm trên điện thoại." }),
+      searchIn,
+      chipRail
+    ),
+    gridWrap
+  );
+}
+
+// ==================== WEB DEV, DNS LOOKUP & SECURITY INSPECTOR ====================
 function formatXmlSafe(raw) {
   if (/<!\s*(DOCTYPE|ENTITY)\b/i.test(raw)) {
     throw new Error("Blocked unsafe DOCTYPE / ENTITY XML declaration.");
@@ -370,12 +563,80 @@ async function sha256HexClient(text) {
     .join("");
 }
 
+function b64EncodeUtf8(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = "";
+  bytes.forEach((b) => {
+    bin += String.fromCharCode(b);
+  });
+  return btoa(bin);
+}
+
+function b64DecodeUtf8(b64) {
+  const clean = b64.trim().replace(/-/g, "+").replace(/_/g, "/");
+  const padded = clean + "=".repeat((4 - (clean.length % 4)) % 4);
+  const bin = atob(padded);
+  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+
+function cleanTrackingParams(rawUrl) {
+  const parsed = new URL(rawUrl.trim());
+  const dropPrefixes = ["utm_", "fbclid", "gclid", "mc_cid", "mc_eid", "igshid", "si", "ref_src"];
+  for (const key of Array.from(parsed.searchParams.keys())) {
+    const lk = key.toLowerCase();
+    if (dropPrefixes.some((p) => lk === p || lk.startsWith(p))) {
+      parsed.searchParams.delete(key);
+    }
+  }
+  return parsed.toString();
+}
+
+function convertTimestampOffline(raw) {
+  const s = raw.trim();
+  if (!s) {
+    const now = Date.now();
+    return `Now UTC: ${new Date(now).toISOString()}\nEpoch (sec): ${Math.floor(now / 1000)}\nEpoch (ms): ${now}`;
+  }
+  if (/^-?\d+$/.test(s)) {
+    const n = Number(s);
+    const ms = Math.abs(n) < 10_000_000_000 ? n * 1000 : n;
+    return `ISO-8601: ${new Date(ms).toISOString()}\nLocal: ${new Date(ms).toLocaleString()}\nEpoch ms: ${ms}`;
+  }
+  const ms = Date.parse(s);
+  if (Number.isNaN(ms)) throw new Error("Không parse được timestamp hoặc chuỗi ngày ISO");
+  return `Epoch (sec): ${Math.floor(ms / 1000)}\nEpoch (ms): ${ms}\nISO-8601: ${new Date(ms).toISOString()}`;
+}
+
+function scorePasswordEntropyOffline(pwd) {
+  if (!pwd) throw new Error("Nhập mật khẩu cần đo Entropy");
+  let charset = 0;
+  if (/[a-z]/.test(pwd)) charset += 26;
+  if (/[A-Z]/.test(pwd)) charset += 26;
+  if (/[0-9]/.test(pwd)) charset += 10;
+  if (/[^a-zA-Z0-9]/.test(pwd)) charset += 32;
+  const bits = charset > 0 ? Math.round(pwd.length * Math.log2(charset) * 10) / 10 : 0;
+  const tier = bits >= 80 ? "RẤT MẠNH" : bits >= 60 ? "MẠNH" : bits >= 40 ? "TRUNG BÌNH" : "YẾU";
+  return `Length: ${pwd.length}\nCharset Pool: ${charset}\nEntropy: ${bits} bits\nRating: ${tier}`;
+}
+
+function diffJsonKeysOffline(rawA, rawB) {
+  const a = JSON.parse(rawA);
+  const b = JSON.parse(rawB);
+  const keysA = new Set(Object.keys(a));
+  const keysB = new Set(Object.keys(b));
+  const onlyA = [...keysA].filter((k) => !keysB.has(k));
+  const onlyB = [...keysB].filter((k) => !keysA.has(k));
+  const changed = [...keysA].filter((k) => keysB.has(k) && JSON.stringify(a[k]) !== JSON.stringify(b[k]));
+  return JSON.stringify({ only_in_primary: onlyA, only_in_secondary: onlyB, changed_keys: changed }, null, 2);
+}
+
 function renderWebDevSection() {
   const host = $("secWebDev");
   if (!host || host.dataset.rendered === "1") return;
   host.dataset.rendered = "1";
 
-  const inspectUrl = el("input", { type: "url", placeholder: "https://example.com (SSRF-safe public HTTPS target)" });
+  const inspectUrl = el("input", { id: "portalInspectUrlInput", type: "url", placeholder: "https://example.com (SSRF-safe public HTTPS target)" });
   const inspectResult = el("div", { class: "stack-sm" });
   const btnInspect = el("button", {
     type: "button",
@@ -421,12 +682,36 @@ function renderWebDevSection() {
     },
   });
 
+  // SSRF-Safe Public DNS Lookup
+  const dnsHostIn = el("input", { id: "portalDnsHostInput", type: "text", placeholder: "domain công khai (vd: github.com)" });
+  const dnsOut = el("pre", { class: "pre-box mono hidden" });
+  const btnDns = el("button", {
+    type: "button",
+    class: "btn btn-violet",
+    text: "Tra cứu DNS Công khai",
+    onClick: async () => {
+      try {
+        dnsOut.textContent = "Đang phân giải DNS (SSRF-Safe)...";
+        dnsOut.classList.remove("hidden");
+        const res = await apiFetch("/api/tools/dns-lookup", {
+          method: "POST",
+          body: JSON.stringify({ host: dnsHostIn.value.trim() }),
+        });
+        dnsOut.textContent = JSON.stringify(res, null, 2);
+      } catch (e) {
+        dnsOut.textContent = `BLOCKED / ERROR: ${e.message}`;
+        showToast(e.message, "error");
+      }
+    },
+  });
+
   // Offline Dev Utilities
-  const devIn = el("textarea", { rows: "5", class: "mono", placeholder: "Dán JSON, XML (không DOCTYPE), URL, JWT hoặc text để băm SHA-256..." });
+  const devIn = el("textarea", { id: "portalDevUtilInput", rows: "4", class: "mono", placeholder: "Dán JSON, XML (không DOCTYPE), URL, JWT, Base64, Timestamp hoặc mật khẩu..." });
+  const devSecIn = el("input", { id: "portalDevUtilSecInput", type: "text", class: "mono", placeholder: "Ô phụ: Regex pattern hoặc JSON B để Diff..." });
   const devOut = el("pre", { class: "pre-box mono" });
   const runUtil = (fn) => {
     try {
-      devOut.textContent = fn(devIn.value);
+      devOut.textContent = fn(devIn.value, devSecIn.value);
     } catch (e) {
       devOut.textContent = `ERROR: ${e.message}`;
       showToast(e.message, "error");
@@ -446,16 +731,44 @@ function renderWebDevSection() {
     el(
       "div",
       { class: "card stack-sm" },
-      el("h3", { class: "section-title", text: "Dev Utilities Offline (Client-Side, không gửi lên mạng)" }),
+      el("h3", { class: "section-title", text: "DNS Record Lookup (SSRF-Safe Public Probe)" }),
+      el("p", { class: "muted small-text", text: "Tra cứu A / AAAA / Reverse PTR của tên miền công khai (chặn tự động IP private, loopback, .local, .internal)." }),
+      el("div", { class: "row-wrap" }, dnsHostIn, btnDns),
+      dnsOut
+    ),
+    el(
+      "div",
+      { class: "card stack-sm" },
+      el("h3", { class: "section-title", text: "Dev Utilities Offline (100% Client-Side)" }),
       devIn,
+      devSecIn,
       el(
         "div",
         { class: "row-wrap" },
         el("button", { type: "button", class: "btn btn-sm btn-primary", text: "JSON Format", onClick: () => runUtil((v) => JSON.stringify(JSON.parse(v), null, 2)) }),
         el("button", { type: "button", class: "btn btn-sm", text: "JSON Minify", onClick: () => runUtil((v) => JSON.stringify(JSON.parse(v))) }),
-        el("button", { type: "button", class: "btn btn-sm", text: "XML Format (Safe)", onClick: () => runUtil(formatXmlSafe) }),
+        el("button", { type: "button", class: "btn btn-sm", text: "JSON Diff", onClick: () => runUtil((v, s) => diffJsonKeysOffline(v, s)) }),
+        el("button", { type: "button", class: "btn btn-sm", text: "XML Format", onClick: () => runUtil((v) => formatXmlSafe(v)) }),
+        el("button", { type: "button", class: "btn btn-sm", text: "Base64 Enc", onClick: () => runUtil((v) => b64EncodeUtf8(v)) }),
+        el("button", { type: "button", class: "btn btn-sm", text: "Base64 Dec", onClick: () => runUtil((v) => b64DecodeUtf8(v)) }),
         el("button", { type: "button", class: "btn btn-sm", text: "URL Encode", onClick: () => runUtil((v) => encodeURIComponent(v)) }),
         el("button", { type: "button", class: "btn btn-sm", text: "URL Decode", onClick: () => runUtil((v) => decodeURIComponent(v)) }),
+        el("button", { type: "button", class: "btn btn-sm btn-primary", text: "Clean Tracking URL", onClick: () => runUtil((v) => cleanTrackingParams(v)) }),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          text: "Regex Test",
+          onClick: () =>
+            runUtil((v, pat) => {
+              if (!pat.trim()) throw new Error("Nhập Regex vào ô phụ phía trên");
+              const re = new RegExp(pat, "g");
+              const matches = [...v.matchAll(re)].map((m) => m[0]);
+              return `Matches (${matches.length}):\n${JSON.stringify(matches, null, 2)}`;
+            }),
+        }),
+        el("button", { type: "button", class: "btn btn-sm", text: "Timestamp ↔ ISO", onClick: () => runUtil((v) => convertTimestampOffline(v)) }),
+        el("button", { type: "button", class: "btn btn-sm", text: "Entropy", onClick: () => runUtil((v) => scorePasswordEntropyOffline(v)) }),
+        el("button", { type: "button", class: "btn btn-sm", text: "UUIDv4", onClick: () => runUtil(() => crypto.randomUUID()) }),
         el("button", { type: "button", class: "btn btn-sm btn-violet", text: "Decode JWT", onClick: () => runUtil((v) => JSON.stringify(decodeJwtToken(v), null, 2)) }),
         el("button", {
           type: "button",
@@ -985,11 +1298,21 @@ function renderLoadTesterSection() {
   );
 }
 
-// ==================== AUTH 401 & HOST DIAGNOSTICS ====================
+// ==================== AUTH 401, TERMUX HANDOFF & HOST DIAGNOSTICS ====================
+function encodeBridgePayload(action, target, summary) {
+  const payload = JSON.stringify({
+    action,
+    ts: Date.now(),
+    target: String(target || "").slice(0, 140),
+    summary: String(summary || "").slice(0, 220),
+  });
+  return b64EncodeUtf8(payload).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
 async function renderDiagnosticsSection() {
   const host = $("secDiag");
   if (!host) return;
-  clearAndAppend(host, el("div", { class: "card muted", text: "Đang chẩn đoán Auth 401 & Host..." }));
+  clearAndAppend(host, el("div", { class: "card muted", text: "Đang chẩn đoán Auth 401, Termux Bridge & Host..." }));
   const diag = await apiFetch("/api/diagnostics/auth", { skipAuthHandler: true }).catch((e) => ({ error: e.message }));
   const metrics = await apiFetch("/api/system/host-metrics", { skipAuthHandler: true }).catch((e) => ({ error: e.message, status: e.status }));
 
@@ -1005,8 +1328,68 @@ async function renderDiagnosticsSection() {
     }
   }
 
+  const termuxCmdIn = el("input", {
+    type: "text",
+    class: "mono",
+    value: state.pendingTermuxCmd || "vuz doctor --json",
+    placeholder: "Lệnh Termux / Vuz CLI...",
+  });
+  const presets = [
+    ["Doctor JSON", "vuz doctor --json"],
+    ["Diag", "vuz --diag"],
+    ["AI Kit Status", "vuz --kit-status"],
+    ["Termux-X11", "vuz --x11-status"],
+    ["Start Local Server", "cd ~/VuzTool-v2.1/vuz-backend && python3 vuz_server.py --host 127.0.0.1 --port 8787"],
+  ];
+  const presetRail = el(
+    "div",
+    { class: "chip-rail" },
+    ...presets.map(([lbl, cmd]) =>
+      el("button", {
+        type: "button",
+        class: "chip",
+        text: lbl,
+        onClick: () => {
+          termuxCmdIn.value = cmd;
+          state.pendingTermuxCmd = cmd;
+        },
+      })
+    )
+  );
+  const deepLinkUrl = () => `vuztool://bridge?payload=${encodeBridgePayload("open_ultra_hub", termuxCmdIn.value.trim(), "Handoff from Vuz Local Web Portal")}`;
+  const btnCopyCmd = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-primary",
+    text: "Sao chép lệnh",
+    onClick: async () => {
+      try {
+        await navigator.clipboard.writeText(termuxCmdIn.value);
+        showToast("Đã sao chép lệnh Termux!", "ok");
+      } catch {
+        showToast("Hãy chọn và copy trực tiếp ô lệnh phía trên", "info");
+      }
+    },
+  });
+  const btnAndroidBridge = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-violet",
+    text: "Mở Android Bridge (Deep Link)",
+    onClick: () => {
+      window.location.href = deepLinkUrl();
+    },
+  });
+
   clearAndAppend(
     host,
+    el(
+      "div",
+      { class: "card stack-sm" },
+      el("h3", { class: "section-title", text: "Termux Bridge Mobile Handoff & Deep Link" }),
+      el("p", { class: "muted small-text", text: "Chọn nhanh lệnh Termux/Server để chạy hoặc đẩy Deep Link về APK Vz Tool trên điện thoại." }),
+      presetRail,
+      termuxCmdIn,
+      el("div", { class: "row-wrap" }, btnCopyCmd, btnAndroidBridge)
+    ),
     el(
       "div",
       { class: "card stack-sm" },
@@ -1092,7 +1475,10 @@ if ($("btnToggleSidebar")) {
 }
 
 if ($("portalQuickSearch")) {
-  $("portalQuickSearch").addEventListener("input", () => renderSidebarAndNav());
+  $("portalQuickSearch").addEventListener("input", () => {
+    renderQuickChips();
+    renderSidebarAndNav();
+  });
 }
 
 $("btnUnlockLocal").addEventListener("click", async () => {

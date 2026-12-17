@@ -11,10 +11,10 @@
     <div class="brand">
       <span id="brandLogo" class="brand-logo"></span>
       <span>VUZ TOOL</span>
-      <span id="versionBadge" class="badge">v1.1.1 ULTRA</span>
+      <span id="versionBadge" class="badge badge-ok">v1.1.1 ULTRA</span>
     </div>
     <nav class="nav">
-      <a class="nav-link" href="/portal">User Portal</a>
+      <a class="nav-link" href="/portal">User Workspace</a>
       <a class="nav-link btn-violet" href="/admin">Admin Center</a>
       <button id="btnReduceMotion" type="button" class="btn btn-sm">Motion: Full</button>
       <button id="btnTheme" type="button" class="btn btn-sm">Sáng</button>
@@ -29,39 +29,72 @@
 
     <section id="localUnlockCard" class="card banner-warn stack-sm hidden">
       <h2 class="section-title">Mở khóa Local Server (127.0.0.1)</h2>
-      <p class="muted small-text">vuz_server.py yêu cầu X-Vuz-Session-Token hiển thị trên terminal.</p>
+      <p class="muted small-text">vuz_server.py yêu cầu X-Vuz-Session-Token hiển thị trên terminal để tạo cookie phiên cục bộ an toàn.</p>
       <div class="row-wrap">
         <input id="inLocalToken" type="password" class="inline-input" autocomplete="off" placeholder="X-Vuz-Session-Token" />
         <button id="btnUnlockLocal" type="button" class="btn btn-primary">Mở khóa</button>
       </div>
     </section>
 
-    <section class="card card-accent">
+    <section class="card card-accent stack-sm">
       <div class="row-between">
         <div>
-          <h1 class="hero-title">Vuz Tool Unified Control &amp; Direct APK Hub</h1>
-          <p class="muted">Native Android APK • Termux + Termux:X11 Desktop • Ed25519 Offline Licensing • .vuzpkg Store</p>
+          <h1 class="hero-title">Vuz Tool Unified Local Control &amp; APK Hub</h1>
+          <p class="muted small-text">Tách biệt hoàn toàn Không gian Người dùng &amp; Trung tâm Quản trị • Tối ưu cho điện thoại • 200+ ULTRA Modules • Ed25519 Offline Licensing</p>
         </div>
-        <div class="row-wrap">
-          <a href="/portal" class="btn btn-primary">Mở User Portal</a>
-          <a href="/admin" class="btn btn-violet">Mở Web Admin</a>
-        </div>
+        <span id="catalogCountBadge" class="badge role-pill role-pill-user">200+ MODULES READY</span>
       </div>
     </section>
 
-    <section class="grid" id="healthCards">
+    <section class="split-hub-grid" aria-label="Role-based entry workspaces">
+      <article class="split-role-card split-role-card-user">
+        <div class="stack-sm">
+          <div class="row-between">
+            <h2 class="section-title">1. User Workspace (/portal)</h2>
+            <span class="badge role-pill role-pill-user">NGƯỜI DÙNG</span>
+          </div>
+          <p class="muted small-text">Không gian tác nghiệp hằng ngày cho thành viên trên điện thoại &amp; máy tính:</p>
+          <ul class="step-list small-text">
+            <li><strong>200+ ULTRA Lab Explorer</strong>: Lọc 10 nhóm A–J, chạy công cụ ngay hoặc sao chép lệnh Termux.</li>
+            <li><strong>Web Sec &amp; DNS Lookup</strong>: Kiểm tra HSTS/CSP/TLS, tra cứu DNS công khai chống SSRF.</li>
+            <li><strong>Dev Utilities Offline</strong>: JSON/XML, Base64, Regex, Timestamp, Password Entropy, JWT, SHA-256, QR SVG.</li>
+            <li><strong>Links, Watchtower &amp; Load Test</strong>: Quản lý link, RSS Watchtower, Load Test giới hạn + Termux Bridge.</li>
+          </ul>
+        </div>
+        <a href="/portal" class="btn btn-primary w-full">Mở User Workspace (/portal)</a>
+      </article>
+
+      <article class="split-role-card split-role-card-admin">
+        <div class="stack-sm">
+          <div class="row-between">
+            <h2 class="section-title">2. Private Admin Center (/admin)</h2>
+            <span class="badge role-pill role-pill-admin">QUẢN TRỊ VIÊN</span>
+          </div>
+          <p class="muted small-text">Bảng điều khiển tách biệt dành riêng cho Admin &amp; Super Admin (2FA + RBAC):</p>
+          <ul class="step-list small-text">
+            <li><strong>RBAC &amp; Duyệt Thanh toán</strong>: Cấp Delegated Admin, duyệt VietQR/Momo, cấp/reset 2-Device License.</li>
+            <li><strong>Remote Config &amp; OTA</strong>: Ký số Ed25519 cấu hình từ xa, Feature Flags Kill Switch, phát hành OTA v1.1.1.</li>
+            <li><strong>Server &amp; Port Diagnostics</strong>: Giám sát cổng 8787/5900/11434/20128, SQLite DB, nhật ký lỗi WARN/ALERT.</li>
+            <li><strong>Audit Chain &amp; Backup</strong>: Kiểm tra toàn vẹn Hash Chain, khôi phục JSON &amp; xuất Security Report.</li>
+          </ul>
+        </div>
+        <a href="/admin" class="btn btn-violet w-full">Mở Private Admin (/admin)</a>
+      </article>
+    </section>
+
+    <section class="kpi-grid" id="healthCards">
       <div class="card">
-        <div class="muted">Server Status</div>
+        <div class="muted small-text">Server Status</div>
         <div class="stat-num" id="stStatus">...</div>
-        <div class="mono muted" id="stUptime">Checking /api/health</div>
+        <div class="mono muted small-text" id="stUptime">Checking /api/health</div>
       </div>
       <div class="card">
-        <div class="muted">Ed25519 License Key</div>
+        <div class="muted small-text">Ed25519 License Key</div>
         <span class="badge badge-ok">ACTIVE</span>
         <div class="mono small-text" id="stPubKey">...</div>
       </div>
       <div class="card">
-        <div class="muted">Registered Accounts</div>
+        <div class="muted small-text">Registered Accounts</div>
         <div class="stat-num" id="stUsers">0</div>
         <div class="muted small-text" id="stSa">Super Admin check...</div>
       </div>

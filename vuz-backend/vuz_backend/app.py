@@ -39,10 +39,13 @@ from .security import (
     verify_totp,
 )
 from .termux_bridge import TermuxJobManager, inspect_termux_doctor
+from .catalog_200 import CATEGORIES as ULTRA_CATEGORIES, filter_ultra_200_catalog
 from .ultra_modules import (
     check_public_link,
+    collect_admin_server_diagnostics,
     collect_host_metrics,
     diagnose_auth_request,
+    dns_lookup_public,
     fetch_public_rss_feed,
     inspect_web_target,
     validate_public_http_url,
@@ -814,6 +817,20 @@ class VuzBackendApp:
                 rows = [dict(r) for r in conn.execute("SELECT * FROM campaigns WHERE is_active=1").fetchall()]
             return self._json_resp(200, {"ok": True, "campaigns": rows})
 
+        if path == "/api/catalog/ultra200" and method == "GET":
+            cat = (query.get("category", [""])[0] or "").strip().upper() or None
+            q_str = (query.get("q", [""])[0] or "").strip()
+            items = filter_ultra_200_catalog(cat, q_str)
+            return self._json_resp(
+                200,
+                {
+                    "ok": True,
+                    "total": len(items),
+                    "categories": ULTRA_CATEGORIES,
+                    "items": items,
+                },
+            )
+
         # ---- Auth & Security Endpoints ----
         if path == "/api/auth/register" and method == "POST":
             if not self.limiter.allow(f"reg:{client_ip}", max_requests=10, window_seconds=60):
@@ -1297,6 +1314,17 @@ class VuzBackendApp:
             self.db.audit(actor["username"], "tools.web_inspect", target_url[:140], f"grade={res['grade']},score={res['score']}", "INFO")
             return self._json_resp(200, res)
 
+        if path == "/api/tools/dns-lookup" and method == "POST":
+            if not self.limiter.allow(f"dns_lookup:{actor['user_id']}", max_requests=30, window_seconds=60):
+                raise HttpError(429, "Too many DNS lookup requests", "RATE_LIMITED")
+            data = self._parse_json(body)
+            host_q = str(data.get("host", "")).strip()[:255]
+            res = dns_lookup_public(host_q)
+            if not res.get("ok"):
+                raise HttpError(400, str(res.get("error", "DNS lookup failed")), str(res.get("code", "DNS_ERROR")))
+            self.db.audit(actor["username"], "tools.dns_lookup", host_q[:140], f"ipv4={len(res.get('ipv4', []))}", "INFO")
+            return self._json_resp(200, res)
+
         if path == "/api/links/export" and method == "GET":
             fmt = (query.get("format", ["json"])[0] or "json").strip().lower()
             with self.db.connect() as conn:
@@ -1694,6 +1722,16 @@ class VuzBackendApp:
                         "emergency_reason": self.db.get_flag("emergency_lock_reason", "")["value"],
                     }
                 return self._json_resp(200, {"ok": True, "stats": stats, "setup": setup_status})
+
+            if path == "/api/admin/server-diagnostics" and method == "GET":
+                self._require_perm(actor, "monitoring.view")
+                diag = collect_admin_server_diagnostics(
+                    self.db,
+                    self.termux_jobs,
+                    self.data_dir,
+                    server_started_at_ms=int(self.started_at * 1000),
+                )
+                return self._json_resp(200, diag)
 
             if path == "/api/admin/metrics/ai-health" and method == "GET":
                 self._require_perm(actor, "monitoring.view")

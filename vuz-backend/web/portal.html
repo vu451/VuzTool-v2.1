@@ -6,12 +6,13 @@
   <title>Vuz Tool — User Portal &amp; ULTRA Lab</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
-<body>
+<body class="portal-theme">
   <header class="topbar">
     <div class="brand">
       <span id="brandLogo" class="brand-logo"></span>
       <span>VUZ USER PORTAL</span>
-      <span class="badge badge-accent">ULTRA v1.1.1</span>
+      <span class="badge role-pill role-pill-user">USER WORKSPACE</span>
+      <span class="badge badge-accent">v1.1.1 ULTRA</span>
     </div>
     <nav class="nav">
       <a class="nav-link" href="/">Trang chủ</a>
@@ -65,10 +66,11 @@
       </aside>
 
       <div class="workspace-main">
-        <div class="card workspace-toolbar">
-          <input id="portalQuickSearch" class="global-search-input" type="search" placeholder="Tìm nhanh module hoặc công cụ (Web Inspector, JSON, JWT, Watchtower, Load Test)..." />
-          <div id="portalFavChips" class="row-wrap"></div>
-          <div id="portalRecentChips" class="row-wrap"></div>
+        <div class="card workspace-toolbar stack-sm">
+          <input id="portalQuickSearch" class="global-search-input" type="search" placeholder="Tìm nhanh module 200+ hoặc công cụ (DNS, QR, Base64, Regex, Watchtower, Termux)..." />
+          <div id="portalSectionChips" class="chip-rail"></div>
+          <div id="portalFavChips" class="chip-rail"></div>
+          <div id="portalRecentChips" class="chip-rail"></div>
         </div>
 
         <div id="secOverview" class="stack-md portal-section">
@@ -115,6 +117,7 @@
           </div>
         </div>
 
+        <div id="secCatalog200" class="stack-md portal-section hidden"></div>
         <div id="secWebDev" class="stack-md portal-section hidden"></div>
         <div id="secLinksKeys" class="stack-md portal-section hidden"></div>
         <div id="secWatchtower" class="stack-md portal-section hidden"></div>

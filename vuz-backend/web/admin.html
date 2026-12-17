@@ -6,11 +6,12 @@
   <title>Vuz Tool — Web Admin Center</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
-<body>
+<body class="admin-theme">
   <header class="topbar">
     <div class="brand">
       <span id="brandLogo" class="brand-logo"></span>
       <span id="brandText">VZ TOOL WEB ADMIN</span>
+      <span class="badge role-pill role-pill-admin">PRIVATE ADMIN</span>
       <span id="roleBadge" class="badge badge-alert">AUTH</span>
     </div>
     <nav class="nav">
@@ -56,9 +57,9 @@
         <nav id="desktopTabs" class="sidebar-nav" role="tablist"></nav>
       </aside>
       <div class="workspace-main">
-        <div class="card workspace-toolbar">
+        <div class="card workspace-toolbar stack-sm">
           <input id="adminQuickSearch" class="global-search-input" type="search" placeholder="Tìm nhanh tab hoặc chức năng (2FA, OTA, Backup, Preset, Emergency Lock)..." />
-          <div id="adminJumpChips" class="row-wrap"></div>
+          <div id="adminJumpChips" class="chip-rail"></div>
         </div>
         <div id="tabOutlet"></div>
       </div>

@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.config.FeatureGate
 import com.example.data.local.AppMode
 import com.example.data.local.PluginEntity
+import com.example.data.local.SystemSettingsState
 import com.example.data.local.ToolConfigEntity
 import com.example.data.local.ToolHistoryEntity
 import com.example.data.local.WebWatchEntity
@@ -33,7 +34,7 @@ import com.example.ui.ToolRunUiState
 import com.example.ui.components.*
 import com.example.ui.theme.*
 
-private enum class ToolCenterTab { TOOLS, WEB_WATCH, WORKFLOWS, PLUGINS, HISTORY, PERMISSIONS }
+private enum class ToolCenterTab { TOOLS, ULTRA_200, WEB_WATCH, WORKFLOWS, PLUGINS, HISTORY, PERMISSIONS }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,8 +88,20 @@ fun ToolCenterScreen(
   onDeleteWebWatch: (String) -> Unit = {},
   onNavigateLicenses: () -> Unit = {},
   onShowBanner: (String) -> Unit = {},
+  settings: SystemSettingsState = SystemSettingsState(),
+  initialTabUltraLab: Boolean = false,
+  onConsumeInitialUltraLab: () -> Unit = {},
+  onOpenStudioTab: (StudioTab) -> Unit = {},
 ) {
-  var subTab by remember { mutableStateOf(if (initialTabWebWatch) ToolCenterTab.WEB_WATCH else ToolCenterTab.TOOLS) }
+  var subTab by remember {
+    mutableStateOf(
+      when {
+        initialTabUltraLab -> ToolCenterTab.ULTRA_200
+        initialTabWebWatch -> ToolCenterTab.WEB_WATCH
+        else -> ToolCenterTab.TOOLS
+      }
+    )
+  }
   var searchQuery by remember { mutableStateOf("") }
   var selectedCategory by remember { mutableStateOf<ToolCategory?>(null) }
   var onlyFavorites by remember { mutableStateOf(false) }
@@ -97,7 +110,7 @@ fun ToolCenterScreen(
   var proLockPromptTool by remember { mutableStateOf<ToolDefinition?>(null) }
 
   LaunchedEffect(appMode) {
-    if (appMode == AppMode.NORMAL && subTab !in setOf(ToolCenterTab.TOOLS, ToolCenterTab.WEB_WATCH)) {
+    if (appMode == AppMode.NORMAL && subTab !in setOf(ToolCenterTab.TOOLS, ToolCenterTab.ULTRA_200, ToolCenterTab.WEB_WATCH)) {
       subTab = ToolCenterTab.TOOLS
     }
   }
@@ -106,6 +119,13 @@ fun ToolCenterScreen(
     if (initialTabWebWatch) {
       subTab = ToolCenterTab.WEB_WATCH
       onConsumeInitialWebWatch()
+    }
+  }
+
+  LaunchedEffect(initialTabUltraLab) {
+    if (initialTabUltraLab) {
+      subTab = ToolCenterTab.ULTRA_200
+      onConsumeInitialUltraLab()
     }
   }
 
@@ -162,6 +182,7 @@ fun ToolCenterScreen(
     if (appMode == AppMode.DEVELOPER) {
       val tabs = listOf(
         ToolCenterTab.TOOLS to VuzStrings.t(language, "$totalTools Công cụ", "$totalTools Tools"),
+        ToolCenterTab.ULTRA_200 to "200+ ULTRA",
         ToolCenterTab.WEB_WATCH to VuzStrings.t(language, "Web Watch", "Web Watch"),
         ToolCenterTab.WORKFLOWS to VuzStrings.t(language, "Workflows", "Workflows"),
         ToolCenterTab.PLUGINS to VuzStrings.t(language, "Plugins", "Plugins"),
@@ -182,6 +203,7 @@ fun ToolCenterScreen(
     } else {
       val tabs = listOf(
         ToolCenterTab.TOOLS to VuzStrings.t(language, "$totalTools Công cụ", "$totalTools Tools"),
+        ToolCenterTab.ULTRA_200 to "200+ ULTRA",
         ToolCenterTab.WEB_WATCH to VuzStrings.t(language, "Săn Sale / Giá", "Web Watch"),
       )
       SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -190,7 +212,7 @@ fun ToolCenterScreen(
             selected = subTab == item,
             onClick = { subTab = item },
             shape = SegmentedButtonDefaults.itemShape(index = idx, count = tabs.size),
-            label = { Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium) },
+            label = { Text(label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
             modifier = Modifier.testTag("tool_tab_${item.name.lowercase()}"),
           )
         }
@@ -382,6 +404,26 @@ fun ToolCenterScreen(
             }
           }
         }
+      }
+
+      ToolCenterTab.ULTRA_200 -> LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(bottom = 24.dp),
+      ) {
+        ultraLabItems(
+          language = language,
+          settings = settings,
+          initialSection = UltraSection.CATALOG_200,
+          onOpenTool = { tool ->
+            if (tool.minTier != PlanType.FREE && !isProUser) {
+              proLockPromptTool = tool
+            } else {
+              onClearResult()
+              activeTool = tool
+            }
+          },
+          onOpenStudioTab = onOpenStudioTab,
+        )
       }
 
       ToolCenterTab.WEB_WATCH -> WebWatchPanel(

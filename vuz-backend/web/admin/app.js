@@ -232,11 +232,20 @@ async function renderActiveTab(showLoader = true) {
 }
 
 // ==================== OVERVIEW TAB ====================
+function triggerTextDownload(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = el("a", { href: url, download: filename });
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 async function renderOverview(container) {
-  const [ov, aiHealth, hostMetrics] = await Promise.all([
+  const [ov, aiHealth, hostMetrics, srvDiag] = await Promise.all([
     apiFetch("/api/admin/overview"),
     apiFetch("/api/admin/metrics/ai-health").catch(() => null),
     apiFetch("/api/system/host-metrics").catch(() => null),
+    apiFetch("/api/admin/server-diagnostics").catch(() => null),
   ]);
   const s = ov.stats || {};
   const kpis = [
@@ -523,6 +532,106 @@ async function renderOverview(container) {
     diagOut
   );
 
+  const sd = srvDiag || {};
+  const portBadges = Array.isArray(sd.ports)
+    ? sd.ports.map((p) =>
+        el("span", {
+          class: `badge ${p.listening ? "badge-ok" : ""}`,
+          text: `:${p.port} ${p.service} • ${p.listening ? "LISTENING" : "IDLE"}`,
+        })
+      )
+    : [];
+  const tableBadges = sd.table_counts
+    ? Object.entries(sd.table_counts).map(([tbl, cnt]) =>
+        el("span", { class: "badge", text: `${tbl}: ${cnt}` })
+      )
+    : [];
+  const recentErrNodes = Array.isArray(sd.recent_errors) && sd.recent_errors.length
+    ? sd.recent_errors.slice(0, 12).map((er) =>
+        el(
+          "div",
+          { class: "item-card row-between" },
+          el(
+            "div",
+            {},
+            el("strong", { class: "mono small-text", text: `${er.action} • ${er.actor || "system"}` }),
+            el("div", { class: "muted small-text", text: `${er.target || ""} ${er.details ? `— ${er.details}` : ""}` })
+          ),
+          el("span", {
+            class: `badge ${er.severity === "ALERT" ? "badge-alert" : "badge-warn"}`,
+            text: er.severity || "WARN",
+          })
+        )
+      )
+    : [el("div", { class: "muted small-text", text: t("noErrorsFound") })];
+
+  const buildReportPayload = () => ({
+    generated_at_iso: new Date().toISOString(),
+    actor: state.user?.username || "admin",
+    role: state.user?.role || "admin",
+    overview_stats: s,
+    setup_checks: setupInfo,
+    server_diagnostics: sd,
+    ai_health: aiHealth,
+  });
+
+  const btnExportRepJson = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-primary",
+    text: t("exportReportJsonBtn"),
+    onClick: () => {
+      const payload = buildReportPayload();
+      triggerTextDownload("vuz_admin_security_report.json", JSON.stringify(payload, null, 2), "application/json");
+      showToast("Exported Security Report JSON", "ok");
+    },
+  });
+  const btnExportRepMd = el("button", {
+    type: "button",
+    class: "btn btn-sm btn-violet",
+    text: t("exportReportMdBtn"),
+    onClick: () => {
+      const payload = buildReportPayload();
+      const portsMd = (sd.ports || []).map((p) => `- :${p.port} (${p.service}): ${p.listening ? "LISTENING" : "IDLE"}`).join("\n");
+      const errsMd = (sd.recent_errors || []).slice(0, 12).map((e) => `- [${e.severity}] ${e.action} (${e.actor}) -> ${e.target}: ${e.details}`).join("\n") || "- None";
+      const md = [
+        "# Vuz Tool Admin Security & Server Diagnostics Report",
+        `- Generated: ${payload.generated_at_iso}`,
+        `- Operator: ${payload.actor} (${payload.role})`,
+        `- Users: ${s.users ?? 0} | Active Pro: ${s.active_licenses ?? 0} | Alerts: ${s.alerts ?? 0}`,
+        `- DB Size: ${sd.db_size_kb ?? 0} KB | Uptime: ${sd.uptime_sec ?? 0}s`,
+        "",
+        "## Local Service Ports",
+        portsMd || "- Unavailable",
+        "",
+        "## Recent WARN / ALERT Events",
+        errsMd,
+      ].join("\n");
+      triggerTextDownload("vuz_admin_security_report.md", md, "text/markdown");
+      showToast("Exported Security Report Markdown", "ok");
+    },
+  });
+
+  const serverDiagCard = srvDiag
+    ? el(
+        "div",
+        { class: "card stack-sm", id: "serverDiagCard" },
+        el(
+          "div",
+          { class: "row-between" },
+          el("h3", { class: "section-title", text: t("serverDiagTitle") }),
+          el("span", { class: "badge badge-ok", text: `DB ${sd.db_size_kb ?? 0} KB • Up ${sd.uptime_sec ?? 0}s` })
+        ),
+        el("p", { class: "muted small-text", text: t("serverDiagDesc") }),
+        el("div", { class: "muted small-text strong", text: t("portsMonitorTitle") }),
+        el("div", { class: "row-wrap" }, ...portBadges),
+        el("div", { class: "muted small-text strong", text: t("tableCountsTitle") }),
+        el("div", { class: "row-wrap" }, ...tableBadges),
+        el("div", { class: "muted small-text strong", text: t("errorStreamTitle") }),
+        el("div", { class: "stack-sm" }, ...recentErrNodes),
+        el("div", { class: "row-wrap" }, btnExportRepJson, btnExportRepMd)
+      )
+    : el("div", { class: "hidden" });
+
   syncEmergencyBanner(setupInfo);
   const emergLocked = Boolean(setupInfo.emergency_locked);
   const emergReasonIn = el("input", {
@@ -572,6 +681,7 @@ async function renderOverview(container) {
       el("div", { class: "kpi-grid" }, ...kpiCards),
       emergencyCard,
       firstSetupCard,
+      serverDiagCard,
       hostAndDiagCard,
       aiCard,
       el("div", { class: "card" }, el("h3", { class: "section-title", text: t("telemetryChart") }), chartSvg),

@@ -436,6 +436,52 @@ class UltraModulesBackendTests(unittest.TestCase):
         _, _, cfg_after = self._call("GET", "/api/admin/config?env=production", headers=sa_hdr)
         self.assertEqual(cfg_after["config"]["free_ai_daily_quota"], 20)
 
+    def test_ultra200_catalog_dns_ssrf_and_admin_server_diagnostics(self) -> None:
+        # 1. Full 200+ catalog + category & keyword filtering
+        st_cat, _, cat = self._call("GET", "/api/catalog/ultra200")
+        self.assertEqual(st_cat, 200)
+        self.assertEqual(cat["total"], 200)
+        self.assertEqual(len(cat["categories"]), 10)
+        self.assertEqual(len(cat["items"]), 200)
+
+        st_e, _, cat_e = self._call("GET", "/api/catalog/ultra200?category=E")
+        self.assertEqual(st_e, 200)
+        self.assertEqual(cat_e["total"], 20)
+        self.assertTrue(all(it["category"] == "E" for it in cat_e["items"]))
+
+        st_q, _, cat_q = self._call("GET", "/api/catalog/ultra200?q=DNS")
+        self.assertEqual(st_q, 200)
+        self.assertGreaterEqual(cat_q["total"], 1)
+
+        # 2. SSRF protection on DNS Lookup blocks private/loopback/internal hostnames
+        for blocked_host in ("127.0.0.1", "localhost", "metadata.internal", "printer.local", "192.168.1.1"):
+            st_dns, _, dns_err = self._call(
+                "POST",
+                "/api/tools/dns-lookup",
+                {"host": blocked_host},
+                headers=self.auth_hdrs,
+            )
+            self.assertEqual(st_dns, 400, f"Expected 400 for {blocked_host}: {dns_err}")
+
+        # 3. Admin Server Diagnostics requires Admin role + monitoring.view
+        st_usr, _, _ = self._call("GET", "/api/admin/server-diagnostics", headers=self.auth_hdrs)
+        self.assertEqual(st_usr, 403)
+
+        _, _, sa_login = self._call(
+            "POST",
+            "/api/auth/login",
+            {"username": "vuz_root", "password": "SuperAdmin#2026", "device_id": "ADM-DIAG"},
+        )
+        sa_hdr = {"Authorization": f"Bearer {sa_login['access_token']}"}
+        st_adm, _, diag = self._call("GET", "/api/admin/server-diagnostics", headers=sa_hdr)
+        self.assertEqual(st_adm, 200, diag)
+        self.assertTrue(diag["ok"])
+        self.assertIn("ports", diag)
+        self.assertTrue(any(p["port"] == 8787 for p in diag["ports"]))
+        self.assertIn("table_counts", diag)
+        self.assertIn("users", diag["table_counts"])
+        self.assertIn("recent_errors", diag)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,8 +1,13 @@
 package com.example
 
+import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import com.example.tools.PrivilegeAndTermuxBridge
+import com.example.tools.TermuxBridgeDispatchMode
+import com.example.tools.TermuxCommandResultReceiver
 import com.example.tools.ToolDefinitions
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -11,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import java.util.Base64
 
 @RunWith(RobolectricTestRunner::class)
@@ -42,6 +48,11 @@ class TermuxBridgeAndNetworkDiagTest {
     val parsed = PrivilegeAndTermuxBridge.parseBridgeDeepLink(Uri.parse("vuztool://bridge?payload=$b64Valid"))
     assertEquals("termux_diagnostics: OK", parsed)
 
+    val ultraJson = """{"action":"open_ultra_hub","ts":$now,"target":"dns_lookup","summary":"Ready"}"""
+    val b64Ultra = Base64.getUrlEncoder().withoutPadding().encodeToString(ultraJson.toByteArray())
+    val parsedUltra = PrivilegeAndTermuxBridge.parseBridgeDeepLink(Uri.parse("vuztool://bridge?payload=$b64Ultra"))
+    assertTrue(parsedUltra?.contains("open_ultra_hub") == true)
+
     // Stale timestamp (> 24h) rejected
     val staleTs = now - 100_000_000L
     val staleJson = """{"action":"diag","ts":$staleTs}"""
@@ -54,6 +65,53 @@ class TermuxBridgeAndNetworkDiagTest {
 
     // Wrong host/scheme rejected
     assertNull(PrivilegeAndTermuxBridge.parseBridgeDeepLink(Uri.parse("https://bridge?payload=$b64Valid")))
+  }
+
+  @Test
+  fun termuxCommandResultReceiver_extractsBothBundleAndTopLevelExtras() {
+    val bundleIntent = Intent().apply {
+      putExtra(
+        "result",
+        Bundle().apply {
+          putString("stdout", "bundle-ok")
+          putString("stderr", "")
+          putInt("exitCode", 0)
+          putInt("err", 0)
+        },
+      )
+    }
+    val fromBundle = TermuxCommandResultReceiver.extractResult(bundleIntent)
+    assertEquals("bundle-ok", fromBundle.stdout)
+    assertEquals(0, fromBundle.exitCode)
+    assertEquals(0, fromBundle.errCode)
+
+    val directIntent = Intent().apply {
+      putExtra("stdout", "direct-ok")
+      putExtra("stderr", "warn-line")
+      putExtra("exitCode", 2)
+      putExtra("err", 1)
+      putExtra("errmsg", "perm denied")
+    }
+    val fromDirect = TermuxCommandResultReceiver.extractResult(directIntent)
+    assertEquals("direct-ok", fromDirect.stdout)
+    assertEquals("warn-line", fromDirect.stderr)
+    assertEquals(2, fromDirect.exitCode)
+    assertEquals(1, fromDirect.errCode)
+    assertEquals("perm denied", fromDirect.errMsg)
+  }
+
+  @Test
+  fun executeTermuxCommand_localSseOnlyRequiresTokenAndGivesGuidance() = runBlocking {
+    val res = PrivilegeAndTermuxBridge.executeTermuxCommand(
+      context = RuntimeEnvironment.getApplication(),
+      command = "vuz doctor --json",
+      localServerUrl = "http://127.0.0.1:8787",
+      localSessionToken = "",
+      preferredChannel = TermuxBridgeDispatchMode.LOCAL_SSE_ONLY,
+    )
+    assertFalse(res.running)
+    assertEquals(1, res.exitCode)
+    assertTrue(res.stderr.contains("X-Vuz-Session-Token") || res.statusMessage.contains("Token"))
   }
 
   @Test

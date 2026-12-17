@@ -141,10 +141,14 @@ async function loadHub() {
       }
     }
 
-    const [stableOta, betaOta] = await Promise.all([
+    const [stableOta, betaOta, ultraCat] = await Promise.all([
       apiFetch("/api/ota/latest?channel=Stable", { skipLocalHandler: true }).catch(() => null),
       apiFetch("/api/ota/latest?channel=Beta", { skipLocalHandler: true }).catch(() => null),
+      apiFetch("/api/catalog/ultra200", { skipLocalHandler: true }).catch(() => null),
     ]);
+    if (ultraCat && typeof ultraCat.total === "number" && $("catalogCountBadge")) {
+      $("catalogCountBadge").textContent = `${ultraCat.total} MODULES READY`;
+    }
     clearAndAppend($("otaPrimaryCard"), buildStableDownloadCard(stableOta && stableOta.release));
     const betaRel = betaOta && betaOta.release;
     $("otaOtherChannels").textContent = betaRel && !betaRel.is_paused
