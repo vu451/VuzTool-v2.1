@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -76,15 +77,15 @@ fun PluginStoreScreen(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
-  var storeTab by remember { mutableStateOf("CATALOG") }
-  var showAdd by remember { mutableStateOf(false) }
-  var showSubmitCommunity by remember { mutableStateOf(false) }
+  var storeTab by rememberSaveable { mutableStateOf("CATALOG") }
+  var showAdd by rememberSaveable { mutableStateOf(false) }
+  var showSubmitCommunity by rememberSaveable { mutableStateOf(false) }
   var ratingTargetPlugin by remember { mutableStateOf<SignedCatalogPlugin?>(null) }
   var reportTargetPlugin by remember { mutableStateOf<SignedCatalogPlugin?>(null) }
   var shareTargetPlugin by remember { mutableStateOf<SignedCatalogPlugin?>(null) }
   var capabilityReviewPlugin by remember { mutableStateOf<PluginEntity?>(null) }
-  var showShizukuGuide by remember { mutableStateOf(false) }
-  var selectedTypeFilter by remember { mutableStateOf("ALL") }
+  var showShizukuGuide by rememberSaveable { mutableStateOf(false) }
+  var selectedTypeFilter by rememberSaveable { mutableStateOf("ALL") }
   var pluginId by remember { mutableStateOf("hello_status_probe") }
   var pluginName by remember { mutableStateOf("HTTPS Status Checker") }
   var pluginDesc by remember { mutableStateOf("Declarative HTTPS probe plugin (Play-safe, zero DCL)") }

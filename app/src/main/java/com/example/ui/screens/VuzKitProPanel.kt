@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -198,7 +199,7 @@ internal fun VuzAiKitProPanel(
           },
           modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("vuz_kit_open_termux_button"),
         ) {
-          Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+          Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(Modifier.width(6.dp))
           Text(VuzStrings.t(language, "Mở Termux (chạy: vuz --kit)", "Open Termux (run: vuz --kit)"), maxLines = 1)
         }

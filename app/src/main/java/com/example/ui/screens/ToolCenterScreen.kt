@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -90,10 +91,11 @@ fun ToolCenterScreen(
   onShowBanner: (String) -> Unit = {},
   settings: SystemSettingsState = SystemSettingsState(),
   initialTabUltraLab: Boolean = false,
+  initialUltraSection: UltraSection = UltraSection.CATALOG_200,
   onConsumeInitialUltraLab: () -> Unit = {},
   onOpenStudioTab: (StudioTab) -> Unit = {},
 ) {
-  var subTab by remember {
+  var subTab by rememberSaveable {
     mutableStateOf(
       when {
         initialTabUltraLab -> ToolCenterTab.ULTRA_200
@@ -102,12 +104,14 @@ fun ToolCenterScreen(
       }
     )
   }
-  var searchQuery by remember { mutableStateOf("") }
-  var selectedCategory by remember { mutableStateOf<ToolCategory?>(null) }
-  var onlyFavorites by remember { mutableStateOf(false) }
+  var searchQuery by rememberSaveable { mutableStateOf("") }
+  var selectedCategory by rememberSaveable { mutableStateOf<ToolCategory?>(null) }
+  var onlyFavorites by rememberSaveable { mutableStateOf(false) }
 
-  var activeTool by remember { mutableStateOf<ToolDefinition?>(null) }
-  var proLockPromptTool by remember { mutableStateOf<ToolDefinition?>(null) }
+  var activeToolId by rememberSaveable { mutableStateOf<String?>(null) }
+  var proLockToolId by rememberSaveable { mutableStateOf<String?>(null) }
+  val activeTool = remember(activeToolId) { activeToolId?.let { ToolDefinitions.find(it) } }
+  val proLockPromptTool = remember(proLockToolId) { proLockToolId?.let { ToolDefinitions.find(it) } }
 
   LaunchedEffect(appMode) {
     if (appMode == AppMode.NORMAL && subTab !in setOf(ToolCenterTab.TOOLS, ToolCenterTab.ULTRA_200, ToolCenterTab.WEB_WATCH)) {
@@ -132,9 +136,9 @@ fun ToolCenterScreen(
   LaunchedEffect(selectedToolToOpen) {
     if (selectedToolToOpen != null) {
       if (selectedToolToOpen.minTier != PlanType.FREE && !isProUser) {
-        proLockPromptTool = selectedToolToOpen
+        proLockToolId = selectedToolToOpen.id
       } else {
-        activeTool = selectedToolToOpen
+        activeToolId = selectedToolToOpen.id
       }
       onClearSelectedTool()
     }
@@ -289,9 +293,9 @@ fun ToolCenterScreen(
                     FilterChip(
                       selected = false,
                       onClick = {
-                        if (isLocked) proLockPromptTool = rec else {
+                        if (isLocked) proLockToolId = rec.id else {
                           onClearResult()
-                          activeTool = rec
+                          activeToolId = rec.id
                         }
                       },
                       label = {
@@ -333,10 +337,10 @@ fun ToolCenterScreen(
             CyberCard(
               modifier = Modifier.clickable(enabled = enabled) {
                 if (isLocked) {
-                  proLockPromptTool = tool
+                  proLockToolId = tool.id
                 } else {
                   onClearResult()
-                  activeTool = tool
+                  activeToolId = tool.id
                 }
               },
               accentColor = if (!enabled) TextMuted else if (isLocked) ElectricPurple else SurfaceBorder,
@@ -413,13 +417,13 @@ fun ToolCenterScreen(
         ultraLabItems(
           language = language,
           settings = settings,
-          initialSection = UltraSection.CATALOG_200,
+          initialSection = initialUltraSection,
           onOpenTool = { tool ->
             if (tool.minTier != PlanType.FREE && !isProUser) {
-              proLockPromptTool = tool
+              proLockToolId = tool.id
             } else {
               onClearResult()
-              activeTool = tool
+              activeToolId = tool.id
             }
           },
           onOpenStudioTab = onOpenStudioTab,
@@ -516,14 +520,14 @@ fun ToolCenterScreen(
       tool = tool,
       language = language,
       runState = runState,
-      onDismiss = { activeTool = null; onClearResult() },
+      onDismiss = { activeToolId = null; onClearResult() },
       onRun = { params -> onRunTool(tool.id, params) },
     )
   }
 
   proLockPromptTool?.let { locked ->
     AlertDialog(
-      onDismissRequest = { proLockPromptTool = null },
+      onDismissRequest = { proLockToolId = null },
       containerColor = SurfaceDark,
       title = {
         Text(VuzStrings.t(language, "Tính năng gói Vz Tool Pro", "Vz Tool Pro Feature"), color = ElectricPurple)
@@ -542,7 +546,7 @@ fun ToolCenterScreen(
       confirmButton = {
         Button(
           onClick = {
-            proLockPromptTool = null
+            proLockToolId = null
             onNavigateLicenses()
           },
           modifier = Modifier.heightIn(min = 48.dp),
@@ -551,7 +555,7 @@ fun ToolCenterScreen(
         }
       },
       dismissButton = {
-        TextButton(onClick = { proLockPromptTool = null }, modifier = Modifier.heightIn(min = 48.dp)) {
+        TextButton(onClick = { proLockToolId = null }, modifier = Modifier.heightIn(min = 48.dp)) {
           Text(VuzStrings.t(language, "Đóng", "Close"))
         }
       },

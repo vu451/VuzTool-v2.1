@@ -130,10 +130,10 @@ object OnlineSpeedAndWebTools {
   }
 
   fun writeTextExportToUri(context: Context, uri: Uri, content: String): Result<Unit> = runCatching {
-    context.contentResolver.openOutputStream(uri)?.use { out ->
-      out.write(content.toByteArray(Charsets.UTF_8))
-      out.flush()
-    } ?: error("Cannot open output stream")
-    Unit
+    val out = context.contentResolver.openOutputStream(uri) ?: error("Cannot open output stream")
+    out.use { stream ->
+      stream.write(content.toByteArray(Charsets.UTF_8))
+      stream.flush()
+    }
   }
 }

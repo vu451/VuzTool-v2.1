@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -35,6 +36,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.ai.AiComboRouter
+import com.example.core.ai.AiModelAlias
+import com.example.core.ai.AiRouterStrategy
+import com.example.core.ai.CircuitBreakerState
 import com.example.core.ai.GeminiModelInfo
 import com.example.core.common.UiState
 import com.example.core.config.RemoteConfigState
@@ -114,13 +119,15 @@ fun AiAssistantScreen(
   onQuickSwitchProvider: (AiProvider, String?, String?) -> Unit = { _, _, _ -> },
 ) {
   val context = LocalContext.current
-  var mode by remember { mutableStateOf(AiMode.CHAT) }
-  var input by remember { mutableStateOf("") }
-  var showByokSheet by remember { mutableStateOf(false) }
-  var showAiDoctorDialog by remember { mutableStateOf(false) }
-  var showConversationsDialog by remember { mutableStateOf(false) }
-  var showPresetDialog by remember { mutableStateOf(false) }
-  var initialSheetProvider by remember { mutableStateOf(AiProvider.FIREBASE_AI) }
+  var mode by rememberSaveable { mutableStateOf(AiMode.CHAT) }
+  var input by rememberSaveable { mutableStateOf("") }
+  var showByokSheet by rememberSaveable { mutableStateOf(false) }
+  var showAiDoctorDialog by rememberSaveable { mutableStateOf(false) }
+  var showConversationsDialog by rememberSaveable { mutableStateOf(false) }
+  var showPresetDialog by rememberSaveable { mutableStateOf(false) }
+  var initialSheetProvider by rememberSaveable { mutableStateOf(AiProvider.FIREBASE_AI) }
+  var comboStrategyName by rememberSaveable { mutableStateOf(AiRouterStrategy.FAILOVER.name) }
+  var selectedAliasName by rememberSaveable { mutableStateOf(AiModelAlias.FAST.name) }
   var pendingRiskConfirm by remember { mutableStateOf<Pair<String, AiRiskAssessment>?>(null) }
   var pendingConsentPrompt by remember { mutableStateOf<String?>(null) }
   var twoStepChecked by remember { mutableStateOf(false) }
@@ -431,6 +438,90 @@ fun AiAssistantScreen(
             onClick = { input = if (input.isBlank()) "$promptPrefix " else "$promptPrefix $input" },
             label = { Text(chipLabel, style = MaterialTheme.typography.labelSmall) },
           )
+        }
+      }
+
+      Spacer(Modifier.height(6.dp))
+      val activeStrategy = remember(comboStrategyName) {
+        runCatching { AiRouterStrategy.valueOf(comboStrategyName) }.getOrDefault(AiRouterStrategy.FAILOVER)
+      }
+      val activeAlias = remember(selectedAliasName) {
+        runCatching { AiModelAlias.valueOf(selectedAliasName) }.getOrDefault(AiModelAlias.FAST)
+      }
+      val routerSnap = AiComboRouter.snapshot(primaryProvider.id)
+      val circuitState = routerSnap.circuitState()
+      val circuitColor = when (circuitState) {
+        CircuitBreakerState.CLOSED -> EmeraldSuccess
+        CircuitBreakerState.HALF_OPEN -> AmberWarning
+        CircuitBreakerState.OPEN -> RoseDanger
+      }
+      Column(
+        modifier = Modifier.fillMaxWidth().testTag("ai_combo_router_strip"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            NeonBadge(
+              text = when (circuitState) {
+                CircuitBreakerState.CLOSED -> if (routerSnap.ewmaLatencyMs > 0L) "OK • ${routerSnap.ewmaLatencyMs}ms" else "ROUTER OK"
+                CircuitBreakerState.HALF_OPEN -> "PROBE"
+                CircuitBreakerState.OPEN -> "COOLDOWN"
+              },
+              color = circuitColor,
+            )
+            if (routerSnap.totalCalls > 0L) {
+              Text(
+                text = "${routerSnap.totalCalls} calls • err ${routerSnap.errorRatePercent()}%",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+              )
+            }
+          }
+          AssistChip(
+            onClick = {
+              val all = AiRouterStrategy.entries
+              val next = all[(all.indexOf(activeStrategy) + 1) % all.size]
+              comboStrategyName = next.name
+            },
+            label = {
+              Text(
+                text = if (language == AppLanguage.VI) activeStrategy.labelVi else activeStrategy.labelEn,
+                style = MaterialTheme.typography.labelSmall,
+              )
+            },
+            modifier = Modifier.testTag("ai_combo_strategy_chip"),
+          )
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          items(AiModelAlias.entries, key = { it.alias }) { alias ->
+            FilterChip(
+              selected = activeAlias == alias,
+              onClick = {
+                selectedAliasName = alias.name
+                comboStrategyName = alias.defaultStrategy.name
+                val ranked = AiComboRouter.rankComboCandidates(
+                  configs = aiConfigs,
+                  strategy = alias.defaultStrategy,
+                  alias = alias,
+                  hasKeyFor = { it.encryptedApiKey.isNotBlank() || it.keyMask.isNotBlank() },
+                )
+                val targetProvider = ranked.firstOrNull()?.let { AiProvider.fromId(it.providerId) }
+                  ?: if (alias.localOnly) AiProvider.LOCAL else primaryProvider
+                onQuickSwitchProvider(targetProvider, null, null)
+              },
+              label = {
+                Text(
+                  text = "${alias.alias} • ${if (language == AppLanguage.VI) alias.labelVi else alias.labelEn}",
+                  style = MaterialTheme.typography.labelSmall,
+                )
+              },
+              modifier = Modifier.testTag("ai_alias_${alias.alias}"),
+            )
+          }
         }
       }
     }

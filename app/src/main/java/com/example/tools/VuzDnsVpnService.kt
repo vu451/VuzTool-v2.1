@@ -26,12 +26,15 @@ data class DnsVpnState(
   val running: Boolean = false,
   val upstreamDns: String = "1.1.1.1",
   val queriesForwarded: Long = 0L,
+  val queriesBlocked: Long = 0L,
+  val blockRulesCount: Int = 0,
   val lastError: String? = null,
 )
 
 /**
  * Lightweight Non-Root Local VpnService DNS Changer.
- * Routes only virtual DNS traffic (10.88.0.1:53) through TUN and forwards to selected upstream resolver.
+ * Routes only virtual DNS traffic (10.88.0.1:53) through TUN and forwards to selected upstream resolver,
+ * with optional user-enabled Shadow Hub DOMAIN-SUFFIX / DOMAIN-KEYWORD sinkholing.
  */
 class VuzDnsVpnService : VpnService() {
 
@@ -44,6 +47,52 @@ class VuzDnsVpnService : VpnService() {
 
     private val _state = MutableStateFlow(DnsVpnState())
     val state: StateFlow<DnsVpnState> = _state.asStateFlow()
+
+    @Volatile private var blockedDomains: Set<String> = emptySet()
+    @Volatile private var blockedKeywords: Set<String> = emptySet()
+
+    fun setShadowBlockRules(domains: Set<String>, keywords: Set<String>) {
+      blockedDomains = domains.map { it.trim().lowercase().trimStart('.') }.filter { it.isNotEmpty() }.toSet()
+      blockedKeywords = keywords.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+      _state.value = _state.value.copy(blockRulesCount = blockedDomains.size + blockedKeywords.size)
+    }
+
+    fun extractDnsQname(dnsQuery: ByteArray): String? {
+      if (dnsQuery.size < 13) return null
+      var idx = 12
+      val labels = mutableListOf<String>()
+      while (idx < dnsQuery.size) {
+        val len = dnsQuery[idx].toInt() and 0xFF
+        if (len == 0) break
+        if ((len and 0xC0) != 0 || idx + 1 + len > dnsQuery.size) return null
+        labels += String(dnsQuery, idx + 1, len, Charsets.US_ASCII)
+        idx += 1 + len
+      }
+      return if (labels.isEmpty()) null else labels.joinToString(".").lowercase()
+    }
+
+    fun shouldBlockDomain(
+      qname: String?,
+      domains: Set<String> = blockedDomains,
+      keywords: Set<String> = blockedKeywords,
+    ): Boolean {
+      val host = qname?.trim()?.lowercase()?.trimEnd('.') ?: return false
+      if (host.isBlank()) return false
+      if (domains.any { d -> host == d || host.endsWith(".$d") }) return true
+      if (keywords.any { kw -> host.contains(kw) }) return true
+      return false
+    }
+
+    fun buildNxDomainResponse(dnsQuery: ByteArray): ByteArray? {
+      if (dnsQuery.size < 12) return null
+      val resp = dnsQuery.copyOf()
+      resp[2] = ((dnsQuery[2].toInt() and 0x01) or 0x81).toByte() // QR=1, RD preserved
+      resp[3] = 0x83.toByte() // RA=1, RCODE=3 (NXDOMAIN)
+      resp[6] = 0; resp[7] = 0 // ANCOUNT=0
+      resp[8] = 0; resp[9] = 0 // NSCOUNT=0
+      resp[10] = 0; resp[11] = 0 // ARCOUNT=0
+      return resp
+    }
 
     fun stop(context: Context) {
       val intent = Intent(context, VuzDnsVpnService::class.java).setAction(ACTION_STOP)
@@ -135,7 +184,14 @@ class VuzDnsVpnService : VpnService() {
       val dnsPayloadLen = len - (ihl + 8)
       val dnsQuery = packet.copyOfRange(ihl + 8, ihl + 8 + dnsPayloadLen)
 
-      val dnsResponse = forwardDnsQuery(upstreamAddr, dnsQuery) ?: continue
+      val qname = if (blockedDomains.isNotEmpty() || blockedKeywords.isNotEmpty()) extractDnsQname(dnsQuery) else null
+      val isBlocked = qname != null && shouldBlockDomain(qname, blockedDomains, blockedKeywords)
+      val dnsResponse = if (isBlocked) {
+        buildNxDomainResponse(dnsQuery)
+      } else {
+        forwardDnsQuery(upstreamAddr, dnsQuery)
+      } ?: continue
+
       val respPacket = buildIpv4UdpResponse(
         srcIp = packet.copyOfRange(16, 20), // original dst (10.88.0.1)
         dstIp = packet.copyOfRange(12, 16), // original src (10.88.0.2)
@@ -144,7 +200,11 @@ class VuzDnsVpnService : VpnService() {
         payload = dnsResponse,
       )
       runCatching { output.write(respPacket) }
-      _state.value = _state.value.copy(queriesForwarded = _state.value.queriesForwarded + 1L)
+      _state.value = if (isBlocked) {
+        _state.value.copy(queriesBlocked = _state.value.queriesBlocked + 1L)
+      } else {
+        _state.value.copy(queriesForwarded = _state.value.queriesForwarded + 1L)
+      }
     }
   }
 

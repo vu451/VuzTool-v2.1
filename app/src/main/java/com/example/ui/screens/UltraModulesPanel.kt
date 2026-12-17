@@ -11,9 +11,12 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FactCheck
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -37,11 +40,14 @@ import com.example.tools.DevFormatUtilities
 import com.example.tools.LoadTestConfig
 import com.example.tools.LoadTestProgress
 import com.example.tools.LoadTestResult
+import com.example.tools.ShadowDryRunResult
+import com.example.tools.ShadowHubEngine
 import com.example.tools.ToolDefinitions
 import com.example.tools.Ultra200Catalog
 import com.example.tools.UltraCategory
 import com.example.tools.UltraExecutionTarget
 import com.example.tools.UltraFeatureEntry
+import com.example.tools.VuzDnsVpnService
 import com.example.tools.WebSecurityInspector
 import com.example.tools.WebSecurityReport
 import com.example.ui.components.CyberCard
@@ -55,6 +61,7 @@ import kotlin.math.roundToInt
 enum class UltraSection(val id: String, val labelVi: String, val labelEn: String) {
   ALL("all", "Tất cả", "All"),
   CATALOG_200("catalog_200", "200+ ULTRA", "200+ ULTRA"),
+  SHADOW_HUB("shadow", "Shadow Hub", "Shadow Hub"),
   SECURITY("security", "Security & Dev", "Security & Dev"),
   LOAD_TEST("load", "Load Test", "Load Test"),
   LINKS_KEYS("links", "Links & Keys", "Links & Keys"),
@@ -139,14 +146,22 @@ private fun UltraLabDashboard(
   var watchFilterQuery by remember { mutableStateOf("") }
   var confirmPurgeAll by remember { mutableStateOf(false) }
 
-  // Workspace filter, favorites, 200+ Catalog & Offline Dev Utilities
-  var activeSection by remember(initialSection) { mutableStateOf(initialSection) }
-  var favoriteSections by remember { mutableStateOf(setOf(UltraSection.CATALOG_200, UltraSection.SECURITY)) }
-  var devInput by remember { mutableStateOf("") }
-  var devSecondaryInput by remember { mutableStateOf("") }
-  var devOutput by remember { mutableStateOf("") }
-  var catalogQuery by remember { mutableStateOf("") }
-  var catalogCategory by remember { mutableStateOf<UltraCategory?>(UltraCategory.A_WEB_DEV) }
+  // Workspace filter, favorites, 200+ Catalog, Shadow Hub & Offline Dev Utilities
+  var activeSection by rememberSaveable(initialSection) { mutableStateOf(initialSection) }
+  var favoriteSections by remember { mutableStateOf(setOf(UltraSection.CATALOG_200, UltraSection.SECURITY, UltraSection.SHADOW_HUB)) }
+  var devInput by rememberSaveable { mutableStateOf("") }
+  var devSecondaryInput by rememberSaveable { mutableStateOf("") }
+  var devOutput by rememberSaveable { mutableStateOf("") }
+  var catalogQuery by rememberSaveable { mutableStateOf("") }
+  var catalogCategory by rememberSaveable { mutableStateOf<UltraCategory?>(UltraCategory.A_WEB_DEV) }
+
+  // 6. Shadow Hub ("Hắc ám" INI, Diff preview, 1-tap Undo & Dry-Run simulator)
+  var shadowIniDraft by rememberSaveable { mutableStateOf(ShadowHubEngine.SAMPLE_INI_TEMPLATE) }
+  var shadowAppliedIni by rememberSaveable { mutableStateOf(ShadowHubEngine.SAMPLE_INI_TEMPLATE) }
+  var shadowPreviousIni by rememberSaveable { mutableStateOf<String?>(null) }
+  var shadowDryRunInput by rememberSaveable { mutableStateOf("ads.doubleclick.net") }
+  var shadowConfirmApply by remember { mutableStateOf(false) }
+  var shadowDryRunResult by remember { mutableStateOf<ShadowDryRunResult?>(null) }
 
   fun copyText(label: String, content: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -204,6 +219,7 @@ private fun UltraLabDashboard(
           "load" -> UltraSection.LOAD_TEST
           "links" -> UltraSection.LINKS_KEYS
           "watchtower" -> UltraSection.WATCHTOWER
+          "shadow" -> UltraSection.SHADOW_HUB
           else -> UltraSection.ALL
         }
       }
@@ -238,6 +254,7 @@ private fun UltraLabDashboard(
     }
   }
 
+  val showShadow = activeSection == UltraSection.ALL || activeSection == UltraSection.SHADOW_HUB
   val showSecurity = activeSection == UltraSection.ALL || activeSection == UltraSection.SECURITY
   val showLoad = activeSection == UltraSection.ALL || activeSection == UltraSection.LOAD_TEST
   val showLinks = activeSection == UltraSection.ALL || activeSection == UltraSection.LINKS_KEYS
@@ -955,7 +972,7 @@ private fun UltraLabDashboard(
                     .onFailure { statusBanner = it.message }
                 }
               }) {
-                Icon(Icons.Filled.FactCheck, contentDescription = "Check Link", tint = NeonCyan)
+                Icon(Icons.AutoMirrored.Filled.FactCheck, contentDescription = "Check Link", tint = NeonCyan)
               }
               IconButton(onClick = {
                 scope.launch {
@@ -1225,6 +1242,217 @@ private fun UltraLabDashboard(
       }
     }
     } // end showWatch
+
+    if (showShadow) {
+      val parsedDraft = remember(shadowIniDraft) { ShadowHubEngine.parseIni(shadowIniDraft) }
+      val parsedApplied = remember(shadowAppliedIni) { ShadowHubEngine.parseIni(shadowAppliedIni) }
+      val diffPreview = remember(parsedApplied, parsedDraft) { ShadowHubEngine.computeDiff(parsedApplied, parsedDraft) }
+      val dnsPreviewPair = remember(parsedDraft) { ShadowHubEngine.extractDnsBlockRules(parsedDraft) }
+
+      CyberCard(accentColor = ElectricPurple, modifier = Modifier.testTag("ultra_shadow_hub_card")) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              VuzStrings.t(language, "Shadow Hub — Bot & DNS INI", "Shadow Hub — Bot & DNS INI"),
+              style = MaterialTheme.typography.titleMedium,
+              color = TextPrimary,
+              fontWeight = FontWeight.Bold,
+            )
+            Text(
+              VuzStrings.t(
+                language,
+                "Cấu hình [General] / [Bot] / [Rule] dạng INI, kiểm tra khóa @keystore:, xem Diff, Hoàn tác 1 chạm & Dry-Run.",
+                "Readable [General] / [Bot] / [Rule] INI rules with @keystore: enforcement, Diff preview, 1-tap Undo & Dry-Run.",
+              ),
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+            )
+          }
+          NeonBadge("${parsedDraft.bots.size} bot • ${parsedDraft.rules.size} rule", NeonCyan)
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+          OutlinedButton(
+            onClick = { shadowIniDraft = ShadowHubEngine.SAMPLE_INI_TEMPLATE },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("shadow_load_sample_btn"),
+          ) {
+            Text(VuzStrings.t(language, "Nạp mẫu chuẩn", "Load Sample INI"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
+          if (shadowPreviousIni != null) {
+            OutlinedButton(
+              onClick = {
+                val restore = shadowPreviousIni ?: return@OutlinedButton
+                shadowPreviousIni = null
+                shadowIniDraft = restore
+                shadowAppliedIni = restore
+                val cfg = ShadowHubEngine.parseIni(restore)
+                val (domains, keywords) = ShadowHubEngine.extractDnsBlockRules(cfg)
+                VuzDnsVpnService.setShadowBlockRules(domains, keywords)
+                statusBanner = VuzStrings.t(
+                  language,
+                  "Đã hoàn tác 1 chạm và đồng bộ ${domains.size + keywords.size} luật DNS.",
+                  "Restored previous snapshot & synced ${domains.size + keywords.size} DNS block rules.",
+                )
+              },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("shadow_undo_btn"),
+            ) {
+              Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(16.dp), tint = AmberWarning)
+              Spacer(Modifier.width(4.dp))
+              Text(VuzStrings.t(language, "Hoàn tác", "Undo"), color = AmberWarning, maxLines = 1)
+            }
+          }
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+          value = shadowIniDraft,
+          onValueChange = { shadowIniDraft = it },
+          label = { Text(VuzStrings.t(language, "Cấu hình Shadow INI", "Shadow INI Configuration")) },
+          minLines = 5,
+          maxLines = 10,
+          modifier = Modifier.fillMaxWidth().testTag("shadow_ini_input"),
+        )
+        if (parsedDraft.warnings.isNotEmpty()) {
+          Spacer(Modifier.height(8.dp))
+          Surface(
+            color = RoseDanger.copy(alpha = 0.12f),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, RoseDanger.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth().testTag("shadow_warnings_box"),
+          ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+              parsedDraft.warnings.take(5).forEach { warn ->
+                Text("⚠ $warn", style = MaterialTheme.typography.bodySmall, color = AmberWarning)
+              }
+            }
+          }
+        }
+        Spacer(Modifier.height(8.dp))
+        Surface(
+          color = SurfaceElevated,
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier.fillMaxWidth().testTag("shadow_diff_summary"),
+        ) {
+          Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+              text = VuzStrings.t(
+                language,
+                "Diff: +${diffPreview.addedBots.size} bot mới, -${diffPreview.removedBots.size} xóa, ~${diffPreview.modifiedBots.size} sửa | Rules: +${diffPreview.addedRulesCount} / -${diffPreview.removedRulesCount}",
+                "Diff: +${diffPreview.addedBots.size} added, -${diffPreview.removedBots.size} removed, ~${diffPreview.modifiedBots.size} changed | Rules: +${diffPreview.addedRulesCount} / -${diffPreview.removedRulesCount}",
+              ),
+              style = MaterialTheme.typography.labelSmall,
+              color = NeonCyan,
+            )
+            Text(
+              text = VuzStrings.t(
+                language,
+                "DNS Block preview: ${dnsPreviewPair.first.size} domain + ${dnsPreviewPair.second.size} từ khóa",
+                "DNS Block preview: ${dnsPreviewPair.first.size} domains + ${dnsPreviewPair.second.size} keywords",
+              ),
+              style = MaterialTheme.typography.labelSmall,
+              color = TextSecondary,
+            )
+          }
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(
+          onClick = { shadowConfirmApply = true },
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("shadow_apply_btn"),
+        ) {
+          Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text(VuzStrings.t(language, "Áp dụng & Đồng bộ DNS VPN", "Apply Snapshot & Sync DNS VPN"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = SurfaceBorder)
+        Text(
+          VuzStrings.t(language, "Mô phỏng luật (Dry-Run Simulator)", "Dry-Run Rule Simulator"),
+          style = MaterialTheme.typography.labelLarge,
+          color = TextPrimary,
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+          OutlinedTextField(
+            value = shadowDryRunInput,
+            onValueChange = { shadowDryRunInput = it },
+            label = { Text(VuzStrings.t(language, "Domain / cmd: / app:", "Domain / cmd: / app:")) },
+            singleLine = true,
+            modifier = Modifier.weight(1f).testTag("shadow_dryrun_input"),
+          )
+          Button(
+            onClick = { shadowDryRunResult = ShadowHubEngine.dryRun(parsedDraft, shadowDryRunInput) },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("shadow_dryrun_btn"),
+          ) {
+            Text(VuzStrings.t(language, "Thử", "Test"))
+          }
+        }
+        shadowDryRunResult?.let { res ->
+          Spacer(Modifier.height(6.dp))
+          Surface(
+            color = SurfaceElevated,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, if (res.matched) EmeraldSuccess.copy(alpha = 0.55f) else SurfaceBorder),
+            modifier = Modifier.fillMaxWidth().testTag("shadow_dryrun_result"),
+          ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text(
+                "${if (res.matched) "MATCH" else "DEFAULT"} -> ${res.resolvedAction}",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (res.matched) EmeraldSuccess else AmberWarning,
+                fontWeight = FontWeight.Bold,
+              )
+              Text(res.reason, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            }
+          }
+        }
+      }
+    } // end showShadow
+  }
+
+  if (shadowConfirmApply) {
+    val draftCfg = remember(shadowIniDraft) { ShadowHubEngine.parseIni(shadowIniDraft) }
+    val (domains, keywords) = remember(draftCfg) { ShadowHubEngine.extractDnsBlockRules(draftCfg) }
+    AlertDialog(
+      onDismissRequest = { shadowConfirmApply = false },
+      containerColor = SurfaceDark,
+      title = { Text(VuzStrings.t(language, "Xác nhận áp dụng Shadow Hub?", "Confirm Shadow Hub Apply?"), color = NeonCyan) },
+      text = {
+        Text(
+          VuzStrings.t(
+            language,
+            "Thao tác sẽ lưu snapshot (cho phép Hoàn tác 1 chạm) và cập nhật ${domains.size + keywords.size} luật chặn DNS trong VuzDnsVpnService (${draftCfg.warnings.size} cảnh báo bảo mật).",
+            "This saves a rollback snapshot and updates ${domains.size + keywords.size} local DNS block rules in VuzDnsVpnService (${draftCfg.warnings.size} security warnings).",
+          ),
+          color = TextPrimary,
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            shadowConfirmApply = false
+            shadowPreviousIni = shadowAppliedIni
+            shadowAppliedIni = shadowIniDraft
+            VuzDnsVpnService.setShadowBlockRules(domains, keywords)
+            statusBanner = VuzStrings.t(
+              language,
+              "Đã áp dụng Shadow Hub & đồng bộ ${domains.size + keywords.size} luật DNS.",
+              "Applied Shadow Hub & synced ${domains.size + keywords.size} DNS block rules.",
+            )
+          },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("shadow_confirm_apply_btn"),
+        ) {
+          Text(VuzStrings.t(language, "Xác nhận", "Confirm"))
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { shadowConfirmApply = false }, modifier = Modifier.heightIn(min = 48.dp)) {
+          Text(VuzStrings.t(language, "Hủy", "Cancel"))
+        }
+      },
+    )
   }
 
   if (confirmPurgeAll) {

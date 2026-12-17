@@ -41,6 +41,8 @@ object CommandPaletteActions {
   const val POMODORO = "pomodoro"
   const val NETWORK_DOCTOR = "network_doctor"
   const val OPEN_STORE = "open_store"
+  const val OPEN_SETUP = "open_setup"
+  const val OPEN_SHADOW_HUB = "open_shadow_hub"
 }
 
 object CommandPaletteEngine {
@@ -120,6 +122,22 @@ object CommandPaletteEngine {
         subtitle = VuzStrings.t(language, "Cài plugin Ed25519, .vuzpkg, theme & Mod Hub", "Install Ed25519 plugins, .vuzpkg, themes & Mod Hub"),
         keywords = "store kho goi vuzpkg plugin mod hub theme",
         target = CommandPaletteTarget.QuickAction(CommandPaletteActions.OPEN_STORE),
+      ),
+      CommandPaletteItem(
+        id = "act_${CommandPaletteActions.OPEN_SETUP}",
+        kind = CommandPaletteKind.ACTION,
+        title = VuzStrings.t(language, "Trung tâm Cài đặt nhanh 1 chạm", "One-Tap Setup Center"),
+        subtitle = VuzStrings.t(language, "Termux S1-S7, pin nền, Shizuku & chẩn đoán AI", "Termux S1-S7, battery exemption, Shizuku & AI diagnostics"),
+        keywords = "setup center termux s1 s7 shizuku battery cai dat nhanh",
+        target = CommandPaletteTarget.QuickAction(CommandPaletteActions.OPEN_SETUP),
+      ),
+      CommandPaletteItem(
+        id = "act_${CommandPaletteActions.OPEN_SHADOW_HUB}",
+        kind = CommandPaletteKind.ACTION,
+        title = VuzStrings.t(language, "Shadow Hub — Bot & DNS INI", "Shadow Hub — Bot & DNS INI"),
+        subtitle = VuzStrings.t(language, "Cấu hình INI, kiểm tra @keystore:, Diff, Hoàn tác & Dry-Run", "Edit INI rules, @keystore: checks, Diff, Undo & Dry-Run"),
+        keywords = "shadow hub ini dns block bot rule dry run",
+        target = CommandPaletteTarget.QuickAction(CommandPaletteActions.OPEN_SHADOW_HUB),
       ),
     )
 

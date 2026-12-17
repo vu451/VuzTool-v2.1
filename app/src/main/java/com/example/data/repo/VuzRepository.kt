@@ -5,6 +5,8 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import com.example.R
+import com.example.core.ai.AiComboRouter
+import com.example.core.ai.CircuitBreakerState
 import com.example.core.ai.GeminiModelInfo
 import com.example.core.ai.GeminiModelRepository
 import com.example.core.common.UiState
@@ -1279,7 +1281,6 @@ class VuzRepository(private val context: Context) {
       ?: existing.selectedModel.ifBlank { provider.defaultModel }
     db.aiDao().upsertConfig(
       existing.copy(
-        encryptedApiKey = "",
         baseUrl = nextBaseUrl,
         selectedModel = nextModel,
       )
@@ -1695,9 +1696,10 @@ class VuzRepository(private val context: Context) {
     val allowedTools = ToolDefinitions.allTools.filter { it.aiCallable && it.category in lic.allowedCategories }
 
     suspend fun runConfig(cfg: AiKeyConfigEntity): AiCompletionResponse {
+      val startedAt = System.currentTimeMillis()
       val provider = AiProvider.fromId(cfg.providerId)
       if (provider != AiProvider.FIREBASE_AI) {
-        return aiClient.complete(
+        val res = aiClient.complete(
           config = hydrateSecret(cfg),
           mode = mode,
           language = lang,
@@ -1707,6 +1709,13 @@ class VuzRepository(private val context: Context) {
           systemPromptOverride = presetPrompt,
           onStreamingChunk = onStreamingChunk,
         )
+        val latency = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+        if (res.success) {
+          AiComboRouter.recordSuccess(cfg.providerId, latency, res.promptTokens + res.completionTokens)
+        } else {
+          AiComboRouter.recordFailure(cfg.providerId)
+        }
+        return res
       }
 
       val effectiveQuota = freeAiDailyQuotaOverride.coerceAtLeast(0)
@@ -1720,6 +1729,7 @@ class VuzRepository(private val context: Context) {
         }.getOrElse {
           "Đã hết $effectiveQuota lượt AI miễn phí hôm nay."
         }
+        AiComboRouter.recordFailure(cfg.providerId)
         return AiCompletionResponse(
           success = false,
           text = quotaMsg,
@@ -1764,7 +1774,14 @@ class VuzRepository(private val context: Context) {
           }
         }
       }
-      return finalResp ?: AiCompletionResponse(false, "Firebase AI không phản hồi.", AiProvider.FIREBASE_AI, isRetryableError = true)
+      val resolved = finalResp ?: AiCompletionResponse(false, "Firebase AI không phản hồi.", AiProvider.FIREBASE_AI, isRetryableError = true)
+      val latency = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+      if (resolved.success) {
+        AiComboRouter.recordSuccess(cfg.providerId, latency, resolved.promptTokens + resolved.completionTokens)
+      } else {
+        AiComboRouter.recordFailure(cfg.providerId)
+      }
+      return resolved
     }
 
     var response = runConfig(primary)
@@ -1805,6 +1822,9 @@ class VuzRepository(private val context: Context) {
           explicitFallback = fallback,
         )
         for (candidate in candidates) {
+          if (AiComboRouter.snapshot(candidate.providerId).circuitState() == CircuitBreakerState.OPEN) {
+            continue
+          }
           val effectiveCfg = if (candidate.providerId == AiProvider.LOCAL.id && nineRouterUp && !configuredLocalUp) {
             candidate.copy(baseUrl = NINE_ROUTER_BASE_URL, selectedModel = "auto-code")
           } else {

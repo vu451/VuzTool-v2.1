@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import com.example.core.common.VuzErrorRegistry
 import com.example.data.local.AppMode
@@ -12,6 +13,30 @@ import com.example.data.model.AppLanguage
 import com.example.data.remote.BackendProbeResult
 import com.example.data.remote.NetworkStatus
 import com.example.ui.theme.VuzStrings
+
+enum class SetupStepKind {
+  CHECK_TERMUX,
+  REQUEST_RUN_COMMAND,
+  ENABLE_EXTERNAL_APPS,
+  BOOTSTRAP_PACKAGES,
+  VERIFY_LOCAL_SERVER,
+  BATTERY_AND_PHANTOM,
+  VERIFY_DISPATCH_CHANNEL,
+}
+
+data class TermuxSetupStep(
+  val code: String,
+  val kind: SetupStepKind,
+  val titleVi: String,
+  val titleEn: String,
+  val state: SetupCheckState,
+  val statusDetailVi: String,
+  val statusDetailEn: String,
+  val shellCommand: String = "",
+  val shizukuOptionalCommand: String = "",
+  val actionLabelVi: String,
+  val actionLabelEn: String,
+)
 
 enum class SetupCheckState {
   PASS,
@@ -393,5 +418,173 @@ object SetupCenterEngine {
     if (errorCode.isNullOrBlank()) return null
     val desc = VuzErrorRegistry.lookup(errorCode) ?: return errorCode
     return "[$errorCode] ${VuzStrings.t(language, desc.fixHintVi, desc.fixHintEn)}"
+  }
+
+  const val TERMUX_EXTERNAL_APPS_CMD =
+    "mkdir -p ~/.termux && grep -q '^allow-external-apps=true' ~/.termux/termux.properties 2>/dev/null || echo 'allow-external-apps=true' >> ~/.termux/termux.properties && termux-reload-settings"
+
+  const val TERMUX_BOOTSTRAP_CMD =
+    "pkg update -y && pkg install -y python curl openssl git && command -v vuz >/dev/null 2>&1 && vuz doctor --json || echo 'Packages ready for vuz_server'"
+
+  const val PHANTOM_PROCESS_SHIZUKU_CMD =
+    "settings put global settings_enable_monitor_phantom_procs false && device_config put activity_manager max_phantom_processes 2147483647"
+
+  fun isIgnoringBatteryOptimizations(context: Context): Boolean = runCatching {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return@runCatching true
+    pm.isIgnoringBatteryOptimizations(context.packageName)
+  }.getOrDefault(true)
+
+  fun collectTermuxSetupSequence(
+    context: Context,
+    settings: SystemSettingsState,
+    backendProbe: BackendProbeResult?,
+  ): List<TermuxSetupStep> {
+    val priv = PrivilegeAndTermuxBridge.inspectPrivileges(context)
+    val batteryOk = isIgnoringBatteryOptimizations(context)
+    return buildTermuxSetupSequence(
+      termuxInstalled = priv.termuxInstalled,
+      termuxVersion = priv.termuxVersionName,
+      runCommandGranted = priv.termuxRunCommandGranted,
+      serviceResolvable = priv.termuxServiceResolvable,
+      localServerReachable = backendProbe?.reachable == true && settings.backendUrl.contains("127.0.0.1"),
+      localTokenConfigured = settings.localServerToken.isNotBlank(),
+      ignoringBatteryOptimizations = batteryOk,
+      shizukuReady = priv.shizukuBinderAlive && priv.shizukuPermissionGranted,
+      androidSdk = Build.VERSION.SDK_INT,
+    )
+  }
+
+  fun buildTermuxSetupSequence(
+    termuxInstalled: Boolean,
+    termuxVersion: String,
+    runCommandGranted: Boolean,
+    serviceResolvable: Boolean,
+    localServerReachable: Boolean,
+    localTokenConfigured: Boolean,
+    ignoringBatteryOptimizations: Boolean,
+    shizukuReady: Boolean,
+    androidSdk: Int = Build.VERSION.SDK_INT,
+  ): List<TermuxSetupStep> {
+    val s1State = if (termuxInstalled) SetupCheckState.PASS else SetupCheckState.FAIL
+    val s2State = when {
+      !termuxInstalled -> SetupCheckState.FAIL
+      runCommandGranted -> SetupCheckState.PASS
+      else -> SetupCheckState.WARN
+    }
+    val s3State = when {
+      !termuxInstalled -> SetupCheckState.FAIL
+      serviceResolvable && runCommandGranted -> SetupCheckState.PASS
+      else -> SetupCheckState.WARN
+    }
+    val s4State = if (termuxInstalled && serviceResolvable) SetupCheckState.PASS else SetupCheckState.WARN
+    val s5State = when {
+      localServerReachable && localTokenConfigured -> SetupCheckState.PASS
+      localServerReachable || localTokenConfigured -> SetupCheckState.WARN
+      else -> SetupCheckState.WARN
+    }
+    val s6State = if (ignoringBatteryOptimizations) SetupCheckState.PASS else SetupCheckState.WARN
+    val s7State = if (termuxInstalled && (runCommandGranted || localServerReachable)) SetupCheckState.PASS else SetupCheckState.WARN
+
+    return listOf(
+      TermuxSetupStep(
+        code = "S1",
+        kind = SetupStepKind.CHECK_TERMUX,
+        titleVi = "Cài Termux bản F-Droid/GitHub",
+        titleEn = "Install Termux (F-Droid/GitHub)",
+        state = s1State,
+        statusDetailVi = if (termuxInstalled) "Đã phát hiện com.termux ($termuxVersion)." else "Chưa cài Termux (tránh bản Play Store lỗi thời).",
+        statusDetailEn = if (termuxInstalled) "Detected com.termux ($termuxVersion)." else "Termux not installed (avoid outdated Play Store build).",
+        actionLabelVi = "Mở hướng dẫn tải",
+        actionLabelEn = "Open Install Guide",
+      ),
+      TermuxSetupStep(
+        code = "S2",
+        kind = SetupStepKind.REQUEST_RUN_COMMAND,
+        titleVi = "Cấp quyền RUN_COMMAND",
+        titleEn = "Grant RUN_COMMAND Permission",
+        state = s2State,
+        statusDetailVi = if (runCommandGranted) "Quyền RUN_COMMAND đã được cấp." else "Cần cấp quyền chạy lệnh Termux trong Cài đặt.",
+        statusDetailEn = if (runCommandGranted) "RUN_COMMAND permission granted." else "Grant RUN_COMMAND permission to dispatch background tasks.",
+        actionLabelVi = "Xin quyền ngay",
+        actionLabelEn = "Request Permission",
+      ),
+      TermuxSetupStep(
+        code = "S3",
+        kind = SetupStepKind.ENABLE_EXTERNAL_APPS,
+        titleVi = "Bật allow-external-apps=true",
+        titleEn = "Enable allow-external-apps=true",
+        state = s3State,
+        statusDetailVi = "Thêm cấu hình an toàn vào ~/.termux/termux.properties và nạp lại.",
+        statusDetailEn = "Append setting cleanly to ~/.termux/termux.properties and reload.",
+        shellCommand = TERMUX_EXTERNAL_APPS_CMD,
+        actionLabelVi = "Chép lệnh & Mở Termux",
+        actionLabelEn = "Copy Cmd & Open Termux",
+      ),
+      TermuxSetupStep(
+        code = "S4",
+        kind = SetupStepKind.BOOTSTRAP_PACKAGES,
+        titleVi = "Cài gói Python/OpenSSL (Idempotent)",
+        titleEn = "Bootstrap Python/OpenSSL Packages",
+        state = s4State,
+        statusDetailVi = "Chạy lại an toàn nhiều lần để cài python, curl, openssl, git.",
+        statusDetailEn = "Idempotent bootstrap installing python, curl, openssl, git.",
+        shellCommand = TERMUX_BOOTSTRAP_CMD,
+        actionLabelVi = "Chép lệnh Bootstrap",
+        actionLabelEn = "Copy Bootstrap Cmd",
+      ),
+      TermuxSetupStep(
+        code = "S5",
+        kind = SetupStepKind.VERIFY_LOCAL_SERVER,
+        titleVi = "Kiểm tra Server cục bộ (:8787)",
+        titleEn = "Verify Local Server (:8787)",
+        state = s5State,
+        statusDetailVi = when {
+          localServerReachable && localTokenConfigured -> "Server 127.0.0.1:8787 phản hồi và đã lưu Session Token."
+          localServerReachable -> "Server phản hồi — lưu X-Vuz-Session-Token để bật SSE live."
+          else -> "Khởi động vuz_server trên Termux rồi lưu token trong Cài đặt."
+        },
+        statusDetailEn = when {
+          localServerReachable && localTokenConfigured -> "Local server 127.0.0.1:8787 reachable and Session Token configured."
+          localServerReachable -> "Server online — save X-Vuz-Session-Token for live SSE."
+          else -> "Start vuz_server in Termux and save session token in Settings."
+        },
+        shellCommand = "vuz-server --host 127.0.0.1 --port 8787",
+        actionLabelVi = "Mở Termux Doctor",
+        actionLabelEn = "Open Termux Doctor",
+      ),
+      TermuxSetupStep(
+        code = "S6",
+        kind = SetupStepKind.BATTERY_AND_PHANTOM,
+        titleVi = "Chống hệ thống giết tiến trình nền",
+        titleEn = "Battery & Phantom Process Shield",
+        state = s6State,
+        statusDetailVi = buildString {
+          append(if (ignoringBatteryOptimizations) "Đã tắt tối ưu pin cho Vz Tool. " else "Nên chọn 'Không hạn chế' pin cho Vz Tool và Termux. ")
+          if (androidSdk >= Build.VERSION_CODES.S) {
+            append(if (shizukuReady) "Có Shizuku để chỉnh giới hạn Phantom Process." else "Android 12+: bật Shizuku nếu Termux bị giết ngầm.")
+          }
+        },
+        statusDetailEn = buildString {
+          append(if (ignoringBatteryOptimizations) "Battery unrestricted for Vz Tool. " else "Set battery usage to Unrestricted for Vz Tool & Termux. ")
+          if (androidSdk >= Build.VERSION_CODES.S) {
+            append(if (shizukuReady) "Shizuku ready to raise Phantom Process limit." else "Android 12+: connect Shizuku if Termux gets phantom-killed.")
+          }
+        },
+        shizukuOptionalCommand = if (androidSdk >= Build.VERSION_CODES.S) PHANTOM_PROCESS_SHIZUKU_CMD else "",
+        actionLabelVi = "Mở cài đặt Pin",
+        actionLabelEn = "Open Battery Settings",
+      ),
+      TermuxSetupStep(
+        code = "S7",
+        kind = SetupStepKind.VERIFY_DISPATCH_CHANNEL,
+        titleVi = "Kênh thực thi AUTO + Fallback",
+        titleEn = "AUTO Execution Channel + Fallback",
+        state = s7State,
+        statusDetailVi = "AUTO ưu tiên SSE Local (:8787) và tự chuyển sang RUN_COMMAND PendingIntent khi thiếu token hoặc lỗi 401/403.",
+        statusDetailEn = "AUTO tries Local SSE (:8787) first and automatically falls back to RUN_COMMAND PendingIntent on missing token or 401/403.",
+        actionLabelVi = "Kiểm tra ngay",
+        actionLabelEn = "Verify Now",
+      ),
+    )
   }
 }

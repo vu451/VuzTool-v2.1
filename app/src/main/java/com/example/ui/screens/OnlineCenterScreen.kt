@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -76,9 +77,9 @@ fun OnlineCenterScreen(
   val netScope = rememberCoroutineScope()
   var netDoctorRunning by remember { mutableStateOf(false) }
   var netDoctorReport by remember { mutableStateOf<NetworkDoctorReport?>(null) }
-  var activeSubTab by remember { mutableStateOf(OnlineSubTab.NET_TOOLS) }
-  var hostInput by remember { mutableStateOf("cloudflare.com") }
-  var urlInput by remember { mutableStateOf("https://example.com/?utm_source=social&fbclid=demo123") }
+  var activeSubTab by rememberSaveable { mutableStateOf(OnlineSubTab.NET_TOOLS) }
+  var hostInput by rememberSaveable { mutableStateOf("cloudflare.com") }
+  var urlInput by rememberSaveable { mutableStateOf("https://example.com/?utm_source=social&fbclid=demo123") }
   val cleanedUrl = remember(urlInput) { OnlineSpeedAndWebTools.sanitizeTrackingUrl(urlInput) }
 
   val detectedLocalIp = remember { NetworkToolsExecutor.detectActiveIpv4() }

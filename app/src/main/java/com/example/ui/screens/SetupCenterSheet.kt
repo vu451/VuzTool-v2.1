@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -55,7 +56,8 @@ fun SetupCenterSheet(
 ) {
   val context = LocalContext.current
   var refreshTick by remember { mutableIntStateOf(0) }
-  var expandedJargonIds by remember { mutableStateOf(emptySet<String>()) }
+  var expandedJargonIds by rememberSaveable { mutableStateOf(emptySet<String>()) }
+  var showTermuxWizard by rememberSaveable { mutableStateOf(false) }
 
   val notifLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission(),
@@ -64,6 +66,17 @@ fun SetupCenterSheet(
     onShowBanner(
       if (granted) VuzStrings.t(language, "Đã bật quyền thông báo.", "Notification permission granted.")
       else VuzStrings.t(language, "Quyền thông báo chưa được cấp.", "Notification permission was denied."),
+    )
+  }
+
+  val runCmdLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    refreshTick += 1
+    onAuditAction("setup_center_run_cmd", if (granted) "GRANTED" else "DENIED", if (granted) "INFO" else "WARN")
+    onShowBanner(
+      if (granted) VuzStrings.t(language, "Đã cấp quyền Termux RUN_COMMAND.", "Termux RUN_COMMAND permission granted.")
+      else VuzStrings.t(language, "Chưa cấp RUN_COMMAND. Hãy bật thủ công trong Cài đặt ứng dụng.", "RUN_COMMAND denied. Enable it in App Info -> Permissions."),
     )
   }
 
@@ -83,6 +96,19 @@ fun SetupCenterSheet(
       backendProbe = backendProbe,
       hasGoogleSignIn = hasGoogleSignIn,
     )
+  }
+
+  val termuxSteps = remember(
+    refreshTick,
+    appMode,
+    settings,
+    backendProbe,
+  ) {
+    if (appMode == AppMode.DEVELOPER) {
+      SetupCenterEngine.collectTermuxSetupSequence(context, settings, backendProbe)
+    } else {
+      emptyList()
+    }
   }
 
   fun handleFix(item: SetupCheckItem) {
@@ -181,6 +207,135 @@ fun SetupCenterSheet(
         trackColor = SurfaceBorder,
         modifier = Modifier.fillMaxWidth().height(6.dp),
       )
+
+      val firstPending = snapshot.items.firstOrNull { it.state != SetupCheckState.PASS && it.fixAction != SetupFixAction.NONE }
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        Button(
+          onClick = {
+            if (firstPending != null) {
+              handleFix(firstPending)
+            } else {
+              refreshTick += 1
+              onShowBanner(VuzStrings.t(language, "Tất cả hạng mục kiểm tra đều đã đạt!", "All setup checks passed!"))
+            }
+          },
+          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("setup_center_fix_all_button"),
+        ) {
+          Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text(
+            if (firstPending != null) VuzStrings.t(language, "Sửa tất cả (Bước tiếp theo)", "Fix All (Next Step)")
+            else VuzStrings.t(language, "Tất cả đã sẵn sàng", "All Ready"),
+            maxLines = 1,
+          )
+        }
+        if (appMode == AppMode.DEVELOPER) {
+          OutlinedButton(
+            onClick = { showTermuxWizard = !showTermuxWizard },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("setup_center_termux_s1_s7_toggle"),
+          ) {
+            Text(
+              if (showTermuxWizard) VuzStrings.t(language, "Ẩn S1–S7", "Hide S1–S7")
+              else VuzStrings.t(language, "Termux S1–S7", "Termux S1–S7"),
+              maxLines = 1,
+            )
+          }
+        }
+      }
+
+      AnimatedVisibility(visible = showTermuxWizard && termuxSteps.isNotEmpty()) {
+        val passedS = termuxSteps.count { it.state == SetupCheckState.PASS }
+        CyberCard(accentColor = ElectricPurple) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              VuzStrings.t(language, "Chuỗi thiết lập Termux S1–S7 ($passedS/${termuxSteps.size})", "Termux S1–S7 Sequence ($passedS/${termuxSteps.size})"),
+              style = MaterialTheme.typography.titleSmall,
+              color = ElectricPurple,
+              fontWeight = FontWeight.Bold,
+            )
+            NeonBadge("1-TAP", NeonCyan)
+          }
+          Spacer(Modifier.height(6.dp))
+          termuxSteps.forEach { step ->
+            val stepAccent = when (step.state) {
+              SetupCheckState.PASS -> EmeraldSuccess
+              SetupCheckState.WARN -> AmberWarning
+              SetupCheckState.FAIL -> RoseDanger
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              NeonBadge(step.code, stepAccent)
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  VuzStrings.t(language, step.titleVi, step.titleEn),
+                  style = MaterialTheme.typography.labelMedium,
+                  color = TextPrimary,
+                )
+                Text(
+                  VuzStrings.t(language, step.statusDetailVi, step.statusDetailEn),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = TextSecondary,
+                )
+              }
+              if (step.state != SetupCheckState.PASS || step.shellCommand.isNotBlank() || step.shizukuOptionalCommand.isNotBlank()) {
+                FilledTonalButton(
+                  onClick = {
+                    when (step.kind) {
+                      SetupStepKind.CHECK_TERMUX, SetupStepKind.VERIFY_LOCAL_SERVER, SetupStepKind.VERIFY_DISPATCH_CHANNEL -> {
+                        onDismiss()
+                        onOpenDevTab(StudioTab.TERMUX_DOCTOR)
+                      }
+                      SetupStepKind.REQUEST_RUN_COMMAND -> {
+                        if (DistributionPolicy.allowTermuxBridge) {
+                          runCmdLauncher.launch(PrivilegeAndTermuxBridge.PERMISSION_TERMUX_RUN_COMMAND)
+                        } else {
+                          onShowBanner(VuzStrings.t(language, "Kênh Store không yêu cầu RUN_COMMAND.", "Store channel omits RUN_COMMAND."))
+                        }
+                      }
+                      SetupStepKind.ENABLE_EXTERNAL_APPS, SetupStepKind.BOOTSTRAP_PACKAGES -> {
+                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cb.setPrimaryClip(ClipData.newPlainText("vztool_setup_${step.code}", step.shellCommand))
+                        onAuditAction("setup_center_${step.code}", "Copied setup command", "INFO")
+                        val launch = VuzKitManager.launchTermuxInteractiveIntent(context)
+                        if (launch != null) {
+                          onShowBanner(VuzStrings.t(language, "Đã chép lệnh ${step.code}. Dán vào Termux để chạy.", "Copied ${step.code} command. Paste in Termux."))
+                          runCatching { context.startActivity(launch) }
+                        } else {
+                          onShowBanner(VuzStrings.t(language, "Đã chép lệnh ${step.code} vào Clipboard.", "Copied ${step.code} command."))
+                        }
+                      }
+                      SetupStepKind.BATTERY_AND_PHANTOM -> {
+                        val intent = runCatching {
+                          Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }.getOrElse {
+                          Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        runCatching { context.startActivity(intent) }
+                        if (step.shizukuOptionalCommand.isNotBlank()) {
+                          val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                          cb.setPrimaryClip(ClipData.newPlainText("vztool_phantom_cmd", step.shizukuOptionalCommand))
+                          onShowBanner(VuzStrings.t(language, "Đã mở Cài đặt Pin & chép lệnh Shizuku Phantom Process.", "Opened Battery Settings & copied Shizuku command."))
+                        }
+                      }
+                    }
+                  },
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("setup_step_${step.code.lowercase()}_btn"),
+                ) {
+                  Text(VuzStrings.t(language, step.actionLabelVi, step.actionLabelEn), maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                }
+              }
+            }
+          }
+        }
+      }
 
       LazyColumn(
         modifier = Modifier.weight(1f, fill = false).heightIn(max = 420.dp),

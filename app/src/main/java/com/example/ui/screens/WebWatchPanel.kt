@@ -5,9 +5,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AddAlert
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PriceCheck
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
@@ -252,7 +252,7 @@ fun WebWatchPanel(
               },
               modifier = Modifier.weight(1.1f).heightIn(min = 48.dp).testTag("webwatch_open_${watch.id}"),
             ) {
-              Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+              Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
               Text(VuzStrings.t(language, "Mở trang tự mua", "Open to Buy"), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

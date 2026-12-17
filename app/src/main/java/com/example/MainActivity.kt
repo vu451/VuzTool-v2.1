@@ -26,6 +26,8 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -63,6 +65,8 @@ import com.example.tools.ShareActionDispatcher
 import com.example.tools.ShareIntentParser
 import com.example.tools.SharedPayload
 import com.example.tools.ToolDefinitions
+import com.example.tools.VuzDeepLinkAction
+import com.example.tools.VuzDeepLinkRouter
 import com.example.ui.PersonalSyncViewModel
 import com.example.ui.VuzViewModel
 import com.example.ui.components.ApkCheckerDialog
@@ -106,6 +110,7 @@ class MainActivity : FragmentActivity() {
   private val widgetDestState = MutableStateFlow<String?>(null)
   private val sharedPayloadState = MutableStateFlow<SharedPayload?>(null)
   private val bridgeRequestState = MutableStateFlow<BridgeDeepLinkRequest?>(null)
+  private val vuzDeepLinkState = MutableStateFlow<VuzDeepLinkAction?>(null)
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -113,6 +118,7 @@ class MainActivity : FragmentActivity() {
     configureAppCheck(this, intent)
     ReminderNotifier.ensureChannel(this)
     bridgeRequestState.value = PrivilegeAndTermuxBridge.parseBridgeDeepLinkRequest(intent?.data)
+    vuzDeepLinkState.value = VuzDeepLinkRouter.parse(intent?.data)
     widgetDestState.value = intent?.getStringExtra(VuzQuickWidgetProvider.EXTRA_VUZ_DEST)
     sharedPayloadState.value = ShareIntentParser.parse(intent, contentResolver)
     enableEdgeToEdge()
@@ -128,10 +134,13 @@ class MainActivity : FragmentActivity() {
         val pendingWidgetDest by widgetDestState.collectAsStateWithLifecycle()
         val pendingSharedPayload by sharedPayloadState.collectAsStateWithLifecycle()
         val pendingBridgeRequest by bridgeRequestState.collectAsStateWithLifecycle()
+        val pendingVuzDeepLink by vuzDeepLinkState.collectAsStateWithLifecycle()
         VuzToolApp(
           vm = rootVm,
           bridgeRequest = pendingBridgeRequest,
           onConsumeBridgeRequest = { bridgeRequestState.value = null },
+          vuzDeepLinkAction = pendingVuzDeepLink,
+          onConsumeVuzDeepLink = { vuzDeepLinkState.value = null },
           widgetDestination = pendingWidgetDest,
           onConsumeWidgetDestination = { widgetDestState.value = null },
           sharedPayload = pendingSharedPayload,
@@ -146,6 +155,9 @@ class MainActivity : FragmentActivity() {
     setIntent(intent)
     PrivilegeAndTermuxBridge.parseBridgeDeepLinkRequest(intent.data)?.let {
       bridgeRequestState.value = it
+    }
+    VuzDeepLinkRouter.parse(intent.data)?.let {
+      vuzDeepLinkState.value = it
     }
     intent.getStringExtra(VuzQuickWidgetProvider.EXTRA_VUZ_DEST)?.let {
       widgetDestState.value = it
@@ -164,6 +176,8 @@ fun VuzToolApp(
   initialBridgePayload: String? = null,
   bridgeRequest: BridgeDeepLinkRequest? = null,
   onConsumeBridgeRequest: () -> Unit = {},
+  vuzDeepLinkAction: VuzDeepLinkAction? = null,
+  onConsumeVuzDeepLink: () -> Unit = {},
   widgetDestination: String? = null,
   onConsumeWidgetDestination: () -> Unit = {},
   sharedPayload: SharedPayload? = null,
@@ -245,8 +259,8 @@ fun VuzToolApp(
   val backendUsername by vm.backendUsername.collectAsStateWithLifecycle()
   val licenseSyncing by vm.licenseSyncing.collectAsStateWithLifecycle()
   val appMode = settings.appMode
-  var apkCheckerExpectedSha by remember { mutableStateOf<String?>(null) }
-  var showSetupCenterSheet by remember { mutableStateOf(false) }
+  var apkCheckerExpectedSha by rememberSaveable { mutableStateOf<String?>(null) }
+  var showSetupCenterSheet by rememberSaveable { mutableStateOf(false) }
 
   val lifecycleOwner = LocalLifecycleOwner.current
   DisposableEffect(lifecycleOwner) {
@@ -282,20 +296,26 @@ fun VuzToolApp(
   }
 
   val language = settings.language
-  var currentDest by remember { mutableStateOf(MainDestination.HOME) }
+  var currentDest by rememberSaveable(
+    stateSaver = Saver(
+      save = { it.route },
+      restore = { r -> MainDestination.entries.firstOrNull { it.route == r } ?: MainDestination.HOME },
+    ),
+  ) { mutableStateOf(MainDestination.HOME) }
   var pendingToolOpen by remember { mutableStateOf<ToolDefinition?>(null) }
-  var pendingToolCategory by remember { mutableStateOf<ToolCategory?>(null) }
-  var pendingToolWebWatch by remember { mutableStateOf(false) }
-  var pendingToolUltraLab by remember { mutableStateOf(false) }
-  var pendingAiPrompt by remember { mutableStateOf<String?>(null) }
-  var pendingStudioTab by remember { mutableStateOf<StudioTab?>(null) }
-  var pendingStudioCode by remember { mutableStateOf<String?>(null) }
-  var pendingStudioLang by remember { mutableStateOf<String?>(null) }
-  var pendingStudioFile by remember { mutableStateOf<String?>(null) }
-  var personalTab by remember { mutableStateOf(PersonalTab.NOTES) }
-  var personalUtility by remember { mutableStateOf(DailyUtilityTool.EVERYDAY) }
-  var showGuideDialog by remember { mutableStateOf(false) }
-  var showCommandPalette by remember { mutableStateOf(false) }
+  var pendingToolCategory by rememberSaveable { mutableStateOf<ToolCategory?>(null) }
+  var pendingToolWebWatch by rememberSaveable { mutableStateOf(false) }
+  var pendingToolUltraLab by rememberSaveable { mutableStateOf(false) }
+  var pendingToolUltraSection by rememberSaveable { mutableStateOf(UltraSection.CATALOG_200) }
+  var pendingAiPrompt by rememberSaveable { mutableStateOf<String?>(null) }
+  var pendingStudioTab by rememberSaveable { mutableStateOf<StudioTab?>(null) }
+  var pendingStudioCode by rememberSaveable { mutableStateOf<String?>(null) }
+  var pendingStudioLang by rememberSaveable { mutableStateOf<String?>(null) }
+  var pendingStudioFile by rememberSaveable { mutableStateOf<String?>(null) }
+  var personalTab by rememberSaveable { mutableStateOf(PersonalTab.NOTES) }
+  var personalUtility by rememberSaveable { mutableStateOf(DailyUtilityTool.EVERYDAY) }
+  var showGuideDialog by rememberSaveable { mutableStateOf(false) }
+  var showCommandPalette by rememberSaveable { mutableStateOf(false) }
 
   val isWorkspaceEntered = !isBooting && settings.onboardingCompleted &&
     (session != null || firebaseUser != null || settings.guestOfflineActive)
@@ -309,6 +329,40 @@ fun VuzToolApp(
   LaunchedEffect(appMode, currentDest) {
     if (appMode == AppMode.NORMAL && currentDest in setOf(MainDestination.DEV_STUDIO, MainDestination.ONLINE, MainDestination.CATEGORIES)) {
       currentDest = MainDestination.HOME
+    }
+  }
+
+  LaunchedEffect(isWorkspaceEntered, vuzDeepLinkAction) {
+    val action = vuzDeepLinkAction ?: return@LaunchedEffect
+    if (!isWorkspaceEntered) return@LaunchedEffect
+    when (action) {
+      is VuzDeepLinkAction.OpenTool -> {
+        val def = ToolDefinitions.find(action.toolId)
+        if (def != null) {
+          pendingToolOpen = def
+          currentDest = MainDestination.TOOLS
+        } else {
+          vm.postBanner(VuzStrings.t(language, "Không tìm thấy công cụ: ${action.toolId}", "Tool not found: ${action.toolId}"))
+        }
+        onConsumeVuzDeepLink()
+      }
+      VuzDeepLinkAction.OpenSetupCenter -> {
+        showSetupCenterSheet = true
+        onConsumeVuzDeepLink()
+      }
+      VuzDeepLinkAction.OpenAiHub -> {
+        currentDest = MainDestination.AI
+        onConsumeVuzDeepLink()
+      }
+      VuzDeepLinkAction.OpenShadowHub -> {
+        pendingToolUltraSection = UltraSection.SHADOW_HUB
+        pendingToolUltraLab = true
+        currentDest = MainDestination.TOOLS
+        onConsumeVuzDeepLink()
+      }
+      is VuzDeepLinkAction.ConfirmImportConfig, is VuzDeepLinkAction.ConfirmAddBot -> {
+        // Rendered inside confirmation AlertDialog below
+      }
     }
   }
 
@@ -791,6 +845,7 @@ fun VuzToolApp(
                   onShowBanner = vm::postBanner,
                   settings = settings,
                   initialTabUltraLab = pendingToolUltraLab,
+                  initialUltraSection = pendingToolUltraSection,
                   onConsumeInitialUltraLab = { pendingToolUltraLab = false },
                   onOpenStudioTab = { tab ->
                     pendingStudioTab = tab
@@ -1259,6 +1314,14 @@ fun VuzToolApp(
             CommandPaletteActions.OPEN_STORE -> {
               currentDest = MainDestination.STORE
             }
+            CommandPaletteActions.OPEN_SETUP -> {
+              showSetupCenterSheet = true
+            }
+            CommandPaletteActions.OPEN_SHADOW_HUB -> {
+              pendingToolUltraSection = UltraSection.SHADOW_HUB
+              pendingToolUltraLab = true
+              currentDest = MainDestination.TOOLS
+            }
           }
         }
       },
@@ -1389,9 +1452,112 @@ fun VuzToolApp(
     )
   }
 
+  if (isWorkspaceEntered && !appLocked && vuzDeepLinkAction != null) {
+    when (vuzDeepLinkAction) {
+      is VuzDeepLinkAction.ConfirmImportConfig -> {
+        AlertDialog(
+          onDismissRequest = onConsumeVuzDeepLink,
+          containerColor = SurfaceDark,
+          title = {
+            Text(
+              VuzStrings.t(language, "Xác nhận nhập cấu hình vuz://", "Confirm vuz:// Config Import"),
+              color = NeonCyan,
+            )
+          },
+          text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Text(
+                VuzStrings.t(
+                  language,
+                  "Một liên kết ngoài yêu cầu mở trang nhập cấu hình Shadow Hub / Plugin. Kiểm tra nguồn trước khi mở:",
+                  "An external link requested opening the Shadow Hub / Plugin import screen. Verify the source:",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+              )
+              if (vuzDeepLinkAction.displayName.isNotBlank()) {
+                Text(vuzDeepLinkAction.displayName, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+              }
+              Text(vuzDeepLinkAction.sourceUrl, style = MaterialTheme.typography.labelMedium, color = AmberWarning)
+            }
+          },
+          confirmButton = {
+            Button(
+              onClick = {
+                vm.auditBridgeCommand("vuz_deeplink_import", vuzDeepLinkAction.sourceUrl.take(160), "INFO")
+                currentDest = MainDestination.STORE
+                onConsumeVuzDeepLink()
+              },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("vuz_deeplink_confirm_button"),
+            ) {
+              Text(VuzStrings.t(language, "Mở xem trước", "Open Preview"))
+            }
+          },
+          dismissButton = {
+            TextButton(onClick = onConsumeVuzDeepLink, modifier = Modifier.heightIn(min = 48.dp)) {
+              Text(VuzStrings.t(language, "Hủy", "Cancel"))
+            }
+          },
+        )
+      }
+      is VuzDeepLinkAction.ConfirmAddBot -> {
+        AlertDialog(
+          onDismissRequest = onConsumeVuzDeepLink,
+          containerColor = SurfaceDark,
+          title = {
+            Text(
+              VuzStrings.t(language, "Xác nhận thêm Bot qua vuz://", "Confirm vuz:// Add Bot"),
+              color = NeonCyan,
+            )
+          },
+          text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text(
+                VuzStrings.t(
+                  language,
+                  "Liên kết ngoài yêu cầu mở cấu hình Bot (${vuzDeepLinkAction.botType}). Không tự động bật quyền shell.",
+                  "External link requested configuring a Bot (${vuzDeepLinkAction.botType}). Shell execution stays disabled by default.",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+              )
+              Text("Bot: ${vuzDeepLinkAction.name}", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+              if (vuzDeepLinkAction.endpointUrl.isNotBlank()) {
+                Text(vuzDeepLinkAction.endpointUrl, style = MaterialTheme.typography.labelSmall, color = AmberWarning)
+              }
+            }
+          },
+          confirmButton = {
+            Button(
+              onClick = {
+                vm.auditBridgeCommand("vuz_deeplink_add_bot", "${vuzDeepLinkAction.name}:${vuzDeepLinkAction.botType}", "INFO")
+                if (appMode == AppMode.DEVELOPER) {
+                  currentDest = MainDestination.ONLINE
+                } else {
+                  pendingToolUltraLab = true
+                  currentDest = MainDestination.TOOLS
+                }
+                onConsumeVuzDeepLink()
+              },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("vuz_deeplink_addbot_confirm_button"),
+            ) {
+              Text(VuzStrings.t(language, "Mở cấu hình Bot", "Open Bot Config"))
+            }
+          },
+          dismissButton = {
+            TextButton(onClick = onConsumeVuzDeepLink, modifier = Modifier.heightIn(min = 48.dp)) {
+              Text(VuzStrings.t(language, "Từ chối", "Decline"))
+            }
+          },
+        )
+      }
+      else -> Unit
+    }
+  }
+
   if (appLocked) {
-    var pinInput by remember { mutableStateOf("") }
-    var pinError by remember { mutableStateOf(false) }
+    var pinInput by rememberSaveable { mutableStateOf("") }
+    var pinError by rememberSaveable { mutableStateOf(false) }
     Dialog(
       onDismissRequest = {},
       properties = DialogProperties(

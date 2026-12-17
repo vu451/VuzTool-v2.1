@@ -9,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -396,7 +397,7 @@ fun TermuxX11DesktopPanel(
         onClick = { showTroubleshooting = !showTroubleshooting },
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
       ) {
-        Icon(Icons.Filled.HelpOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+        Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
         Text(VuzStrings.t(language, "Khắc phục lỗi thường gặp (OOM / Signal 9 / Play Store)", "X11 Troubleshooting Guide"))
       }

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -84,8 +85,8 @@ fun PersonalScreen(
   onNavigateLicenses: () -> Unit = {},
   onShowBanner: (String) -> Unit = {},
 ) {
-  var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
-  var selectedUtility by remember(initialUtility) { mutableStateOf(initialUtility) }
+  var selectedTab by rememberSaveable(initialTab) { mutableStateOf(initialTab) }
+  var selectedUtility by rememberSaveable(initialUtility) { mutableStateOf(initialUtility) }
 
   Column(
     modifier = Modifier
@@ -233,10 +234,10 @@ private fun NotesAndVaultView(
   onResolveConflict: (PersonalNoteEntity, Boolean) -> Unit,
 ) {
   val context = LocalContext.current
-  var query by remember { mutableStateOf("") }
-  var filterCategory by remember { mutableStateOf<NoteCategory?>(null) }
+  var query by rememberSaveable { mutableStateOf("") }
+  var filterCategory by rememberSaveable { mutableStateOf<NoteCategory?>(null) }
   var editingNote by remember { mutableStateOf<PersonalNoteEntity?>(null) }
-  var showEditor by remember { mutableStateOf(false) }
+  var showEditor by rememberSaveable { mutableStateOf(false) }
   val revealedVaultIds = remember { mutableStateMapOf<String, Boolean>() }
   val dateFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
 
@@ -519,11 +520,11 @@ private fun TodosAndCalendarView(
   onDeleteTodo: (PersonalTodoEntity) -> Unit,
 ) {
   val context = LocalContext.current
-  var showAdd by remember { mutableStateOf(false) }
-  var showCalendar by remember { mutableStateOf(true) }
-  var dateFilter by remember { mutableIntStateOf(0) } // 0=All, 1=Today, 2=Upcoming
-  var calMonthOffset by remember { mutableIntStateOf(0) }
-  var selectedDayMillis by remember { mutableStateOf<Long?>(null) }
+  var showAdd by rememberSaveable { mutableStateOf(false) }
+  var showCalendar by rememberSaveable { mutableStateOf(true) }
+  var dateFilter by rememberSaveable { mutableIntStateOf(0) } // 0=All, 1=Today, 2=Upcoming
+  var calMonthOffset by rememberSaveable { mutableIntStateOf(0) }
+  var selectedDayMillis by rememberSaveable { mutableStateOf<Long?>(null) }
   val dateFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
 
   val displayCal = remember(calMonthOffset) {
