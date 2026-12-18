@@ -160,7 +160,7 @@ class SystemAndDiagExecutor(
     @Suppress("DEPRECATION")
     val refreshRate = runCatching {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        context.display?.refreshRate ?: 60f
+        context.display.refreshRate
       } else {
         (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.refreshRate
       }

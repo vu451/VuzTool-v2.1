@@ -24,7 +24,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
-class PersonalSyncViewModel @JvmOverloads constructor(
+class PersonalSyncViewModel(
   application: Application,
 ) : AndroidViewModel(application) {
   private val repo = VuzRepository.shared(application)

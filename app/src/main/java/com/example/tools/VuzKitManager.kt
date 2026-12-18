@@ -345,10 +345,10 @@ object VuzKitManager {
     val parsed = runCatching {
       val j = JSONObject(raw)
       if (j.has("error")) {
-        val err = j.opt("error")
-        when (err) {
+        when (val err = j.opt("error")) {
+          null -> ""
           is JSONObject -> err.optString("message", err.toString())
-          else -> err?.toString().orEmpty()
+          else -> err.toString()
         }
       } else {
         j.optString("message", "")

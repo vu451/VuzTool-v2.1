@@ -520,7 +520,7 @@ object VuzScriptManager {
    */
   fun buildVerifiedMultiInstallerStdin(items: List<BundledVuzAsset>): Result<String> {
     if (items.isEmpty()) return Result.failure(IllegalArgumentException("No assets supplied"))
-    val jsonArr = JSONArray()
+    val pyEntries = mutableListOf<String>()
     for (item in items) {
       val cleanExpected = item.sha256.trim().lowercase()
       if (cleanExpected.length != 64 || !cleanExpected.all { it in '0'..'9' || it in 'a'..'f' }) {
@@ -530,20 +530,18 @@ object VuzScriptManager {
       if (actual != cleanExpected) {
         return Result.failure(SecurityException("SHA-256 mismatch for ${item.packageName}"))
       }
-      jsonArr.put(
-        JSONObject()
-          .put("name", item.packageName)
-          .put("version", item.version)
-          .put("sha256", cleanExpected)
-          .put("target", item.targetPath)
-          .put("b64", Base64.getEncoder().encodeToString(item.scriptBytes))
-          .put("mode", if (item.executable) 493 else 420), // 0o755 vs 0o644
+      val nameB64 = Base64.getEncoder().encodeToString(item.packageName.toByteArray(StandardCharsets.UTF_8))
+      val verB64 = Base64.getEncoder().encodeToString(item.version.toByteArray(StandardCharsets.UTF_8))
+      val targetB64 = Base64.getEncoder().encodeToString(item.targetPath.toByteArray(StandardCharsets.UTF_8))
+      val payloadB64 = Base64.getEncoder().encodeToString(item.scriptBytes)
+      val mode = if (item.executable) 493 else 420 // 0o755 vs 0o644
+      pyEntries.add(
+        """{"name": base64.b64decode("$nameB64").decode("utf-8"), "version": base64.b64decode("$verB64").decode("utf-8"), "sha256": "$cleanExpected", "target": base64.b64decode("$targetB64").decode("utf-8"), "b64": "$payloadB64", "mode": $mode}""",
       )
     }
-    val itemsLiteral = jsonArr.toString()
     val installer = """
       import base64, hashlib, json, os, sys
-      ITEMS = json.loads(${JSONObject.quote(itemsLiteral)})
+      ITEMS = [${pyEntries.joinToString(", ")}]
       decoded = []
       for item in ITEMS:
           raw = base64.b64decode(item["b64"])

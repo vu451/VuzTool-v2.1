@@ -202,13 +202,13 @@ object TermuxX11Manager {
           },
           detailVi = when {
             !termuxInstalled -> "Chưa cài đặt com.termux."
-            isPlayStore -> "Phát hiện cài từ Play Store (${termuxPkg?.versionName.orEmpty()}) — bản cũ dễ lỗi X11/kho gói!"
-            else -> "Đã cài ${termuxPkg?.versionName.orEmpty()} (nguồn: ${installerPkg.ifBlank { "sideload/F-Droid" }})."
+            isPlayStore -> "Phát hiện cài từ Play Store (${termuxPkg.versionName.orEmpty()}) — bản cũ dễ lỗi X11/kho gói!"
+            else -> "Đã cài ${termuxPkg.versionName.orEmpty()} (nguồn: ${installerPkg.ifBlank { "sideload/F-Droid" }})."
           },
           detailEn = when {
             !termuxInstalled -> "com.termux is not installed."
-            isPlayStore -> "Installed from Play Store (${termuxPkg?.versionName.orEmpty()}) — outdated repo/X11 issues!"
-            else -> "Installed ${termuxPkg?.versionName.orEmpty()} (source: ${installerPkg.ifBlank { "sideload/F-Droid" }})."
+            isPlayStore -> "Installed from Play Store (${termuxPkg.versionName.orEmpty()}) — outdated repo/X11 issues!"
+            else -> "Installed ${termuxPkg.versionName.orEmpty()} (source: ${installerPkg.ifBlank { "sideload/F-Droid" }})."
           },
           fixStepsVi = "Cài bản Termux từ GitHub Releases hoặc F-Droid để hỗ trợ kho x11-repo đầy đủ.",
           fixStepsEn = "Install Termux from GitHub Releases or F-Droid for full x11-repo compatibility.",
@@ -223,12 +223,12 @@ object TermuxX11Manager {
           titleEn = "B. Termux:X11 App (com.termux.x11)",
           status = if (x11Installed) TermuxDoctorStatus.PASS else TermuxDoctorStatus.FAIL,
           detailVi = if (x11Installed) {
-            "Đã cài đặt Termux:X11 ${x11Pkg?.versionName.orEmpty()}."
+            "Đã cài đặt Termux:X11 ${x11Pkg.versionName.orEmpty()}."
           } else {
             "Chưa cài Termux:X11 để hiển thị màn hình Linux GUI."
           },
           detailEn = if (x11Installed) {
-            "Termux:X11 ${x11Pkg?.versionName.orEmpty()} installed."
+            "Termux:X11 ${x11Pkg.versionName.orEmpty()} installed."
           } else {
             "Termux:X11 is missing (required for GUI desktop)."
           },

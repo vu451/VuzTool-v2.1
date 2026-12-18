@@ -197,7 +197,7 @@ class OtaDownloadWorker(
             val baseOffset = if (validResume) existingBytes else 0L
             val remainingLen = body.contentLength()
             val total = when {
-              validResume && rangeInfo?.total != null -> rangeInfo.total
+              validResume && rangeInfo.total != null -> rangeInfo.total
               remainingLen > 0L -> baseOffset + remainingLen
               else -> expectedSize
             }
@@ -247,7 +247,7 @@ class OtaDownloadWorker(
             }
           }
 
-          if (abortResult != null) return abortResult!!
+          abortResult?.let { return it }
           if (!needCleanRetry) break
         }
 

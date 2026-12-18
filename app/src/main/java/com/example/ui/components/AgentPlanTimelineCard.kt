@@ -446,7 +446,7 @@ private fun AgentT3StrongConfirmDialog(
         if (biometricRequired) {
           OutlinedButton(
             onClick = {
-              val activity = context as? FragmentActivity ?: return@OutlinedButton
+              val activity = context
               val executor = ContextCompat.getMainExecutor(activity)
               val prompt = BiometricPrompt(
                 activity,

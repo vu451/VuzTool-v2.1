@@ -123,14 +123,14 @@ class VuzBotAndLoadTestUltraTest {
         val validScript = VuzScriptManager.buildVerifiedMultiInstallerStdin(listOf(localBot)).getOrThrow()
         val tamperedScript = validScript.replace(botAsset.sha256, "f".repeat(64))
 
-        val badProc = ProcessBuilder("python3", "-").apply {
+        val badProc = ProcessBuilder("python3", "-W", "error", "-").apply {
           environment()["HOME"] = tmpHome.absolutePath
         }.start()
         badProc.outputStream.bufferedWriter().use { it.write(tamperedScript) }
         assertEquals(3, badProc.waitFor())
         assertFalse(targetBot.exists())
 
-        val okProc = ProcessBuilder("python3", "-").apply {
+        val okProc = ProcessBuilder("python3", "-W", "error", "-").apply {
           environment()["HOME"] = tmpHome.absolutePath
           redirectErrorStream(true)
         }.start()
