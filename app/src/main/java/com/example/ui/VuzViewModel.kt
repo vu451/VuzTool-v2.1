@@ -19,6 +19,7 @@ import com.example.data.remote.AppUpdateInfo
 import com.example.data.remote.BackendProbeResult
 import com.example.data.remote.GoogleAuthHelper
 import com.example.data.remote.VersionComparator
+import com.example.data.remote.VuzBotMetricsSnapshot
 import com.example.data.repo.E2EBackupManager
 import com.example.data.repo.VuzRepository
 import com.example.security.DistributionPolicy
@@ -56,6 +57,13 @@ import java.util.UUID
 data class ToolRunUiState(
   val runningToolId: String? = null,
   val lastResult: ToolExecutionResult? = null,
+)
+
+data class BotChatTurn(
+  val id: Long = System.nanoTime(),
+  val isUser: Boolean,
+  val text: String,
+  val timestampMs: Long = System.currentTimeMillis(),
 )
 
 class VuzViewModel(application: Application) : AndroidViewModel(application) {
@@ -114,6 +122,12 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _botBusy = MutableStateFlow(false)
   val botBusy: StateFlow<Boolean> = _botBusy.asStateFlow()
+
+  private val _vuzBotMetrics = MutableStateFlow<VuzBotMetricsSnapshot?>(null)
+  val vuzBotMetrics: StateFlow<VuzBotMetricsSnapshot?> = _vuzBotMetrics.asStateFlow()
+
+  private val _botChatMessages = MutableStateFlow<List<BotChatTurn>>(emptyList())
+  val botChatMessages: StateFlow<List<BotChatTurn>> = _botChatMessages.asStateFlow()
 
   private val _signedCatalog = MutableStateFlow(SignedPluginManager.loadBuiltInVerifiedCatalog())
   val signedCatalog: StateFlow<VerifiedPluginCatalog> = _signedCatalog.asStateFlow()
@@ -1810,6 +1824,76 @@ class VuzViewModel(application: Application) : AndroidViewModel(application) {
       _botActionStatus.value = res.message
       _botBusy.value = false
     }
+  }
+
+  fun saveVuzBotConfig(gatewayUrl: String, secret: String?) {
+    viewModelScope.launch {
+      repo.botConnectorStore.saveVuzBotConfig(gatewayUrl, secret)
+      _botSummary.value = repo.botConnectorStore.getSummary()
+      _botActionStatus.value = "Đã lưu cấu hình VuzBot Gateway (mã hóa AES-GCM)."
+    }
+  }
+
+  fun clearVuzBotSecret() {
+    viewModelScope.launch {
+      repo.botConnectorStore.clearVuzBotSecret()
+      _botSummary.value = repo.botConnectorStore.getSummary()
+      _botActionStatus.value = "Đã xóa VuzBot HMAC Secret."
+    }
+  }
+
+  fun testVuzBotGateway(gatewayUrlOverride: String? = null) {
+    viewModelScope.launch {
+      _botBusy.value = true
+      val url = gatewayUrlOverride?.trim()?.takeIf { it.isNotBlank() }
+        ?: repo.botConnectorStore.getVuzBotGatewayUrl()
+      val health = repo.botWebhookClient.probeVuzBotHealth(url)
+      if (health.success) {
+        val metrics = repo.botWebhookClient.fetchVuzBotMetrics(url)
+        _vuzBotMetrics.value = metrics
+      }
+      _botActionStatus.value = if (health.detail.isNotBlank()) "${health.message} (${health.detail})" else health.message
+      _botBusy.value = false
+    }
+  }
+
+  fun sendVuzBotNotify(text: String, gatewayUrlOverride: String? = null, secretOverride: String? = null) {
+    viewModelScope.launch {
+      _botBusy.value = true
+      val url = gatewayUrlOverride?.trim()?.takeIf { it.isNotBlank() }
+        ?: repo.botConnectorStore.getVuzBotGatewayUrl()
+      val secret = secretOverride?.trim()?.takeIf { it.isNotBlank() }
+        ?: repo.botConnectorStore.getVuzBotSecret()
+      val res = repo.botWebhookClient.sendVuzBotNotify(url, secret, text)
+      _botActionStatus.value = res.message
+      _botBusy.value = false
+    }
+  }
+
+  fun askVuzBotHook(
+    userId: String,
+    text: String,
+    gatewayUrlOverride: String? = null,
+    secretOverride: String? = null,
+  ) {
+    val clean = text.trim()
+    if (clean.isEmpty()) return
+    viewModelScope.launch {
+      _botBusy.value = true
+      _botChatMessages.value = (_botChatMessages.value + BotChatTurn(isUser = true, text = clean)).takeLast(40)
+      val url = gatewayUrlOverride?.trim()?.takeIf { it.isNotBlank() }
+        ?: repo.botConnectorStore.getVuzBotGatewayUrl()
+      val secret = secretOverride?.trim()?.takeIf { it.isNotBlank() }
+        ?: repo.botConnectorStore.getVuzBotSecret()
+      val res = repo.botWebhookClient.askVuzBotHook(url, secret, userId, clean)
+      _botChatMessages.value = (_botChatMessages.value + BotChatTurn(isUser = false, text = res.message)).takeLast(40)
+      _botActionStatus.value = if (res.success) "VuzBot đã phản hồi." else res.message
+      _botBusy.value = false
+    }
+  }
+
+  fun clearBotChatConsole() {
+    _botChatMessages.value = emptyList()
   }
 
   // ==================== WORKFLOWS & RECIPES ====================

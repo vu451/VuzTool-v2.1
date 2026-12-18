@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.common.VuzErrorRegistry
 import com.example.data.local.AppMode
 import com.example.data.local.SystemSettingsState
@@ -37,6 +38,8 @@ import com.example.security.DistributionPolicy
 import com.example.tools.*
 import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonBadge
+import com.example.ui.components.VuzCliDiagnosticBanner
+import com.example.ui.components.VuzCliVersionCard
 import com.example.ui.theme.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -55,6 +58,7 @@ fun SetupCenterSheet(
   onAuditAction: (String, String, String) -> Unit = { _, _, _ -> },
 ) {
   val context = LocalContext.current
+  val execState by PrivilegeAndTermuxBridge.execState.collectAsStateWithLifecycle()
   var refreshTick by remember { mutableIntStateOf(0) }
   var expandedJargonIds by rememberSaveable { mutableStateOf(emptySet<String>()) }
   var showTermuxWizard by rememberSaveable { mutableStateOf(false) }
@@ -341,6 +345,25 @@ fun SetupCenterSheet(
         modifier = Modifier.weight(1f, fill = false).heightIn(max = 420.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
+        if (appMode == AppMode.DEVELOPER) {
+          item(key = "vuz_cli_version_card") {
+            VuzCliVersionCard(
+              language = language,
+              context = context,
+              onShowBanner = onShowBanner,
+              onAuditAction = onAuditAction,
+            )
+          }
+          item(key = "vuz_cli_diagnostic_banner") {
+            VuzCliDiagnosticBanner(
+              language = language,
+              context = context,
+              execState = execState,
+              onShowBanner = onShowBanner,
+              onAuditAction = onAuditAction,
+            )
+          }
+        }
         items(snapshot.items, key = { it.id }) { item ->
           val accent = when (item.state) {
             SetupCheckState.PASS -> EmeraldSuccess

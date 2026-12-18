@@ -26,6 +26,7 @@ from .tools import (
     stop_x11_desktop,
     strip_jpeg_exif_bytes,
 )
+from . import vuzbot
 from .vuz_kit import collect_kit_status, main as kit_main
 
 
@@ -132,6 +133,46 @@ def _interactive_tui(client: TermuxBackendClient) -> int:
         input(f"\n{DIM}[Press Enter]{RESET}")
 
 
+def _help_payload(parser: argparse.ArgumentParser) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "package": "vuz-tool-termux",
+        "version": __version__,
+        "usage": parser.format_usage().strip(),
+        "commands": [
+            "--version",
+            "help",
+            "--diag",
+            "doctor",
+            "--auth-diag",
+            "--bridge",
+            "--bridge-ping",
+            "--x11-status",
+            "--x11-stop",
+            "--x11-enable-external",
+            "--enable-external-apps",
+            "--kit",
+            "--kit-status",
+            "--kit-check",
+            "--kit-test",
+            "--kit-detect-key",
+            "--kit-set-key",
+            "--kit-start",
+            "--kit-stop",
+            "--kit-profile",
+            "--kit-pack",
+            "--bot-version",
+            "--bot-init",
+            "--bot-start",
+            "--bot-stop",
+            "--bot-status",
+            "--bot-doctor",
+            "--bot-notify",
+            "--py-tools",
+        ],
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="vuz", description=f"Vuz Tool Termux Edition v{__version__}")
     p.add_argument("--version", action="store_true", help="Print version")
@@ -149,8 +190,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--sync", action="store_true", help="Check backend health, license & heartbeat")
     p.add_argument("--ota", action="store_true", help="Check latest OTA release")
     p.add_argument("--bridge", action="store_true", help="Send diagnostics to Android APK bridge")
+    p.add_argument("--bridge-ping", action="store_true", help="Send lightweight ping payload to Android APK bridge")
     p.add_argument("--x11-status", action="store_true", help="Inspect Termux:X11 & desktop toolchain status")
-    p.add_argument("--x11-enable-external", action="store_true", help="Safely enable allow-external-apps=true")
+    p.add_argument("--x11-enable-external", "--enable-external-apps", dest="x11_enable_external", action="store_true", help="Safely enable allow-external-apps=true")
     p.add_argument("--x11-stop", action="store_true", help="Stop active X11/DE/VNC/code-server desktop processes")
     p.add_argument("--kit", action="store_true", help="Launch Vuz AI Kit Pro 24-bit Neon TUI")
     p.add_argument("--kit-status", action="store_true", help="Inspect 9Router, X11, Token Profile & installed AI CLIs")
@@ -162,22 +204,45 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--kit-stop", action="store_true", help="Stop 9Router supervisor & release wake-lock")
     p.add_argument("--kit-profile", choices=["ultra-save", "balanced", "deep-think"], help="Set AI Kit Token Profile")
     p.add_argument("--kit-pack", metavar="DIR", nargs="?", const=".", help="Pack clean workspace into context_pack.txt")
+    p.add_argument("--bot-version", action="store_true", help="Print VuzBot version")
+    p.add_argument("--bot-init", action="store_true", help="Initialize VuzBot config at ~/.vuztool/bot/config.json")
+    p.add_argument("--bot-start", action="store_true", help="Start VuzBot background daemon")
+    p.add_argument("--bot-stop", action="store_true", help="Stop VuzBot background daemon")
+    p.add_argument("--bot-status", action="store_true", help="Show VuzBot runtime status")
+    p.add_argument("--bot-doctor", action="store_true", help="Run VuzBot health and channel checks")
+    p.add_argument("--bot-notify", metavar="TEXT", help="Push notification through VuzBot gateway")
+    p.add_argument("--py-tools", action="store_true", help="List Vuz Python tools in ~/.vuztool/py_tools and Termux bin")
     return p
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     doctor_mode = False
+    help_mode = False
     if raw_argv and raw_argv[0] == "doctor":
         doctor_mode = True
         raw_argv = raw_argv[1:]
+    elif raw_argv and raw_argv[0] in ("help", "--help", "-h"):
+        help_mode = True
+        raw_argv = [tok for tok in raw_argv[1:] if tok in ("--json",)]
 
     parser = build_parser()
+    if help_mode:
+        as_json = "--json" in raw_argv
+        if as_json:
+            _out(_help_payload(parser), as_json=True)
+        else:
+            parser.print_help()
+        return 0
+
     args = parser.parse_args(raw_argv)
     client = TermuxBackendClient(base_url=args.url)
 
     if args.version:
-        print(f"vuz-tool-termux {__version__}")
+        if args.json:
+            _out({"ok": True, "package": "vuz-tool-termux", "version": __version__}, as_json=True)
+        else:
+            print(f"vuz-tool-termux {__version__}")
         return 0
     if doctor_mode or args.doctor:
         report = collect_doctor_report(client, include_auth_diag=True)
@@ -231,15 +296,26 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.bridge:
         _out(emit_android_bridge_payload("termux_diagnostics", collect_system_diagnostics()), args.json)
         return 0
+    if args.bridge_ping:
+        res = emit_android_bridge_payload(
+            "open_termux_doctor",
+            {"target": "bridge_ping", "summary": f"Vuz CLI {__version__} ping OK", "version": __version__},
+        )
+        res["ping"] = "pong"
+        res["version"] = __version__
+        _out(res, args.json)
+        return 0
     if args.x11_status:
         _out(inspect_x11_desktop_status(), args.json)
         return 0
     if args.x11_enable_external:
-        _out(enable_allow_external_apps(), args.json)
-        return 0
+        res = enable_allow_external_apps()
+        _out(res, args.json)
+        return 0 if res.get("ok") else 1
     if args.x11_stop:
-        _out(stop_x11_desktop(), args.json)
-        return 0
+        res = stop_x11_desktop()
+        _out(res, args.json)
+        return 0 if res.get("ok") else 1
     if args.kit_status:
         _out(collect_kit_status(), args.json)
         return 0
@@ -252,14 +328,81 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.kit_set_key is not None:
         return kit_main(["--set-key", args.kit_set_key] + (["--json"] if args.json else []))
     if args.kit_start:
-        return kit_main(["--headless-start"])
+        return kit_main(["--headless-start"] + (["--json"] if args.json else []))
     if args.kit_stop:
-        return kit_main(["--headless-stop"])
+        return kit_main(["--headless-stop"] + (["--json"] if args.json else []))
     if args.kit_profile:
         return kit_main(["--profile", args.kit_profile])
     if args.kit_pack:
         return kit_main(["--pack", args.kit_pack])
     if args.kit:
         return kit_main([])
+
+    if args.bot_version:
+        if args.json:
+            _out({"ok": True, "package": "vuzbot", "version": vuzbot.VERSION}, as_json=True)
+        else:
+            print(f"vuzbot {vuzbot.VERSION}")
+        return 0
+    if args.bot_init or args.bot_start or args.bot_stop or args.bot_status or args.bot_doctor or (args.bot_notify is not None):
+        import contextlib
+        import io
+
+        if args.bot_init:
+            sub = ["init"]
+        elif args.bot_start:
+            sub = ["start"]
+        elif args.bot_stop:
+            sub = ["stop"]
+        elif args.bot_status:
+            sub = ["status", "--json"] if args.json else ["status"]
+        elif args.bot_doctor:
+            sub = ["doctor", "--json"] if args.json else ["doctor"]
+        else:
+            sub = ["notify", args.bot_notify or ""]
+
+        buf_out, buf_err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+            rc = int(vuzbot.main(sub))
+        out_txt = buf_out.getvalue().strip()
+        err_txt = buf_err.getvalue().strip()
+        if args.json:
+            if out_txt.startswith("{"):
+                try:
+                    parsed = json.loads(out_txt)
+                    if isinstance(parsed, dict):
+                        parsed.setdefault("ok", rc == 0)
+                        _out(parsed, as_json=True)
+                        return rc
+                except Exception:
+                    pass
+            _out({"ok": rc == 0, "version": vuzbot.VERSION, "output": out_txt, "error": err_txt}, as_json=True)
+        else:
+            if out_txt:
+                print(out_txt)
+            if err_txt:
+                print(err_txt, file=sys.stderr)
+        return rc
+
+    if args.py_tools:
+        tools_list = []
+        seen = set()
+        search_dirs = [
+            Path.home() / ".vuztool" / "py_tools",
+            Path(__file__).resolve().with_name("py_tools"),
+        ]
+        for d in search_dirs:
+            if d.is_dir():
+                for fp in sorted(d.glob("*.py")):
+                    if fp.name not in seen:
+                        seen.add(fp.name)
+                        tools_list.append({
+                            "name": fp.name,
+                            "path": str(fp),
+                            "size": fp.stat().st_size,
+                            "sha256": hashlib.sha256(fp.read_bytes()).hexdigest(),
+                        })
+        _out({"ok": True, "count": len(tools_list), "tools": tools_list}, args.json)
+        return 0
 
     return _interactive_tui(client)

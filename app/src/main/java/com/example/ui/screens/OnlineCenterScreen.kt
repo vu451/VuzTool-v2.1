@@ -10,8 +10,10 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -23,34 +25,45 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.core.security.BotConnectorSummary
 import com.example.data.local.SystemSettingsState
 import com.example.data.model.AppLanguage
 import com.example.data.remote.NetworkStatus
+import com.example.data.remote.VuzBotMetricsSnapshot
+import com.example.security.DistributionPolicy
 import com.example.tools.HardwareTorchHelper
 import com.example.tools.NetworkDoctorReport
 import com.example.tools.NetworkToolsExecutor
 import com.example.tools.OnlineSpeedAndWebTools
+import com.example.tools.PrivilegeAndTermuxBridge
 import com.example.tools.SpeedTestResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.ui.BotChatTurn
 import com.example.ui.ToolRunUiState
 import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonBadge
 import com.example.ui.components.PulsingStatusDot
 import com.example.ui.components.TerminalOutputBox
 import com.example.ui.theme.*
+import org.json.JSONArray
+import org.json.JSONObject
 
 private enum class OnlineSubTab(val labelVi: String, val labelEn: String) {
-  NET_TOOLS("Mạng & Tốc độ", "Speed & Net"),
-  LAN_SCANNER("Quét LAN", "LAN Scan"),
-  BOT_WEBHOOK("Bot & Webhook", "Bot & Webhook"),
-  ULTRA_LAB("Ultra Lab", "Ultra Lab"),
+  NET_TOOLS("Mạng", "Net"),
+  LAN_SCANNER("LAN", "LAN"),
+  BOT_WEBHOOK("Bot", "Bot"),
+  LOADTEST_PY("Load & Py", "Load & Py"),
+  ULTRA_LAB("Ultra", "Ultra"),
 }
 
 @Composable
@@ -64,12 +77,21 @@ fun OnlineCenterScreen(
   botSummary: BotConnectorSummary = BotConnectorSummary(),
   botActionStatus: String? = null,
   botBusy: Boolean = false,
+  vuzBotMetrics: VuzBotMetricsSnapshot? = null,
+  botChatMessages: List<BotChatTurn> = emptyList(),
   onLoadBotSummary: () -> Unit = {},
   onSaveBotConfig: (telegramToken: String?, chatId: String, webhookUrl: String?) -> Unit = { _, _, _ -> },
   onClearTelegramToken: () -> Unit = {},
   onVerifyTelegramBot: (tokenOverride: String?) -> Unit = {},
   onSendTelegramAlert: (message: String, tokenOverride: String?, chatIdOverride: String?) -> Unit = { _, _, _ -> },
   onSendWebhookAlert: (title: String, message: String, urlOverride: String?) -> Unit = { _, _, _ -> },
+  onSaveVuzBotConfig: (gatewayUrl: String, secret: String?) -> Unit = { _, _ -> },
+  onClearVuzBotSecret: () -> Unit = {},
+  onTestVuzBotGateway: (gatewayUrlOverride: String?) -> Unit = {},
+  onSendVuzBotNotify: (text: String, gatewayUrlOverride: String?, secretOverride: String?) -> Unit = { _, _, _ -> },
+  onAskVuzBotHook: (userId: String, text: String, gatewayUrlOverride: String?, secretOverride: String?) -> Unit = { _, _, _, _ -> },
+  onClearBotChat: () -> Unit = {},
+  onAuditBridge: (String, String, String) -> Unit = { _, _, _ -> },
   onRunSpeedTest: () -> Unit,
   onRunNetworkTool: (String, Map<String, String>) -> Unit,
 ) {
@@ -93,6 +115,19 @@ fun OnlineCenterScreen(
   var tgChatIdInput by remember(botSummary.telegramChatId) { mutableStateOf(botSummary.telegramChatId) }
   var webhookUrlInput by remember { mutableStateOf("") }
   var alertText by remember { mutableStateOf("Vz Tool v${com.example.BuildConfig.VERSION_NAME}: Mạng & hệ thống hoạt động ổn định.") }
+
+  var vuzGatewayInput by remember(botSummary.vuzbotGatewayUrl) {
+    mutableStateOf(botSummary.vuzbotGatewayUrl.ifBlank { "http://127.0.0.1:8790" })
+  }
+  var vuzSecretInput by remember { mutableStateOf("") }
+  var showVuzSecret by remember { mutableStateOf(false) }
+  var vuzChatInput by rememberSaveable { mutableStateOf("") }
+  var vuzBotTermuxStatus by remember { mutableStateOf<String?>(null) }
+
+  var cfgPort by rememberSaveable { mutableStateOf("8790") }
+  var cfgProvider by rememberSaveable { mutableStateOf("openai") }
+  var cfgEnableTelegram by rememberSaveable { mutableStateOf(false) }
+  var cfgEnableTools by rememberSaveable { mutableStateOf(true) }
 
   LaunchedEffect(activeSubTab) {
     if (activeSubTab == OnlineSubTab.BOT_WEBHOOK) {
@@ -118,6 +153,7 @@ fun OnlineCenterScreen(
               text = if (language == AppLanguage.VI) tab.labelVi else tab.labelEn,
               style = MaterialTheme.typography.labelSmall,
               maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
             )
           },
           modifier = Modifier.testTag("online_tab_${tab.name.lowercase()}"),
@@ -127,7 +163,7 @@ fun OnlineCenterScreen(
     Spacer(Modifier.height(10.dp))
 
     LazyColumn(
-      modifier = Modifier.fillMaxSize(),
+      modifier = Modifier.fillMaxSize().testTag("online_center_list"),
       verticalArrangement = Arrangement.spacedBy(12.dp),
       contentPadding = PaddingValues(bottom = 20.dp),
     ) {
@@ -351,6 +387,22 @@ fun OnlineCenterScreen(
                   ) {
                     Text("DoH DNS", maxLines = 1)
                   }
+                  FilledTonalButton(
+                    onClick = { onRunNetworkTool("net_domain_sec_recon", mapOf("domain" to targetDomain)) },
+                    enabled = networkStatus.isOnline,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("net_tool_spf_dmarc_btn"),
+                  ) {
+                    Text("SPF/DMARC", maxLines = 1)
+                  }
+                  FilledTonalButton(
+                    onClick = { onRunNetworkTool("net_doh_lookup", mapOf("domain" to targetDomain, "type" to "CAA")) },
+                    enabled = networkStatus.isOnline,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("net_tool_caa_btn"),
+                  ) {
+                    Text("CAA", maxLines = 1)
+                  }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                   FilledTonalButton(
                     onClick = { onRunNetworkTool("net_link_gateway_diag", mapOf("host" to targetDomain)) },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
@@ -633,23 +685,409 @@ fun OnlineCenterScreen(
                   Text(VuzStrings.t(language, "Gửi Webhook", "Send Webhook"), maxLines = 1)
                 }
               }
-              if (!botActionStatus.isNullOrBlank()) {
+                if (!botActionStatus.isNullOrBlank()) {
+                  Spacer(Modifier.height(10.dp))
+                  Surface(
+                    color = SurfaceElevated,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth(),
+                  ) {
+                    Text(
+                      text = botActionStatus,
+                      style = MaterialTheme.typography.bodySmall,
+                      color = TextPrimary,
+                      modifier = Modifier.padding(10.dp),
+                    )
+                  }
+                }
+              }
+            }
+
+          item {
+            CyberCard(accentColor = NeonCyan) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Icon(Icons.Filled.SmartToy, contentDescription = null, tint = NeonCyan)
+                  Text(
+                    text = stringResource(R.string.vuzbot_control_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                  )
+                }
+                NeonBadge(
+                  text = if (botSummary.hasVuzBotSecret) "HMAC: ${botSummary.vuzbotSecretMask}" else "HMAC: Not Set",
+                  color = if (botSummary.hasVuzBotSecret) EmeraldSuccess else AmberWarning,
+                )
+              }
+              Spacer(Modifier.height(6.dp))
+              Text(
+                text = stringResource(R.string.vuzbot_control_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+              )
+              Spacer(Modifier.height(10.dp))
+              OutlinedTextField(
+                value = vuzGatewayInput,
+                onValueChange = { vuzGatewayInput = it },
+                label = { Text(stringResource(R.string.vuzbot_gateway_url_label)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("vuzbot_gateway_url_input"),
+              )
+              Spacer(Modifier.height(8.dp))
+              OutlinedTextField(
+                value = vuzSecretInput,
+                onValueChange = { vuzSecretInput = it },
+                label = { Text(stringResource(R.string.vuzbot_secret_label)) },
+                visualTransformation = if (showVuzSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                  IconButton(onClick = { showVuzSecret = !showVuzSecret }) {
+                    Icon(
+                      if (showVuzSecret) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                      contentDescription = VuzStrings.t(language, "Ẩn/hiện HMAC Secret", "Toggle HMAC secret"),
+                    )
+                  }
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("vuzbot_secret_input"),
+              )
+              Spacer(Modifier.height(10.dp))
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                  onClick = {
+                    onSaveVuzBotConfig(vuzGatewayInput, vuzSecretInput.takeIf { it.isNotBlank() })
+                    vuzSecretInput = ""
+                  },
+                  enabled = !botBusy,
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("vuzbot_save_config_btn"),
+                ) {
+                  Text(VuzStrings.t(language, "Lưu Gateway", "Save Gateway"), maxLines = 1)
+                }
+                OutlinedButton(
+                  onClick = { onTestVuzBotGateway(vuzGatewayInput.takeIf { it.isNotBlank() }) },
+                  enabled = !botBusy,
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("vuzbot_test_gateway_btn"),
+                ) {
+                  Text(VuzStrings.t(language, "Kiểm tra", "Health & Metrics"), maxLines = 1)
+                }
+              }
+              Spacer(Modifier.height(8.dp))
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FilledTonalButton(
+                  onClick = {
+                    onSendVuzBotNotify(
+                      alertText,
+                      vuzGatewayInput.takeIf { it.isNotBlank() },
+                      vuzSecretInput.takeIf { it.isNotBlank() },
+                    )
+                  },
+                  enabled = !botBusy,
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("vuzbot_notify_send_btn"),
+                ) {
+                  Icon(Icons.Filled.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(6.dp))
+                  Text(stringResource(R.string.vuzbot_notify_btn), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (botSummary.hasVuzBotSecret) {
+                  TextButton(
+                    onClick = onClearVuzBotSecret,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("vuzbot_clear_secret_btn"),
+                  ) {
+                    Text(VuzStrings.t(language, "Xóa Secret", "Clear Secret"), color = RoseDanger)
+                  }
+                }
+              }
+              vuzBotMetrics?.let { m ->
                 Spacer(Modifier.height(10.dp))
                 Surface(
                   color = SurfaceElevated,
                   shape = RoundedCornerShape(10.dp),
-                  border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.4f)),
-                  modifier = Modifier.fillMaxWidth(),
+                  border = BorderStroke(1.dp, (if (m.ok) EmeraldSuccess else AmberWarning).copy(alpha = 0.45f)),
+                  modifier = Modifier.fillMaxWidth().testTag("vuzbot_metrics_card"),
                 ) {
-                  Text(
-                    text = botActionStatus,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextPrimary,
-                    modifier = Modifier.padding(10.dp),
-                  )
+                  Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                      NeonBadge(if (m.ok) "v${m.version.ifBlank { "1.2.0" }} LIVE" else "METRICS ERR", if (m.ok) EmeraldSuccess else RoseDanger)
+                      NeonBadge("Up ${m.uptimeSec}s", NeonCyan)
+                      NeonBadge("In:${m.messagesIn} Out:${m.messagesOut}", ElectricPurple)
+                      NeonBadge("Tools:${m.toolsRun}", AmberWarning)
+                    }
+                    Text(
+                      text = "LLM calls: ${m.llmCalls} (err ${m.llmErrors}) • Pending confirms: ${m.confirmsPending} • Rate-limited: ${m.rateLimitedUsers}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = TextPrimary,
+                    )
+                    if (m.activeChannels.isNotEmpty()) {
+                      Text(
+                        text = "Channels: ${m.activeChannels.joinToString(", ")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NeonCyan,
+                      )
+                    }
+                  }
                 }
               }
             }
+          }
+
+          item {
+            CyberCard(accentColor = ElectricPurple) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Icon(Icons.Filled.Forum, contentDescription = null, tint = ElectricPurple)
+                  Text(stringResource(R.string.vuzbot_chat_console_title), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                }
+                if (botChatMessages.isNotEmpty()) {
+                  TextButton(
+                    onClick = onClearBotChat,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("vuzbot_chat_clear_btn"),
+                  ) {
+                    Text(VuzStrings.t(language, "Xóa log", "Clear"), color = TextSecondary)
+                  }
+                }
+              }
+              Spacer(Modifier.height(6.dp))
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              ) {
+                listOf("/status", "/stats", "/whoami", "/tools", "/help", "/clear").forEach { quickCmd ->
+                  AssistChip(
+                    onClick = {
+                      onAskVuzBotHook(
+                        "android_owner",
+                        quickCmd,
+                        vuzGatewayInput.takeIf { it.isNotBlank() },
+                        vuzSecretInput.takeIf { it.isNotBlank() },
+                      )
+                    },
+                    label = { Text(quickCmd) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("vuzbot_quick_${quickCmd.removePrefix("/")}"),
+                  )
+                }
+              }
+              if (botChatMessages.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                  botChatMessages.takeLast(10).forEach { msg ->
+                    Surface(
+                      color = if (msg.isUser) NeonCyan.copy(alpha = 0.14f) else SurfaceElevated,
+                      shape = RoundedCornerShape(10.dp),
+                      border = BorderStroke(1.dp, if (msg.isUser) NeonCyan.copy(alpha = 0.45f) else SurfaceBorder),
+                      modifier = Modifier.fillMaxWidth(),
+                    ) {
+                      Text(
+                        text = (if (msg.isUser) "You: " else "VuzBot: ") + msg.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary,
+                        modifier = Modifier.padding(10.dp),
+                      )
+                    }
+                  }
+                }
+              }
+              Spacer(Modifier.height(8.dp))
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                  value = vuzChatInput,
+                  onValueChange = { vuzChatInput = it },
+                  label = { Text(stringResource(R.string.vuzbot_chat_hint)) },
+                  singleLine = true,
+                  modifier = Modifier.weight(1f).testTag("vuzbot_chat_input"),
+                )
+                Button(
+                  onClick = {
+                    val clean = vuzChatInput.trim()
+                    if (clean.isNotEmpty()) {
+                      onAskVuzBotHook(
+                        "android_owner",
+                        clean,
+                        vuzGatewayInput.takeIf { it.isNotBlank() },
+                        vuzSecretInput.takeIf { it.isNotBlank() },
+                      )
+                      vuzChatInput = ""
+                    }
+                  },
+                  enabled = !botBusy && vuzChatInput.isNotBlank(),
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("vuzbot_chat_send_btn"),
+                ) {
+                  Icon(Icons.AutoMirrored.Filled.Send, contentDescription = VuzStrings.t(language, "Gửi tới VuzBot", "Send to VuzBot"))
+                }
+              }
+            }
+          }
+
+          item {
+            val generatedConfigJson = remember(cfgPort, cfgProvider, cfgEnableTelegram, cfgEnableTools) {
+              val portNum = cfgPort.toIntOrNull()?.coerceIn(1024, 65535) ?: 8790
+              val root = JSONObject().apply {
+                put("version", "1.2.0")
+                put("llm", JSONObject().apply {
+                  put("provider", cfgProvider)
+                  put("api_key_env", "VUZBOT_LLM_API_KEY")
+                })
+                put("webhook", JSONObject().apply {
+                  put("host", "127.0.0.1")
+                  put("port", portNum)
+                  put("secret_env", "VUZBOT_HMAC_SECRET")
+                  put("max_skew_sec", 300)
+                })
+                put("telegram", JSONObject().apply {
+                  put("enabled", cfgEnableTelegram)
+                  put("bot_token_env", "VUZBOT_TG_TOKEN")
+                })
+                put("tools", JSONObject().apply {
+                  put("enabled", cfgEnableTools)
+                  put("commands", JSONArray(listOf("vuz_status", "net_probe", "sys_watchdog", "hash_vault", "lt_ultra")))
+                })
+              }
+              root.toString(2)
+            }
+
+            CyberCard(accentColor = SurfaceBorder) {
+              Text(stringResource(R.string.vuzbot_config_builder_title), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+              Spacer(Modifier.height(6.dp))
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                  value = cfgPort,
+                  onValueChange = { cfgPort = it.filter { ch -> ch.isDigit() }.take(5) },
+                  label = { Text("Webhook Port") },
+                  singleLine = true,
+                  modifier = Modifier.weight(1f).testTag("vuzbot_cfg_port_input"),
+                )
+                OutlinedTextField(
+                  value = cfgProvider,
+                  onValueChange = { cfgProvider = it.trim() },
+                  label = { Text("LLM Provider") },
+                  singleLine = true,
+                  modifier = Modifier.weight(1f),
+                )
+              }
+              Spacer(Modifier.height(4.dp))
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  Checkbox(checked = cfgEnableTelegram, onCheckedChange = { cfgEnableTelegram = it })
+                  Text("Telegram", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  Checkbox(checked = cfgEnableTools, onCheckedChange = { cfgEnableTools = it })
+                  Text("Safe Tools", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                }
+              }
+              Surface(color = SurfaceElevated, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(
+                  text = generatedConfigJson,
+                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                  color = NeonCyan,
+                  modifier = Modifier.padding(10.dp),
+                )
+              }
+              Spacer(Modifier.height(8.dp))
+              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                  onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("vuzbot_config.json", generatedConfigJson))
+                    vuzBotTermuxStatus = VuzStrings.t(language, "Đã sao chép config.json vào Clipboard.", "Copied config.json to clipboard.")
+                  },
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("vuzbot_copy_config_btn"),
+                ) {
+                  Text(VuzStrings.t(language, "Chép config.json", "Copy config.json"), maxLines = 1)
+                }
+                OutlinedButton(
+                  onClick = {
+                    runCatching {
+                      val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_SUBJECT, "vuzbot config.json")
+                        putExtra(Intent.EXTRA_TEXT, generatedConfigJson)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      }
+                      context.startActivity(Intent.createChooser(intent, "vuzbot config.json"))
+                    }
+                  },
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("vuzbot_share_config_btn"),
+                ) {
+                  Text(VuzStrings.t(language, "Chia sẻ", "Share"), maxLines = 1)
+                }
+              }
+
+              if (DistributionPolicy.allowTermuxBridge) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = SurfaceBorder)
+                Text(stringResource(R.string.vuzbot_termux_actions_title), style = MaterialTheme.typography.labelLarge, color = NeonCyan)
+                Spacer(Modifier.height(6.dp))
+                Button(
+                  onClick = {
+                    val (_, msg) = PrivilegeAndTermuxBridge.dispatchVerifiedVuzBotUpdate(context, onAuditBridge)
+                    vuzBotTermuxStatus = msg
+                  },
+                  modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("vuzbot_termux_update_btn"),
+                ) {
+                  Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Spacer(Modifier.width(8.dp))
+                  Text(VuzStrings.t(language, "Cập nhật VuzBot (SHA-256)", "Update VuzBot (SHA-256)"))
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                  listOf(
+                    Triple("Init", "--bot-init", "vuzbot_termux_init_btn"),
+                    Triple("Start", "--bot-start", "vuzbot_termux_start_btn"),
+                    Triple("Stop", "--bot-stop", "vuzbot_termux_stop_btn"),
+                  ).forEach { (label, flag, tag) ->
+                    FilledTonalButton(
+                      onClick = {
+                        netScope.launch {
+                          val (ok, msg) = PrivilegeAndTermuxBridge.launchTermuxCommand(
+                            context = context,
+                            executablePath = "/data/data/com.termux/files/usr/bin/bash",
+                            arguments = arrayOf("-lc", "vuz $flag"),
+                            background = true,
+                          )
+                          onAuditBridge("vuzbot_termux", "vuz $flag ok=$ok", if (ok) "INFO" else "WARN")
+                          vuzBotTermuxStatus = msg
+                        }
+                      },
+                      modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag(tag),
+                    ) {
+                      Text(label, maxLines = 1)
+                    }
+                  }
+                }
+              }
+
+              vuzBotTermuxStatus?.let { msg ->
+                Spacer(Modifier.height(8.dp))
+                Text(msg, style = MaterialTheme.typography.bodySmall, color = NeonCyan)
+              }
+            }
+          }
+        }
+
+        OnlineSubTab.LOADTEST_PY -> {
+          item {
+            LoadTestUltraPanel(
+              language = language,
+              onPushToVuzBot = { summary -> onSendVuzBotNotify(summary, null, null) },
+            )
+          }
+          item {
+            PyToolsHubPanel(
+              language = language,
+              settings = settings,
+              onAuditAction = onAuditBridge,
+            )
           }
         }
 

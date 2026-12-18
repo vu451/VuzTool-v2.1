@@ -64,6 +64,7 @@ enum class UltraSection(val id: String, val labelVi: String, val labelEn: String
   SHADOW_HUB("shadow", "Shadow Hub", "Shadow Hub"),
   SECURITY("security", "Security & Dev", "Security & Dev"),
   LOAD_TEST("load", "Load Test", "Load Test"),
+  PY_TOOLS("py_tools", "Py Tools", "Py Tools"),
   LINKS_KEYS("links", "Links & Keys", "Links & Keys"),
   WATCHTOWER("watchtower", "Watchtower", "Watchtower"),
 }
@@ -113,6 +114,8 @@ private fun UltraLabDashboard(
   var secUrl by remember { mutableStateOf("https://example.com") }
   var secRunning by remember { mutableStateOf(false) }
   var secReport by remember { mutableStateOf<WebSecurityReport?>(null) }
+  var showSecRemediation by remember { mutableStateOf(false) }
+  var showExtraDevUtils by rememberSaveable { mutableStateOf(false) }
 
   // 3. Authorized Load Tester
   var loadUrl by remember { mutableStateOf("https://example.com") }
@@ -217,6 +220,7 @@ private fun UltraLabDashboard(
         activeSection = when (target.sectionId) {
           "security" -> UltraSection.SECURITY
           "load" -> UltraSection.LOAD_TEST
+          "py_tools" -> UltraSection.PY_TOOLS
           "links" -> UltraSection.LINKS_KEYS
           "watchtower" -> UltraSection.WATCHTOWER
           "shadow" -> UltraSection.SHADOW_HUB
@@ -257,6 +261,7 @@ private fun UltraLabDashboard(
   val showShadow = activeSection == UltraSection.ALL || activeSection == UltraSection.SHADOW_HUB
   val showSecurity = activeSection == UltraSection.ALL || activeSection == UltraSection.SECURITY
   val showLoad = activeSection == UltraSection.ALL || activeSection == UltraSection.LOAD_TEST
+  val showPyTools = activeSection == UltraSection.PY_TOOLS
   val showLinks = activeSection == UltraSection.ALL || activeSection == UltraSection.LINKS_KEYS
   val showWatch = activeSection == UltraSection.ALL || activeSection == UltraSection.WATCHTOWER
   val showCatalog200 = activeSection == UltraSection.CATALOG_200
@@ -530,7 +535,7 @@ private fun UltraLabDashboard(
     // 2. Web Security & Header / CSP Inspector
     CyberCard(accentColor = ElectricPurple) {
       Text(
-        VuzStrings.t(language, "Kiểm tra Bảo mật Web (Header / CSP / TLS / Redirect)", "Web Security & Header/CSP Inspector"),
+        VuzStrings.t(language, "Kiểm tra Bảo mật Web (Header / CSP / CORS / Recon)", "Web Security & Header / Recon Inspector"),
         style = MaterialTheme.typography.titleMedium,
         color = TextPrimary,
       )
@@ -538,13 +543,27 @@ private fun UltraLabDashboard(
       Text(
         VuzStrings.t(
           language,
-          "Phân tích chuỗi redirect (không tự bypass), TLS/HSTS, CSP, X-Frame-Options, CORS & Cookie.",
-          "Inspects redirect chain, TLS/HSTS, CSP directives, framing, CORS hazards, and Set-Cookie flags.",
+          "Quét thụ động: TLS/HSTS, CSP, CORS reflection, OPTIONS, SRI, security.txt & gợi ý vá lỗi Nginx.",
+          "Inspects TLS/HSTS, CSP, CORS reflection, OPTIONS, SRI, security.txt & Nginx hardening fixes.",
         ),
         style = MaterialTheme.typography.bodySmall,
         color = TextSecondary,
       )
       Spacer(Modifier.height(8.dp))
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+      ) {
+        listOf("https://example.com", "https://github.com", "http://127.0.0.1:8787").forEach { preset ->
+          FilterChip(
+            selected = secUrl.trim().equals(preset, ignoreCase = true),
+            onClick = { secUrl = preset },
+            label = { Text(preset.removePrefix("https://").removePrefix("http://"), maxLines = 1) },
+            modifier = Modifier.heightIn(min = 48.dp),
+          )
+        }
+      }
+      Spacer(Modifier.height(6.dp))
       OutlinedTextField(
         value = secUrl,
         onValueChange = { secUrl = it },
@@ -568,10 +587,12 @@ private fun UltraLabDashboard(
         Spacer(Modifier.width(8.dp))
         Text(
           if (secRunning) VuzStrings.t(language, "Đang quét...", "Inspecting...")
-          else VuzStrings.t(language, "Quét Header & CSP", "Inspect Security Headers"),
+          else VuzStrings.t(language, "Quét Bảo mật & Recon", "Inspect Security & Recon"),
         )
       }
       secReport?.let { rep ->
+        val passCount = rep.findings.count { it.status == "PASS" }
+        val issueCount = rep.findings.count { it.status != "PASS" }
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
           Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -580,6 +601,7 @@ private fun UltraLabDashboard(
               if (rep.score >= 80) EmeraldSuccess else if (rep.score >= 60) AmberWarning else RoseDanger,
             )
             NeonBadge("HTTP ${rep.finalStatusCode}", NeonCyan)
+            NeonBadge("$passCount OK / $issueCount !", if (issueCount == 0) EmeraldSuccess else AmberWarning)
           }
           Text("${rep.durationMs} ms", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
         }
@@ -617,19 +639,63 @@ private fun UltraLabDashboard(
             }
           }
         }
+        val activeHints = if (language == AppLanguage.VI) rep.remediationHintsVi else rep.remediationHintsEn
+        if (activeHints.isNotEmpty()) {
+          Spacer(Modifier.height(6.dp))
+          TextButton(
+            onClick = { showSecRemediation = !showSecRemediation },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_sec_remediation_toggle"),
+          ) {
+            Icon(
+              imageVector = if (showSecRemediation) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+              if (showSecRemediation) {
+                VuzStrings.t(language, "Thu gọn gợi ý vá lỗi (${activeHints.size})", "Hide Fixes (${activeHints.size})")
+              } else {
+                VuzStrings.t(language, "Xem gợi ý vá lỗi & Nginx Config (${activeHints.size})", "View Fixes & Nginx Config (${activeHints.size})")
+              },
+            )
+          }
+          if (showSecRemediation) {
+            Surface(
+              color = SurfaceElevated,
+              shape = RoundedCornerShape(10.dp),
+              border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.35f)),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                activeHints.forEachIndexed { idx, h ->
+                  Text("${idx + 1}. $h", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = SurfaceBorder)
+                Text(rep.hardeningSnippet, style = MaterialTheme.typography.labelSmall, color = NeonCyan)
+              }
+            }
+          }
+        }
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           OutlinedButton(
             onClick = { copyText("security_audit.md", rep.toMarkdownReport(language)) },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
           ) {
-            Text("Copy Markdown", maxLines = 1)
+            Text("MD", maxLines = 1)
           }
           OutlinedButton(
             onClick = { copyText("security_audit.json", rep.toJsonString()) },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
           ) {
-            Text("Copy JSON", maxLines = 1)
+            Text("JSON", maxLines = 1)
+          }
+          OutlinedButton(
+            onClick = { copyText("nginx_hardening.conf", rep.hardeningSnippet) },
+            modifier = Modifier.weight(1.2f).heightIn(min = 48.dp).testTag("ultra_sec_copy_nginx"),
+          ) {
+            Text("Copy Nginx", maxLines = 1)
           }
         }
       }
@@ -669,23 +735,9 @@ private fun UltraLabDashboard(
           modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_dev_json_pretty"),
         ) { Text("JSON Format") }
         OutlinedButton(
-          onClick = { runDevUtilAction("json_minify") },
-          modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text("Minify") }
-        OutlinedButton(
           onClick = { runDevUtilAction("xml_safe") },
           modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_dev_xml_format"),
         ) { Text("XML Safe") }
-        OutlinedButton(
-          onClick = { runDevUtilAction("url_encode") },
-          modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text("URL Enc") }
-        OutlinedButton(
-          onClick = {
-            devOutput = DevFormatUtilities.urlDecode(devInput).getOrElse { "ERROR: ${it.message}" }
-          },
-          modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text("URL Dec") }
         OutlinedButton(
           onClick = { runDevUtilAction("jwt_decode") },
           modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_dev_jwt_decode"),
@@ -694,40 +746,33 @@ private fun UltraLabDashboard(
           onClick = { runDevUtilAction("sha256") },
           modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_dev_sha256"),
         ) { Text("SHA-256") }
+        FilterChip(
+          selected = showExtraDevUtils,
+          onClick = { showExtraDevUtils = !showExtraDevUtils },
+          label = { Text(VuzStrings.t(language, if (showExtraDevUtils) "Thu gọn" else "Thêm (10)", if (showExtraDevUtils) "Less" else "More (10)")) },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("ultra_dev_more_toggle"),
+        )
       }
-      Spacer(Modifier.height(6.dp))
-      Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-      ) {
-        OutlinedButton(
-          onClick = { runDevUtilAction("b64_encode") },
-          modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text("Base64 Enc") }
-        OutlinedButton(
-          onClick = { runDevUtilAction("b64_decode") },
-          modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text("Base64 Dec") }
-        OutlinedButton(
-          onClick = { runDevUtilAction("regex_test") },
-          modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text("Regex") }
-        OutlinedButton(
-          onClick = { runDevUtilAction("timestamp") },
-          modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text("Timestamp") }
-        OutlinedButton(
-          onClick = { runDevUtilAction("entropy") },
-          modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text("Entropy") }
-        OutlinedButton(
-          onClick = { runDevUtilAction("uuid4") },
-          modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text("UUIDv4") }
-        OutlinedButton(
-          onClick = { runDevUtilAction("json_diff") },
-          modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text("JSON Diff") }
+      if (showExtraDevUtils) {
+        Spacer(Modifier.height(6.dp))
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        ) {
+          OutlinedButton(onClick = { runDevUtilAction("json_minify") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Minify") }
+          OutlinedButton(onClick = { runDevUtilAction("url_encode") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("URL Enc") }
+          OutlinedButton(
+            onClick = { devOutput = DevFormatUtilities.urlDecode(devInput).getOrElse { "ERROR: ${it.message}" } },
+            modifier = Modifier.heightIn(min = 48.dp),
+          ) { Text("URL Dec") }
+          OutlinedButton(onClick = { runDevUtilAction("b64_encode") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Base64 Enc") }
+          OutlinedButton(onClick = { runDevUtilAction("b64_decode") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Base64 Dec") }
+          OutlinedButton(onClick = { runDevUtilAction("regex_test") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Regex") }
+          OutlinedButton(onClick = { runDevUtilAction("timestamp") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Timestamp") }
+          OutlinedButton(onClick = { runDevUtilAction("entropy") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Entropy") }
+          OutlinedButton(onClick = { runDevUtilAction("uuid4") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("UUIDv4") }
+          OutlinedButton(onClick = { runDevUtilAction("json_diff") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("JSON Diff") }
+        }
       }
       if (devOutput.isNotBlank()) {
         Spacer(Modifier.height(8.dp))
@@ -883,7 +928,16 @@ private fun UltraLabDashboard(
         }
       }
     }
+    LoadTestUltraPanel(language = language)
     } // end showLoad
+
+    if (showPyTools) {
+      PyToolsHubPanel(
+        language = language,
+        settings = settings,
+        onOpenLoadTestTab = { activeSection = UltraSection.LOAD_TEST },
+      )
+    }
 
     if (showLinks) {
     // 4. Managed Links & API Key Workflow Manager

@@ -9,12 +9,18 @@ import com.example.data.remote.WatchSourceItem
 import com.example.tools.AuthorizedLoadTester
 import com.example.tools.DevFormatUtilities
 import com.example.tools.LoadTestConfig
+import com.example.tools.NetworkToolsExecutor
 import com.example.tools.Ultra200Catalog
 import com.example.tools.UltraCategory
 import com.example.tools.WebSecurityInspector
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -304,5 +310,102 @@ class UltraModulesSecurityAndLoadTest {
     assertTrue(diff.contains("\"c\""))
     assertTrue(diff.contains("\"a\""))
     assertTrue(diff.contains("\"b\""))
+  }
+
+  @Test
+  fun webSecurityInspector_detectsCorsReflectionOptionsTraceSriTabnabbingAndRobotsExposure() = runBlocking {
+    server.dispatcher = object : Dispatcher() {
+      override fun dispatch(request: RecordedRequest): MockResponse {
+        if (request.method == "OPTIONS") {
+          return MockResponse()
+            .setResponseCode(204)
+            .addHeader("Allow", "GET, HEAD, OPTIONS, TRACE")
+        }
+        return when (request.path) {
+          "/robots.txt" -> MockResponse()
+            .setResponseCode(200)
+            .setBody("User-agent: *\nDisallow: /admin\nDisallow: /.env\n")
+          "/.well-known/security.txt" -> MockResponse()
+            .setResponseCode(200)
+            .setBody("Contact: mailto:security@vuztool.test\nExpires: 2027-12-31T00:00:00Z\n")
+          "/audit" -> {
+            val origin = request.getHeader("Origin")
+            val resp = MockResponse()
+              .setResponseCode(200)
+              .addHeader("Content-Type", "text/html")
+              .addHeader("Server", "Apache/2.4.52 (Ubuntu)")
+              .setBody(
+                """
+                <html>
+                  <head><script src="https://cdn.example.com/app.js"></script></head>
+                  <body><a href="https://ext.example.com" target="_blank">External</a></body>
+                </html>
+                """.trimIndent(),
+              )
+            if (origin == "https://untrusted-probe.example") {
+              resp.addHeader("Access-Control-Allow-Origin", origin)
+              resp.addHeader("Access-Control-Allow-Credentials", "true")
+            }
+            resp
+          }
+          else -> MockResponse().setResponseCode(404)
+        }
+      }
+    }
+
+    val inspector = WebSecurityInspector()
+    val rep = inspector.inspect(server.url("/audit").toString(), allowLoopbackForTest = true)
+    assertTrue(rep.ok)
+    val byHeader = rep.findings.associateBy { it.headerName }
+    assertEquals("FAIL", byHeader["CORS-Origin-Reflection"]?.status)
+    assertEquals("WARN", byHeader["HTTP-Methods-OPTIONS"]?.status)
+    assertEquals("WARN", byHeader["Server-Version-Leak"]?.status)
+    assertEquals("WARN", byHeader["Subresource-Integrity"]?.status)
+    assertEquals("WARN", byHeader["Reverse-Tabnabbing"]?.status)
+    assertEquals("PASS", byHeader["Security-Txt"]?.status)
+    assertEquals("WARN", byHeader["Robots-Sensitive-Paths"]?.status)
+    assertTrue(rep.remediationHintsEn.isNotEmpty())
+    assertTrue(rep.hardeningSnippet.contains("server_tokens off;"))
+    assertTrue(rep.toMarkdownReport(AppLanguage.EN).contains("Remediation & Hardening"))
+    assertTrue(rep.toJsonString().contains("cors_reflected"))
+  }
+
+  @Test
+  fun networkToolsExecutor_domainSecReconParsesSpfDmarcCaaAndMxViaDoh() {
+    val stubClient = OkHttpClient.Builder()
+      .addInterceptor(
+        Interceptor { chain ->
+          val url = chain.request().url.toString()
+          val bodyJson = when {
+            url.contains("_dmarc.example.com") && url.contains("type=TXT") ->
+              """{"Status":0,"Answer":[{"data":"\"v=DMARC1; p=reject; rua=mailto:dmarc@example.com\""}]}"""
+            url.contains("name=example.com") && url.contains("type=TXT") ->
+              """{"Status":0,"Answer":[{"data":"\"v=spf1 include:_spf.example.com -all\""}]}"""
+            url.contains("name=example.com") && url.contains("type=CAA") ->
+              """{"Status":0,"Answer":[{"data":"0 issue \"letsencrypt.org\""}]}"""
+            url.contains("name=example.com") && url.contains("type=MX") ->
+              """{"Status":0,"Answer":[{"data":"10 mail.example.com."}]}"""
+            else -> """{"Status":0}"""
+          }
+          Response.Builder()
+            .request(chain.request())
+            .protocol(Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .body(bodyJson.toResponseBody("application/dns-json".toMediaType()))
+            .build()
+        },
+      )
+      .build()
+
+    val executor = NetworkToolsExecutor(RuntimeEnvironment.getApplication(), stubClient)
+    val res = executor.execute("net_domain_sec_recon", mapOf("domain" to "https://example.com/path"))
+    assertTrue(res.success)
+    val rows = res.rows.toMap()
+    assertEquals("example.com", rows["Domain"])
+    assertTrue(rows["SPF (Email Auth)"].orEmpty().contains("Strict SPF (-all)"))
+    assertTrue(rows["DMARC (_dmarc)"].orEmpty().contains("Enforced DMARC"))
+    assertTrue(rows["CAA (Cert Auth)"].orEmpty().contains("letsencrypt.org"))
+    assertTrue(rows["MX Records"].orEmpty().contains("mail.example.com"))
   }
 }

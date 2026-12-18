@@ -174,6 +174,130 @@ class TermuxEditionTests(unittest.TestCase):
             self.assertIn("Py 3.12", decoded["summary"])
             self.assertTrue(Path(res["bridge_file"]).is_file())
 
+    def test_version_help_bridge_ping_and_invalid_flag(self) -> None:
+        v_txt = subprocess.run(
+            [sys.executable, "-m", "vuz_termux", "--version"],
+            cwd=str(ROOT), capture_output=True, text=True, timeout=10, check=True,
+        )
+        self.assertIn("vuz-tool-termux 1.1.1", v_txt.stdout)
+
+        v_json = subprocess.run(
+            [sys.executable, "-m", "vuz_termux", "--version", "--json"],
+            cwd=str(ROOT), capture_output=True, text=True, timeout=10, check=True,
+        )
+        v_parsed = json.loads(v_json.stdout)
+        self.assertTrue(v_parsed["ok"])
+        self.assertEqual(v_parsed["version"], "1.1.1")
+
+        h_txt = subprocess.run(
+            [sys.executable, "-m", "vuz_termux", "help"],
+            cwd=str(ROOT), capture_output=True, text=True, timeout=10, check=True,
+        )
+        self.assertIn("--x11-stop", h_txt.stdout)
+        self.assertIn("--bridge-ping", h_txt.stdout)
+
+        h_json = subprocess.run(
+            [sys.executable, "-m", "vuz_termux", "help", "--json"],
+            cwd=str(ROOT), capture_output=True, text=True, timeout=10, check=True,
+        )
+        h_parsed = json.loads(h_json.stdout)
+        self.assertTrue(h_parsed["ok"])
+        self.assertIn("--x11-stop", h_parsed["commands"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**dict(__import__("os").environ), "HOME": tmp}
+            ping = subprocess.run(
+                [sys.executable, "-m", "vuz_termux", "--bridge-ping", "--json"],
+                cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=10, check=True,
+            )
+            ping_json = json.loads(ping.stdout)
+            self.assertTrue(ping_json["ok"])
+            self.assertEqual(ping_json["ping"], "pong")
+            self.assertTrue(ping_json["deep_link"].startswith("vuztool://bridge?payload="))
+
+        bad = subprocess.run(
+            [sys.executable, "-m", "vuz_termux", "--invalid-x11-unknown"],
+            cwd=str(ROOT), capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(bad.returncode, 2)
+
+    def test_all_x11_commands_json_and_exit_codes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**dict(__import__("os").environ), "HOME": tmp}
+
+            # 1. --x11-status --json (before enabling external apps)
+            st0 = subprocess.run(
+                [sys.executable, "-m", "vuz_termux", "--x11-status", "--json"],
+                cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=10, check=True,
+            )
+            d0 = json.loads(st0.stdout)
+            self.assertTrue(d0["ok"])
+            self.assertFalse(d0["allow_external_apps"])
+            self.assertIn("binaries", d0)
+
+            # 2. --x11-enable-external --json
+            en = subprocess.run(
+                [sys.executable, "-m", "vuz_termux", "--x11-enable-external", "--json"],
+                cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=10, check=True,
+            )
+            d_en = json.loads(en.stdout)
+            self.assertTrue(d_en["ok"])
+            self.assertTrue(d_en["allow_external_apps"])
+            props = Path(tmp) / ".termux" / "termux.properties"
+            self.assertTrue(props.is_file())
+            self.assertIn("allow-external-apps=true", props.read_text(encoding="utf-8"))
+
+            # 3. --x11-status --json reflects allow_external_apps=True now
+            st1 = subprocess.run(
+                [sys.executable, "-m", "vuz_termux", "--x11-status", "--json"],
+                cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=10, check=True,
+            )
+            self.assertTrue(json.loads(st1.stdout)["allow_external_apps"])
+
+            # 4. --x11-stop --json returns valid JSON & exit 0
+            stop = subprocess.run(
+                [sys.executable, "-m", "vuz_termux", "--x11-stop", "--json"],
+                cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=10, check=True,
+            )
+            d_stop = json.loads(stop.stdout)
+            self.assertTrue(d_stop["ok"])
+            self.assertIsInstance(d_stop["stopped_processes"], list)
+
+    def test_bundled_android_asset_vuz_sha256_and_commands(self) -> None:
+        asset_vuz = ROOT.parent / "app" / "src" / "main" / "assets" / "vuz"
+        asset_meta = ROOT.parent / "app" / "src" / "main" / "assets" / "vuz_meta.json"
+        self.assertTrue(asset_vuz.is_file())
+        self.assertTrue(asset_meta.is_file())
+        meta = json.loads(asset_meta.read_text(encoding="utf-8"))
+        actual_sha = hashlib.sha256(asset_vuz.read_bytes()).hexdigest()
+        self.assertEqual(meta["sha256"], actual_sha)
+        self.assertEqual(meta["version"], "1.1.1")
+        self.assertEqual(meta["target_path"], "/data/data/com.termux/files/usr/bin/vuz")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**dict(__import__("os").environ), "HOME": tmp}
+            for cmd_args in (
+                ["--version", "--json"],
+                ["help", "--json"],
+                ["--x11-status", "--json"],
+                ["--x11-enable-external", "--json"],
+                ["--x11-stop", "--json"],
+                ["--kit-status", "--json"],
+                ["--bridge-ping", "--json"],
+            ):
+                p = subprocess.run(
+                    [sys.executable, str(asset_vuz), *cmd_args],
+                    cwd=tmp, env=env, capture_output=True, text=True, timeout=10, check=True,
+                )
+                parsed = json.loads(p.stdout)
+                self.assertTrue(parsed["ok"], f"Failed ok check for {cmd_args}: {p.stdout}")
+
+            bad = subprocess.run(
+                [sys.executable, str(asset_vuz), "--x11-nonexistent"],
+                cwd=tmp, env=env, capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(bad.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -580,6 +580,15 @@ function b64DecodeUtf8(b64) {
   return new TextDecoder().decode(bytes);
 }
 
+function safeHttpHref(raw) {
+  try {
+    const u = new URL(String(raw || "").trim());
+    return u.protocol === "http:" || u.protocol === "https:" ? u.toString() : "";
+  } catch {
+    return "";
+  }
+}
+
 function cleanTrackingParams(rawUrl) {
   const parsed = new URL(rawUrl.trim());
   const dropPrefixes = ["utm_", "fbclid", "gclid", "mc_cid", "mc_eid", "igshid", "si", "ref_src"];
@@ -636,15 +645,29 @@ function renderWebDevSection() {
   if (!host || host.dataset.rendered === "1") return;
   host.dataset.rendered = "1";
 
-  const inspectUrl = el("input", { id: "portalInspectUrlInput", type: "url", placeholder: "https://example.com (SSRF-safe public HTTPS target)" });
+  const inspectUrl = el("input", { id: "portalInspectUrlInput", type: "url", value: "https://example.com", placeholder: "https://example.com (SSRF-safe public HTTPS target)" });
   const inspectResult = el("div", { class: "stack-sm" });
+  const presetBar = el(
+    "div",
+    { class: "chip-rail" },
+    ...["https://example.com", "https://github.com", "https://cloudflare.com"].map((u) =>
+      el("button", {
+        type: "button",
+        class: "chip",
+        text: u.replace(/^https?:\/\//, ""),
+        onClick: () => {
+          inspectUrl.value = u;
+        },
+      })
+    )
+  );
   const btnInspect = el("button", {
     type: "button",
     class: "btn btn-primary",
-    text: "Kiểm tra Security Headers & TLS",
+    text: "Quét Bảo mật & Recon",
     onClick: async () => {
       try {
-        clearAndAppend(inspectResult, el("div", { class: "muted", text: "Đang kiểm tra (SSRF-safe)..." }));
+        clearAndAppend(inspectResult, el("div", { class: "muted", text: "Đang quét Header, CORS reflection, OPTIONS & Recon..." }));
         const res = await apiFetch("/api/tools/web-inspect", {
           method: "POST",
           body: JSON.stringify({ url: inspectUrl.value.trim() }),
@@ -661,6 +684,39 @@ function renderWebDevSection() {
         const tlsSummary = res.tls && res.tls.tls_available
           ? `${res.tls.protocol} • ${res.tls.cipher} • Expires in ${res.tls.expires_in_days ?? "?"}d`
           : "TLS unavailable / non-HTTPS";
+        const hints = Array.isArray(res.remediation_hints) ? res.remediation_hints : [];
+        const fixNode = hints.length || res.hardening_snippet
+          ? el(
+              "details",
+              { class: "card-details" },
+              el("summary", { text: `Gợi ý vá lỗi (${hints.length}) & Cấu hình Nginx Hardening` }),
+              el(
+                "div",
+                { class: "stack-sm" },
+                hints.length
+                  ? el("ul", { class: "step-list small-text" }, ...hints.map((h) => el("li", { text: h })))
+                  : null,
+                res.hardening_snippet
+                  ? el("pre", { class: "pre-box mono small-text", text: res.hardening_snippet })
+                  : null,
+                res.hardening_snippet
+                  ? el("button", {
+                      type: "button",
+                      class: "btn btn-sm btn-primary",
+                      text: "Chép Nginx Hardening Headers",
+                      onClick: async () => {
+                        try {
+                          await navigator.clipboard.writeText(res.hardening_snippet);
+                          showToast("Đã chép cấu hình Nginx", "ok");
+                        } catch {
+                          showToast("Không truy cập được Clipboard", "info");
+                        }
+                      },
+                    })
+                  : null
+              )
+            )
+          : null;
         clearAndAppend(
           inspectResult,
           el(
@@ -673,6 +729,7 @@ function renderWebDevSection() {
           res.tech_hints && res.tech_hints.length
             ? el("div", { class: "muted small-text mono", text: `Hints: ${res.tech_hints.join(" | ")}` })
             : null,
+          fixNode,
           ...findingNodes
         );
       } catch (e) {
@@ -682,27 +739,34 @@ function renderWebDevSection() {
     },
   });
 
-  // SSRF-Safe Public DNS Lookup
+  // SSRF-Safe Public DNS + SPF/DMARC/CAA Recon Lookup
   const dnsHostIn = el("input", { id: "portalDnsHostInput", type: "text", placeholder: "domain công khai (vd: github.com)" });
   const dnsOut = el("pre", { class: "pre-box mono hidden" });
+  const runDnsLookup = async (includeSec) => {
+    try {
+      dnsOut.textContent = includeSec ? "Đang quét DNS + SPF/DMARC/CAA (SSRF-Safe)..." : "Đang phân giải DNS (SSRF-Safe)...";
+      dnsOut.classList.remove("hidden");
+      const res = await apiFetch("/api/tools/dns-lookup", {
+        method: "POST",
+        body: JSON.stringify({ host: dnsHostIn.value.trim(), include_security: includeSec }),
+      });
+      dnsOut.textContent = JSON.stringify(res, null, 2);
+    } catch (e) {
+      dnsOut.textContent = `BLOCKED / ERROR: ${e.message}`;
+      showToast(e.message, "error");
+    }
+  };
   const btnDns = el("button", {
     type: "button",
     class: "btn btn-violet",
-    text: "Tra cứu DNS Công khai",
-    onClick: async () => {
-      try {
-        dnsOut.textContent = "Đang phân giải DNS (SSRF-Safe)...";
-        dnsOut.classList.remove("hidden");
-        const res = await apiFetch("/api/tools/dns-lookup", {
-          method: "POST",
-          body: JSON.stringify({ host: dnsHostIn.value.trim() }),
-        });
-        dnsOut.textContent = JSON.stringify(res, null, 2);
-      } catch (e) {
-        dnsOut.textContent = `BLOCKED / ERROR: ${e.message}`;
-        showToast(e.message, "error");
-      }
-    },
+    text: "Tra cứu DNS",
+    onClick: () => runDnsLookup(false),
+  });
+  const btnDnsSec = el("button", {
+    type: "button",
+    class: "btn btn-primary",
+    text: "DNS + SPF/DMARC/CAA",
+    onClick: () => runDnsLookup(true),
   });
 
   // Offline Dev Utilities
@@ -723,17 +787,18 @@ function renderWebDevSection() {
     el(
       "div",
       { class: "card stack-sm" },
-      el("h3", { class: "section-title", text: "Web Security Header & TLS Inspector (SSRF-Safe)" }),
-      el("p", { class: "muted small-text", text: "Kiểm tra HTTPS, HSTS, CSP, Frame/CORS, Cookie flags, Mixed Content và chuỗi Redirect công khai." }),
+      el("h3", { class: "section-title", text: "Web Security & Recon Inspector (SSRF-Safe)" }),
+      el("p", { class: "muted small-text", text: "Quét TLS/HSTS, CSP, CORS Origin reflection, OPTIONS, SRI, security.txt & robots.txt." }),
+      presetBar,
       el("div", { class: "row-wrap" }, inspectUrl, btnInspect),
       inspectResult
     ),
     el(
       "div",
       { class: "card stack-sm" },
-      el("h3", { class: "section-title", text: "DNS Record Lookup (SSRF-Safe Public Probe)" }),
-      el("p", { class: "muted small-text", text: "Tra cứu A / AAAA / Reverse PTR của tên miền công khai (chặn tự động IP private, loopback, .local, .internal)." }),
-      el("div", { class: "row-wrap" }, dnsHostIn, btnDns),
+      el("h3", { class: "section-title", text: "DNS & Email Posture Recon (SPF / DMARC / CAA)" }),
+      el("p", { class: "muted small-text", text: "Tra cứu A/AAAA/PTR và bản ghi bảo mật Email/TLS công khai (chặn IP nội bộ, loopback, .local)." }),
+      el("div", { class: "row-wrap" }, dnsHostIn, btnDns, btnDnsSec),
       dnsOut
     ),
     el(
@@ -741,39 +806,17 @@ function renderWebDevSection() {
       { class: "card stack-sm" },
       el("h3", { class: "section-title", text: "Dev Utilities Offline (100% Client-Side)" }),
       devIn,
-      devSecIn,
       el(
         "div",
         { class: "row-wrap" },
         el("button", { type: "button", class: "btn btn-sm btn-primary", text: "JSON Format", onClick: () => runUtil((v) => JSON.stringify(JSON.parse(v), null, 2)) }),
-        el("button", { type: "button", class: "btn btn-sm", text: "JSON Minify", onClick: () => runUtil((v) => JSON.stringify(JSON.parse(v))) }),
-        el("button", { type: "button", class: "btn btn-sm", text: "JSON Diff", onClick: () => runUtil((v, s) => diffJsonKeysOffline(v, s)) }),
-        el("button", { type: "button", class: "btn btn-sm", text: "XML Format", onClick: () => runUtil((v) => formatXmlSafe(v)) }),
         el("button", { type: "button", class: "btn btn-sm", text: "Base64 Enc", onClick: () => runUtil((v) => b64EncodeUtf8(v)) }),
-        el("button", { type: "button", class: "btn btn-sm", text: "Base64 Dec", onClick: () => runUtil((v) => b64DecodeUtf8(v)) }),
-        el("button", { type: "button", class: "btn btn-sm", text: "URL Encode", onClick: () => runUtil((v) => encodeURIComponent(v)) }),
-        el("button", { type: "button", class: "btn btn-sm", text: "URL Decode", onClick: () => runUtil((v) => decodeURIComponent(v)) }),
-        el("button", { type: "button", class: "btn btn-sm btn-primary", text: "Clean Tracking URL", onClick: () => runUtil((v) => cleanTrackingParams(v)) }),
-        el("button", {
-          type: "button",
-          class: "btn btn-sm",
-          text: "Regex Test",
-          onClick: () =>
-            runUtil((v, pat) => {
-              if (!pat.trim()) throw new Error("Nhập Regex vào ô phụ phía trên");
-              const re = new RegExp(pat, "g");
-              const matches = [...v.matchAll(re)].map((m) => m[0]);
-              return `Matches (${matches.length}):\n${JSON.stringify(matches, null, 2)}`;
-            }),
-        }),
-        el("button", { type: "button", class: "btn btn-sm", text: "Timestamp ↔ ISO", onClick: () => runUtil((v) => convertTimestampOffline(v)) }),
-        el("button", { type: "button", class: "btn btn-sm", text: "Entropy", onClick: () => runUtil((v) => scorePasswordEntropyOffline(v)) }),
-        el("button", { type: "button", class: "btn btn-sm", text: "UUIDv4", onClick: () => runUtil(() => crypto.randomUUID()) }),
+        el("button", { type: "button", class: "btn btn-sm btn-primary", text: "Clean URL", onClick: () => runUtil((v) => cleanTrackingParams(v)) }),
         el("button", { type: "button", class: "btn btn-sm btn-violet", text: "Decode JWT", onClick: () => runUtil((v) => JSON.stringify(decodeJwtToken(v), null, 2)) }),
         el("button", {
           type: "button",
           class: "btn btn-sm btn-violet",
-          text: "SHA-256 Hash",
+          text: "SHA-256",
           onClick: async () => {
             try {
               devOut.textContent = await sha256HexClient(devIn.value);
@@ -782,6 +825,41 @@ function renderWebDevSection() {
             }
           },
         })
+      ),
+      el(
+        "details",
+        { class: "card-details" },
+        el("summary", { text: "Thêm tiện ích nâng cao (JSON Diff, XML, Regex, Entropy, Timestamp, UUID...)" }),
+        el(
+          "div",
+          { class: "stack-sm" },
+          devSecIn,
+          el(
+            "div",
+            { class: "row-wrap" },
+            el("button", { type: "button", class: "btn btn-sm", text: "JSON Minify", onClick: () => runUtil((v) => JSON.stringify(JSON.parse(v))) }),
+            el("button", { type: "button", class: "btn btn-sm", text: "JSON Diff", onClick: () => runUtil((v, s) => diffJsonKeysOffline(v, s)) }),
+            el("button", { type: "button", class: "btn btn-sm", text: "XML Format", onClick: () => runUtil((v) => formatXmlSafe(v)) }),
+            el("button", { type: "button", class: "btn btn-sm", text: "Base64 Dec", onClick: () => runUtil((v) => b64DecodeUtf8(v)) }),
+            el("button", { type: "button", class: "btn btn-sm", text: "URL Encode", onClick: () => runUtil((v) => encodeURIComponent(v)) }),
+            el("button", { type: "button", class: "btn btn-sm", text: "URL Decode", onClick: () => runUtil((v) => decodeURIComponent(v)) }),
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              text: "Regex Test",
+              onClick: () =>
+                runUtil((v, pat) => {
+                  if (!pat.trim()) throw new Error("Nhập Regex vào ô phụ phía trên");
+                  const re = new RegExp(pat, "g");
+                  const matches = [...v.matchAll(re)].map((m) => m[0]);
+                  return `Matches (${matches.length}):\n${JSON.stringify(matches, null, 2)}`;
+                }),
+            }),
+            el("button", { type: "button", class: "btn btn-sm", text: "Timestamp ↔ ISO", onClick: () => runUtil((v) => convertTimestampOffline(v)) }),
+            el("button", { type: "button", class: "btn btn-sm", text: "Entropy", onClick: () => runUtil((v) => scorePasswordEntropyOffline(v)) }),
+            el("button", { type: "button", class: "btn btn-sm", text: "UUIDv4", onClick: () => runUtil(() => crypto.randomUUID()) })
+          )
+        )
       ),
       devOut
     )
@@ -1020,9 +1098,12 @@ async function renderWatchtowerSection() {
         return hay.includes(f);
       });
       const cards = filtered.map((s) => {
-        const itemsNodes = (s.items || []).slice(0, 5).map((it) =>
-          el("a", { href: it.url || "#", target: "_blank", rel: "noopener noreferrer", class: "small-text nav-link", text: `• ${it.title || it.url}` })
-        );
+        const itemsNodes = (s.items || []).slice(0, 5).map((it) => {
+          const safeUrl = safeHttpHref(it.url);
+          return safeUrl
+            ? el("a", { href: safeUrl, target: "_blank", rel: "noopener noreferrer", class: "small-text nav-link", text: `• ${it.title || safeUrl}` })
+            : el("span", { class: "small-text muted", text: `• ${it.title || "(no valid URL)"}` });
+        });
         return el(
           "div",
           { class: "item-card stack-sm" },
@@ -1284,10 +1365,19 @@ function renderLoadTesterSection() {
         "div",
         { class: "grid" },
         el("div", {}, el("label", { class: "field-label", text: "Target URL (Safe default /api/staging/echo)" }), targetIn),
-        el("div", {}, el("label", { class: "field-label", text: "Owner Host Allowlist" }), allowHostIn),
-        el("div", {}, el("label", { class: "field-label", text: "Concurrency (1-10)" }), concIn),
-        el("div", {}, el("label", { class: "field-label", text: "Rate Cap RPS (1-20)" }), rpsIn),
-        el("div", {}, el("label", { class: "field-label", text: "Duration sec (1-30)" }), durIn)
+        el("div", {}, el("label", { class: "field-label", text: "Owner Host Allowlist" }), allowHostIn)
+      ),
+      el(
+        "details",
+        { class: "card-details" },
+        el("summary", { text: "Tùy chỉnh thông số tải (Mặc định: 2 workers • 5 RPS • 5s)" }),
+        el(
+          "div",
+          { class: "grid" },
+          el("div", {}, el("label", { class: "field-label", text: "Concurrency (1-10)" }), concIn),
+          el("div", {}, el("label", { class: "field-label", text: "Rate Cap RPS (1-20)" }), rpsIn),
+          el("div", {}, el("label", { class: "field-label", text: "Duration sec (1-30)" }), durIn)
+        )
       ),
       el("label", { class: "check-label" }, authChk, el("span", { text: "Tôi xác nhận sở hữu / được phép kiểm thử tải lên host trong allowlist." })),
       el("div", { class: "row-wrap" }, btnStart, btnStop),

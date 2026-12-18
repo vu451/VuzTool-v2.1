@@ -482,6 +482,130 @@ class UltraModulesBackendTests(unittest.TestCase):
         self.assertIn("users", diag["table_counts"])
         self.assertIn("recent_errors", diag)
 
+    def test_public_web_hygiene_routes_headers_and_content_length_bounds(self) -> None:
+        from urllib.error import HTTPError
+        from urllib.request import Request, urlopen
+        from vuz_server import build_http_server
+
+        for route, expected_ct in (
+            ("/favicon.svg", "image/svg+xml"),
+            ("/robots.txt", "text/plain"),
+            ("/.well-known/security.txt", "text/plain"),
+        ):
+            st, hdrs, body = self.app.handle("GET", route, {}, b"")
+            self.assertEqual(st, 200, f"Expected 200 for {route}")
+            self.assertIn(expected_ct, hdrs.get("Content-Type", ""))
+            self.assertIn("camera=()", hdrs.get("Permissions-Policy", ""))
+            self.assertEqual(hdrs.get("Cross-Origin-Opener-Policy"), "same-origin")
+            self.assertTrue(len(body) > 10)
+
+        # Verify live vuz_server rejects invalid or oversized Content-Length safely and hides Server banner
+        server = build_http_server("127.0.0.1", 0, self.data_dir, app_instance=self.app)
+        port = server.server_address[1]
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        try:
+            with urlopen(f"http://127.0.0.1:{port}/api/health", timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers.get("Server"), "VuzServer")
+            req_big = Request(
+                f"http://127.0.0.1:{port}/api/auth/login",
+                method="POST",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "Content-Length": "2000000"},
+            )
+            with self.assertRaises(HTTPError) as ctx:
+                urlopen(req_big, timeout=3)
+            self.assertEqual(ctx.exception.code, 413)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_web_inspect_defensive_recon_sri_tabnabbing_cors_and_rss_xss_block(self) -> None:
+        from vuz_backend.ultra_modules import fetch_public_rss_feed, inspect_web_target
+
+        class _ReconAuditHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args) -> None:
+                return
+
+            def do_OPTIONS(self) -> None:
+                self.send_response(204)
+                self.send_header("Allow", "GET, HEAD, OPTIONS, TRACE")
+                self.end_headers()
+
+            def do_GET(self) -> None:
+                if self.path == "/robots.txt":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.end_headers()
+                    self.wfile.write(b"User-agent: *\nDisallow: /admin\nDisallow: /.env\n")
+                    return
+                if self.path == "/.well-known/security.txt":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.end_headers()
+                    self.wfile.write(b"Contact: mailto:security@vuztool.test\nExpires: 2027-12-31T00:00:00Z\n")
+                    return
+                if self.path == "/xss-rss.xml":
+                    xml = b"""<?xml version="1.0"?>
+<rss version="2.0"><channel><title>XSS Test</title>
+<item><title>Bad Link</title><link>javascript:alert(1)</link></item>
+<item><title>Good Link</title><link>https://example.org/safe</link></item>
+</channel></rss>"""
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/rss+xml")
+                    self.end_headers()
+                    self.wfile.write(xml)
+                    return
+                if self.path == "/recon-page":
+                    origin = self.headers.get("Origin", "")
+                    html = (
+                        b'<html><head><script src="https://cdn.example.com/lib.js"></script></head>'
+                        b'<body><a href="https://ext.example.com" target="_blank">Out</a></body></html>'
+                    )
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Server", "nginx/1.24.0")
+                    if origin == "https://untrusted-probe.example":
+                        self.send_header("Access-Control-Allow-Origin", origin)
+                        self.send_header("Access-Control-Allow-Credentials", "true")
+                    self.end_headers()
+                    self.wfile.write(html)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _ReconAuditHandler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            rep = inspect_web_target(f"http://127.0.0.1:{port}/recon-page", allow_loopback_for_test=True)
+            self.assertTrue(rep["ok"], rep)
+            by_hdr = {f["header"]: f for f in rep["findings"]}
+            self.assertEqual(by_hdr["CORS Origin Reflection"]["status"], "FAIL")
+            self.assertEqual(by_hdr["HTTP Methods (OPTIONS)"]["status"], "WARN")
+            self.assertEqual(by_hdr["Version Disclosure"]["status"], "WARN")
+            self.assertEqual(by_hdr["Subresource Integrity (SRI)"]["status"], "WARN")
+            self.assertEqual(by_hdr["Reverse Tabnabbing"]["status"], "WARN")
+            self.assertEqual(by_hdr["Robots.txt Exposure"]["status"], "WARN")
+            self.assertEqual(by_hdr["security.txt (RFC 9116)"]["status"], "PASS")
+            self.assertIn("server_tokens off;", rep["hardening_snippet"])
+            self.assertTrue(len(rep["remediation_hints"]) >= 4)
+
+            ok_rss, rss_items, err_rss = fetch_public_rss_feed(
+                f"http://127.0.0.1:{port}/xss-rss.xml",
+                [],
+                allow_loopback_for_test=True,
+            )
+            self.assertTrue(ok_rss, err_rss)
+            self.assertEqual(len(rss_items), 2)
+            self.assertEqual(rss_items[0]["url"], "")
+            self.assertEqual(rss_items[1]["url"], "https://example.org/safe")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

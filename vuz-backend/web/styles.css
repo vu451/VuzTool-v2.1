@@ -1108,3 +1108,66 @@ th {
   -webkit-backdrop-filter: none !important;
 }
 
+/* Quick-Start Cards & Collapsible Details */
+.quick-steps-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.quick-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--cyan);
+  color: var(--cyan-ink);
+  font-weight: 800;
+  font-size: 0.85rem;
+  flex-shrink: 0;
+}
+
+.card-details {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--bg);
+}
+
+.card-details > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.9rem;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  list-style: none;
+}
+
+.card-details > summary::before {
+  content: "▸ ";
+  color: var(--cyan);
+  margin-right: 6px;
+}
+
+.card-details[open] > summary::before {
+  content: "▾ ";
+}
+
+.card-details[open] > summary {
+  margin-bottom: 10px;
+}
+
+

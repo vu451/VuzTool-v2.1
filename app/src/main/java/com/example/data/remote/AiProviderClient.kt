@@ -439,7 +439,7 @@ class AiProviderClient(
                 val piece = extractGeminiCandidateText(chunkJson)
                 if (piece.isNotEmpty()) {
                   accumulated.append(piece)
-                  onStreamingChunk?.invoke(accumulated.toString())
+                  onStreamingChunk.invoke(accumulated.toString())
                 }
                 chunkJson.optJSONObject("usageMetadata")?.let { usage ->
                   val p = usage.optLong("promptTokenCount", 0L)

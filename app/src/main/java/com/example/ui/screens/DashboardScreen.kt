@@ -165,7 +165,7 @@ fun DashboardScreen(
   }
   val recommendedTools = remember(favIds, availablePool) {
     val list = availablePool.filter { it.id in favIds }
-    if (list.isNotEmpty()) list.take(4) else availablePool.take(4)
+    if (list.isNotEmpty()) list.take(2) else availablePool.take(2)
   }
 
   LazyColumn(
@@ -469,7 +469,7 @@ fun DashboardScreen(
       }
     }
 
-    // 5. Quick Hardware Torch + Split Bill Bar
+    // 5. Compact Quick Actions: Hardware Torch + Web & Network Security Shortcut
     item {
       Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         FilledTonalButton(
@@ -493,19 +493,19 @@ fun DashboardScreen(
           Spacer(Modifier.width(6.dp))
           Text(
             text = if (quickTorchOn) VuzStrings.t(language, "Tắt đèn pin", "Torch ON")
-            else VuzStrings.t(language, "Bật đèn pin", "Flashlight"),
+            else VuzStrings.t(language, "Đèn pin", "Flashlight"),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
         }
         OutlinedButton(
-          onClick = { onOpenPersonalTab(PersonalTab.UTILITIES, DailyUtilityTool.EVERYDAY) },
-          modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+          onClick = onOpenOnlineCenter,
+          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_online_sec_button"),
         ) {
-          Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp), tint = secondary)
+          Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(18.dp), tint = secondary)
           Spacer(Modifier.width(6.dp))
           Text(
-            VuzStrings.t(language, "Chia hóa đơn", "Split Bill"),
+            VuzStrings.t(language, "Bảo mật & Mạng", "Web & Net Sec"),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )

@@ -38,7 +38,7 @@ object PolicyEngine {
     "ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "wc", "sort", "uniq",
     "pwd", "whoami", "id", "uname", "uptime", "date", "df", "free", "ps",
     "ping", "dig", "nslookup", "traceroute", "tracepath", "ip", "ss", "netstat",
-    "echo", "printf", "which", "vuz", "getprop",
+    "echo", "printf", "which", "vuz", "vuzbot", "getprop",
   )
 
   private val t1WorkspaceWriteAllowlist = setOf(
@@ -323,7 +323,20 @@ object PolicyEngine {
       )
     }
 
-    if (cmd == "vuz" && tokens.drop(1).any { it in setOf("--x11-enable-external", "--x11-stop") }) {
+    if (cmd == "vuz" && tokens.drop(1).any {
+        it in setOf(
+          "--x11-enable-external",
+          "--enable-external-apps",
+          "--x11-stop",
+          "--kit-start",
+          "--kit-stop",
+          "--bot-init",
+          "--bot-start",
+          "--bot-stop",
+          "--bot-notify",
+        )
+      }
+    ) {
       return PolicyDecision(
         tier = PolicyTier.T2_APPROVAL_REQUIRED,
         allowed = true,
@@ -331,9 +344,32 @@ object PolicyEngine {
         requiresApproval = true,
         requiresStrongConfirm = false,
         normalizedTokens = tokens,
-        reasonVi = "T2: Thao tác cấu hình/dừng phiên Termux:X11 cần người dùng xác nhận.",
-        reasonEn = "T2: Termux:X11 setup or stop action requires user confirmation.",
+        reasonVi = "T2: Thao tác cấu hình/điều khiển Termux cần người dùng xác nhận.",
+        reasonEn = "T2: Termux mutating CLI action requires user confirmation.",
       )
+    }
+
+    if (cmd == "vuzbot") {
+      val sub = tokens.drop(1).firstOrNull()?.lowercase().orEmpty()
+      if (sub in setOf("console", "run")) {
+        return blocked(
+          "Bị chặn (T3): Không chạy tiến trình tương tác/foreground '$sub' trực tiếp qua Bridge (hãy dùng 'start').",
+          "Blocked (T3): Interactive/foreground subcommand '$sub' cannot run via bridge (use 'start').",
+          tokens,
+        )
+      }
+      if (sub in setOf("init", "start", "stop", "notify")) {
+        return PolicyDecision(
+          tier = PolicyTier.T2_APPROVAL_REQUIRED,
+          allowed = true,
+          blocked = false,
+          requiresApproval = true,
+          requiresStrongConfirm = false,
+          normalizedTokens = tokens,
+          reasonVi = "T2: Thao tác điều khiển VuzBot ($sub) cần người dùng xác nhận.",
+          reasonEn = "T2: VuzBot lifecycle/notify action ($sub) requires user confirmation.",
+        )
+      }
     }
 
     if (cmd in t0ReadOnlyAllowlist) {

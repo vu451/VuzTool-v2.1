@@ -556,13 +556,13 @@ class VuzRepository(private val context: Context) {
 
     // No Ed25519 signed envelope present: local Room Pro rows cannot unlock Pro features
     val suspiciousRoomPro = lic != null && !lic.isRevoked && lic.planCode != PlanType.FREE.code
-    if (suspiciousRoomPro) {
+    if (lic != null && !lic.isRevoked && lic.planCode != PlanType.FREE.code) {
       db.licenseDao().revokeActiveForUser(userId)
       audit(
         "system",
         "license.room_bypass_ignored",
         "user:$userId",
-        "Ignored unsigned Room ${lic?.planCode} row without Ed25519 envelope",
+        "Ignored unsigned Room ${lic.planCode} row without Ed25519 envelope",
         "ALERT",
       )
     } else if (clockRollback) {

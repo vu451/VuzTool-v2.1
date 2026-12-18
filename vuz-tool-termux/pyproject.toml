@@ -13,3 +13,4 @@ dependencies = []
 [project.scripts]
 vuz = "vuz_termux.cli:main"
 vuz-tool = "vuz_termux.cli:main"
+vuzbot = "vuz_termux.vuzbot:main"

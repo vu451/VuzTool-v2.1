@@ -137,4 +137,40 @@
     <string name="perm_continue">Continue</string>
     <string name="perm_cancel">Cancel</string>
     <string name="channel_store_restricted">This capability is disabled on Store builds for minimum-permission compliance. Use the Direct release if needed.</string>
+
+    <!-- Termux vuz CLI Version & SHA-256 Update -->
+    <string name="vuz_cli_card_title">Termux vuz Script</string>
+    <string name="vuz_cli_update_button">Update vuz</string>
+    <string name="vuz_cli_check_button">Check</string>
+    <string name="vuz_cli_confirm_title">Confirm vuz Script Update (SHA-256)</string>
+    <string name="vuz_cli_confirm_body">Vz Tool will dispatch an installer via Termux RUN_COMMAND to update %1$s to v%2$s. The file is only written if SHA-256 (%3$s) matches cleanly.</string>
+    <string name="vuz_cli_confirm_ok">Confirm &amp; Update</string>
+    <string name="vuz_cli_up_to_date">Matched v%1$s</string>
+    <string name="vuz_cli_unverified">Not checked (App: v%1$s)</string>
+    <string name="vuz_cli_outdated">Mismatch (Termux: v%1$s • App: v%2$s)</string>
+    <string name="vuz_cli_missing">Missing vuz script (App: v%1$s)</string>
+
+    <!-- VuzBot, LoadTest Ultra & Py Tools Hub -->
+    <string name="vuzbot_card_title">Termux VuzBot Gateway</string>
+    <string name="vuzbot_update_button">Update Bot</string>
+    <string name="vuz_bundle_update_button">Update All</string>
+    <string name="vuzbot_up_to_date">VuzBot v%1$s ready</string>
+    <string name="vuzbot_outdated">VuzBot outdated (Termux: v%1$s • App: v%2$s)</string>
+    <string name="vuzbot_missing">VuzBot not installed (App: v%1$s)</string>
+    <string name="vuzbot_unverified">VuzBot not checked (App: v%1$s)</string>
+    <string name="py_tools_hub_title">Python Tools Library &amp; Custom .py</string>
+    <string name="py_tools_import_btn">Import .py File</string>
+    <string name="py_tools_create_btn">New .py Script</string>
+    <string name="loadtest_ultra_title">LoadTest Ultra Studio v4</string>
+    <string name="loadtest_ultra_preflight">Pre-Flight DNS / SSL</string>
+    <string name="loadtest_ultra_push_bot">Push Report to VuzBot</string>
+    <string name="vuzbot_control_title">VuzBot v1.2.0 Control Center</string>
+    <string name="vuzbot_control_desc">Connect directly to VuzBot Gateway with HMAC-SHA256: live /metrics telemetry, /notify alerts, and /hook chat console.</string>
+    <string name="vuzbot_gateway_url_label">VuzBot Gateway URL (HTTPS or 127.0.0.1:8790)</string>
+    <string name="vuzbot_secret_label">VuzBot HMAC Secret (blank keeps saved)</string>
+    <string name="vuzbot_notify_btn">Push /notify (HMAC)</string>
+    <string name="vuzbot_chat_console_title">VuzBot Interactive Chat (/hook)</string>
+    <string name="vuzbot_chat_hint">Enter command (/status, /stats...) or prompt</string>
+    <string name="vuzbot_config_builder_title">Visual VuzBot config.json Builder</string>
+    <string name="vuzbot_termux_actions_title">Termux VuzBot Sync &amp; Daemon Controls</string>
 </resources>

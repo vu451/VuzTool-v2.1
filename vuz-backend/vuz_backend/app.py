@@ -516,6 +516,53 @@ class VuzBackendApp:
             return self._json_resp(500, {"ok": False, "error": f"Internal server error: {exc}", "code": "INTERNAL_ERROR"})
 
     def _serve_web(self, path: str) -> Tuple[int, Dict[str, str], bytes]:
+        if path in ("/favicon.svg", "/favicon.ico"):
+            svg = (
+                b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+                b'<rect width="32" height="32" rx="8" fill="#070b16"/>'
+                b'<circle cx="16" cy="16" r="11" fill="none" stroke="#00d8f5" stroke-width="2.2"/>'
+                b'<path d="M10.5 11.5L16 22.5L21.5 11.5" fill="none" stroke="#a78bfa" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>'
+                b"</svg>"
+            )
+            return 200, {
+                "Content-Type": "image/svg+xml; charset=utf-8",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+                "Cross-Origin-Opener-Policy": "same-origin",
+                "Cache-Control": "public, max-age=86400",
+            }, svg
+        if path == "/robots.txt":
+            robots = (
+                "User-agent: *\n"
+                "Allow: /\n"
+                "Disallow: /api/\n"
+                "Disallow: /admin\n"
+            ).encode("utf-8")
+            return 200, {
+                "Content-Type": "text/plain; charset=utf-8",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+                "Cross-Origin-Opener-Policy": "same-origin",
+                "Cache-Control": "public, max-age=3600",
+            }, robots
+        if path == "/.well-known/security.txt":
+            sec_txt = (
+                "Contact: mailto:security@vuztool.local\n"
+                "Preferred-Languages: vi, en\n"
+                "Policy: https://github.com/vu451/VuzTool-v2.1/security\n"
+                "Expires: 2027-12-31T23:59:59Z\n"
+            ).encode("utf-8")
+            return 200, {
+                "Content-Type": "text/plain; charset=utf-8",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+                "Cross-Origin-Opener-Policy": "same-origin",
+                "Cache-Control": "public, max-age=3600",
+            }, sec_txt
+
         route_map = {
             "/": "index.html",
             "/portal": "portal.html",
@@ -565,6 +612,8 @@ class VuzBackendApp:
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",
             "Referrer-Policy": "no-referrer",
+            "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+            "Cross-Origin-Opener-Policy": "same-origin",
             "Content-Security-Policy": (
                 "default-src 'self'; script-src 'self'; style-src 'self'; "
                 "img-src 'self' data: https:; connect-src 'self'; "
@@ -1319,7 +1368,8 @@ class VuzBackendApp:
                 raise HttpError(429, "Too many DNS lookup requests", "RATE_LIMITED")
             data = self._parse_json(body)
             host_q = str(data.get("host", "")).strip()[:255]
-            res = dns_lookup_public(host_q)
+            include_sec = bool(data.get("include_security", False))
+            res = dns_lookup_public(host_q, include_security=include_sec)
             if not res.get("ok"):
                 raise HttpError(400, str(res.get("error", "DNS lookup failed")), str(res.get("code", "DNS_ERROR")))
             self.db.audit(actor["username"], "tools.dns_lookup", host_q[:140], f"ipv4={len(res.get('ipv4', []))}", "INFO")

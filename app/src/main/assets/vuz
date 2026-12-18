@@ -1,0 +1,845 @@
+#!/usr/bin/env python3
+"""Standalone Vuz Tool CLI for Termux (/data/data/com.termux/files/usr/bin/vuz).
+
+Bundled inside the Vz Tool Android APK assets and verified with SHA-256 before writing.
+Supports all --x11-*, --kit-*, --bridge-ping, --diag, doctor, --version, and help commands
+with machine-readable --json output and proper exit codes using Python 3 stdlib only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime
+import hashlib
+import json
+import os
+import platform
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+VUZ_VERSION = "1.1.1"
+KIT_VERSION = "3.1.0"
+PLACEHOLDER_KEYS = ("", "sk-key-9router-cua-ban", "sk-key-lay-tu-9router", "CHANGE_ME")
+TOKEN_PROFILES = {
+    "ultra-save": {"max_thinking": "0", "disable_traffic": "1"},
+    "balanced": {"max_thinking": "2048", "disable_traffic": "1"},
+    "deep-think": {"max_thinking": "8192", "disable_traffic": "1"},
+}
+DEFAULT_MODELS = [
+    "auto-code",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "apihub/claude-sonnet-4-6",
+    "kr/claude-sonnet-4.5",
+    "qw/qwen3-coder-plus",
+]
+
+
+def _out(obj: Any, as_json: bool = False) -> None:
+    if as_json:
+        print(json.dumps(obj, indent=2, ensure_ascii=False))
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            rendered = json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v)
+            print(f"{k}: {rendered}")
+    else:
+        print(obj)
+
+
+def _sh_quote(val: str) -> str:
+    return "'" + str(val).replace("'", "'\"'\"'") + "'"
+
+
+def _atomic_write_json(target: Path, data: Dict[str, Any]) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=str(target.parent), prefix=".tmp_")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp_path, target)
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
+def _collect_system_diagnostics() -> Dict[str, Any]:
+    mem_total_kb = 0
+    mem_avail_kb = 0
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("MemTotal:"):
+                mem_total_kb = int(line.split()[1])
+            elif line.startswith("MemAvailable:"):
+                mem_avail_kb = int(line.split()[1])
+    except OSError:
+        pass
+
+    load_avg = (0.0, 0.0, 0.0)
+    try:
+        load_avg = os.getloadavg()
+    except OSError:
+        pass
+
+    disk = shutil.disk_usage(str(Path.home()))
+    battery: Dict[str, Any] = {"source": "unavailable"}
+    if shutil.which("termux-battery-status"):
+        try:
+            out = subprocess.check_output(["termux-battery-status"], timeout=2, text=True)
+            battery = json.loads(out)
+            battery["source"] = "termux-api"
+        except Exception:
+            pass
+
+    android_props: Dict[str, str] = {}
+    if shutil.which("getprop"):
+        for prop in ("ro.product.model", "ro.build.version.release", "ro.build.version.sdk", "ro.hardware"):
+            try:
+                val = subprocess.check_output(["getprop", prop], timeout=1, text=True).strip()
+                if val:
+                    android_props[prop] = val
+            except Exception:
+                pass
+
+    mem_used_pct = round(((mem_total_kb - mem_avail_kb) / mem_total_kb) * 100.0, 1) if mem_total_kb else 0.0
+    cpu_pct_est = min(100.0, round((load_avg[0] / max(os.cpu_count() or 1, 1)) * 100.0, 1))
+    return {
+        "os": platform.platform(),
+        "arch": platform.machine(),
+        "python": platform.python_version(),
+        "cpu_cores": os.cpu_count() or 1,
+        "load_1m_5m_15m": [round(x, 2) for x in load_avg],
+        "cpu_pct_est": cpu_pct_est,
+        "ram_total_mb": round(mem_total_kb / 1024, 1),
+        "ram_avail_mb": round(mem_avail_kb / 1024, 1),
+        "ram_used_pct": mem_used_pct,
+        "disk_free_gb": round(disk.free / (1024**3), 2),
+        "disk_total_gb": round(disk.total / (1024**3), 2),
+        "termux_version": os.environ.get("TERMUX_VERSION", "native-linux"),
+        "battery": battery,
+        "android_props": android_props,
+    }
+
+
+def _emit_android_bridge_payload(action: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    bridge_dir = Path.home() / ".vuztool" / "bridge"
+    bridge_dir.mkdir(parents=True, exist_ok=True)
+    ts_ms = int(time.time() * 1000)
+    payload = {"action": action, "timestamp_ms": ts_ms, "data": data}
+    out_file = bridge_dir / "latest_bridge.json"
+    out_file.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    raw_target = str(data.get("target") or data.get("platform") or "termux_host").strip()
+    safe_target = "".join(ch for ch in raw_target if ch.isalnum() or ch in "._-")[:64] or "termux_host"
+    summary_parts: List[str] = []
+    if data.get("python"):
+        summary_parts.append(f"Py {data.get('python')}")
+    if data.get("ram_used_pct") is not None:
+        summary_parts.append(f"RAM {data.get('ram_used_pct')}%")
+    if data.get("cpu_cores") is not None:
+        summary_parts.append(f"CPU {data.get('cpu_cores')}")
+    if data.get("summary") and not summary_parts:
+        summary_parts.append(str(data.get("summary")))
+    safe_summary = " | ".join(summary_parts).replace("\x1b", "")[:180]
+
+    envelope = {"action": action, "ts": ts_ms, "target": safe_target, "summary": safe_summary}
+    encoded = base64.urlsafe_b64encode(json.dumps(envelope, separators=(",", ":")).encode("utf-8")).decode("ascii").rstrip("=")
+    deep_link = f"vuztool://bridge?payload={encoded}"
+    launched = False
+    if shutil.which("am"):
+        try:
+            subprocess.run(
+                ["am", "start", "-a", "android.intent.action.VIEW", "-d", deep_link, "com.aistudio.vuztool.kxmpzq"],
+                timeout=2,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            launched = True
+        except Exception:
+            launched = False
+    return {"ok": True, "bridge_file": str(out_file), "deep_link": deep_link, "android_intent_sent": launched}
+
+
+def _inspect_x11_status() -> Dict[str, Any]:
+    props_path = Path.home() / ".termux" / "termux.properties"
+    allow_external = False
+    if props_path.exists():
+        for line in props_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            stripped = line.strip()
+            if not stripped.startswith("#") and stripped.replace(" ", "") == "allow-external-apps=true":
+                allow_external = True
+                break
+    disk = shutil.disk_usage(str(Path.home()))
+    bins = ("termux-x11", "xfce4-session", "startxfce4", "startlxqt", "vncserver", "code-server", "node", "clang")
+    available = {b: (shutil.which(b) is not None) for b in bins}
+    return {
+        "ok": True,
+        "version": VUZ_VERSION,
+        "arch": platform.machine(),
+        "allow_external_apps": allow_external,
+        "disk_free_mb": round(disk.free / (1024 * 1024), 1),
+        "binaries": available,
+    }
+
+
+def _enable_allow_external_apps() -> Dict[str, Any]:
+    try:
+        termux_dir = Path.home() / ".termux"
+        termux_dir.mkdir(parents=True, exist_ok=True)
+        props_path = termux_dir / "termux.properties"
+        lines: List[str] = []
+        if props_path.exists():
+            lines = props_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        already = any((not ln.strip().startswith("#")) and ln.strip().replace(" ", "") == "allow-external-apps=true" for ln in lines)
+        if not already:
+            lines.append("allow-external-apps=true")
+            props_path.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
+        reloaded = False
+        if shutil.which("termux-reload-settings"):
+            try:
+                subprocess.run(["termux-reload-settings"], timeout=3, check=False)
+                reloaded = True
+            except Exception:
+                reloaded = False
+        return {"ok": True, "allow_external_apps": True, "already_present": already, "reloaded": reloaded}
+    except Exception as exc:
+        return {"ok": False, "allow_external_apps": False, "error": str(exc)}
+
+
+def _stop_x11_desktop() -> Dict[str, Any]:
+    targets = ("termux-x11", "xfce4-session", "startxfce4", "startlxqt", "Xtigervnc", "code-server")
+    stopped: List[str] = []
+    if shutil.which("pkill"):
+        for proc_name in targets:
+            try:
+                res = subprocess.run(["pkill", "-x", proc_name], timeout=2, check=False)
+                if res.returncode == 0:
+                    stopped.append(proc_name)
+            except Exception:
+                pass
+    return {"ok": True, "stopped_processes": stopped}
+
+
+def _sanitize_key(raw: str) -> str:
+    val = (raw or "").strip()
+    return "" if val in PLACEHOLDER_KEYS else val
+
+
+def _kit_paths() -> Tuple[Path, Path, Path, Path, Path]:
+    kit_dir = Path.home() / ".ai-kit"
+    kit_dir.mkdir(parents=True, exist_ok=True)
+    exports = kit_dir / "exports"
+    exports.mkdir(parents=True, exist_ok=True)
+    return (
+        kit_dir,
+        kit_dir / "state.json",
+        kit_dir / "env.sh",
+        exports,
+        Path.home() / ".config" / "opencode" / "opencode.json",
+    )
+
+
+def _kit_load_state() -> Dict[str, Any]:
+    _, state_file, _, _, _ = _kit_paths()
+    default: Dict[str, Any] = {
+        "router_host": "127.0.0.1",
+        "router_port": 20128,
+        "router_key": _sanitize_key(os.environ.get("ROUTER_KEY", "")),
+        "default_model": os.environ.get("DEFAULT_MODEL", "auto-code") or "auto-code",
+        "token_profile": "ultra-save",
+        "custom_models": list(DEFAULT_MODELS),
+    }
+    if state_file.exists():
+        try:
+            loaded = json.loads(state_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                for k, v in default.items():
+                    loaded.setdefault(k, v)
+                return loaded
+        except Exception:
+            pass
+    _kit_save_state(default)
+    return default
+
+
+def _kit_save_state(state: Dict[str, Any]) -> None:
+    kit_dir, state_file, env_file, _, opencode_cfg = _kit_paths()
+    _atomic_write_json(state_file, state)
+    host = state.get("router_host", "127.0.0.1")
+    port = int(state.get("router_port", 20128))
+    key = _sanitize_key(str(state.get("router_key", "")))
+    model = state.get("default_model", "auto-code")
+    prof = TOKEN_PROFILES.get(str(state.get("token_profile", "ultra-save")), TOKEN_PROFILES["ultra-save"])
+    base_url = f"http://{host}:{port}"
+    lines = [
+        "# Auto-generated by Vuz Tool CLI",
+        "export USE_BUILTIN_RIPGREP=0",
+        f"export ROUTER_KEY={_sh_quote(key)}",
+        f"export DEFAULT_MODEL={_sh_quote(model)}",
+        f"export ANTHROPIC_BASE_URL={_sh_quote(base_url)}",
+        f"export ANTHROPIC_AUTH_TOKEN={_sh_quote(key)}",
+        f"export MAX_THINKING_TOKENS={_sh_quote(prof['max_thinking'])}",
+        f"export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC={_sh_quote(prof['disable_traffic'])}",
+        f"export GOOGLE_GEMINI_BASE_URL={_sh_quote(base_url)}",
+        f"export OPENAI_BASE_URL={_sh_quote(base_url + '/v1')}",
+    ]
+    if key:
+        lines.append(f"export GEMINI_API_KEY={_sh_quote(key)}")
+        lines.append(f"export OPENAI_API_KEY={_sh_quote(key)}")
+    fd, tmp_path = tempfile.mkstemp(dir=str(kit_dir), prefix=".env_")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(tmp_path, env_file)
+        try:
+            os.chmod(env_file, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+    models_dict = {m: {"name": f"{m} (9Router)"} for m in list(dict.fromkeys([model] + state.get("custom_models", [])))}
+    _atomic_write_json(opencode_cfg, {
+        "$schema": "https://opencode.ai/config.json",
+        "model": f"9router/{model}",
+        "provider": {
+            "9router": {
+                "npm": "@ai-sdk/openai-compatible",
+                "name": "9Router",
+                "options": {"baseURL": f"{base_url}/v1", "apiKey": "{env:ROUTER_KEY}"},
+                "models": models_dict,
+            }
+        },
+    })
+
+
+def _port_open(host: str, port: int, timeout: float = 0.35) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _probe_router_api(state: Dict[str, Any]) -> Dict[str, Any]:
+    host = str(state.get("router_host", "127.0.0.1"))
+    port = int(state.get("router_port", 20128))
+    if not _port_open(host, port):
+        return {"ok": False, "status": "OFFLINE", "latency_ms": 0, "models": [], "error": f"Port {port} closed"}
+    key = _sanitize_key(str(state.get("router_key", "")))
+    headers = {"Accept": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(f"http://{host}:{port}/v1/models", headers=headers)
+    t0 = time.perf_counter()
+    try:
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+            items = payload.get("data", []) if isinstance(payload, dict) else []
+            return {
+                "ok": True,
+                "status": "AUTHENTICATED" if key else "ONLINE_NO_KEY",
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+                "models": [m.get("id") for m in items if isinstance(m, dict) and m.get("id")],
+                "error": "",
+            }
+    except urllib.error.HTTPError as exc:
+        return {
+            "ok": False,
+            "status": "KEY ERROR",
+            "latency_ms": int((time.perf_counter() - t0) * 1000),
+            "models": [],
+            "error": "Sai / Thieu ROUTER_KEY (401)" if exc.code == 401 else f"HTTP {exc.code}",
+        }
+    except Exception as exc:
+        return {"ok": False, "status": "UNREACHABLE", "latency_ms": 0, "models": [], "error": str(exc)[:60]}
+
+
+def _detect_router_key() -> str:
+    home = Path.home()
+    for p in (
+        home / ".9router" / "db.json",
+        home / ".9router" / "data.json",
+        home / ".config" / "9router" / "db.json",
+        home / ".local" / "share" / "9router" / "db.json",
+    ):
+        try:
+            if p.exists():
+                node = json.loads(p.read_text(encoding="utf-8"))
+                stack = [node]
+                while stack:
+                    cur = stack.pop()
+                    if isinstance(cur, dict):
+                        for k, v in cur.items():
+                            if k == "apiKeys" and isinstance(v, list):
+                                for item in v:
+                                    if isinstance(item, dict) and isinstance(item.get("key"), str) and item.get("isActive", True):
+                                        clean = _sanitize_key(item["key"])
+                                        if len(clean) >= 8:
+                                            return clean
+                            else:
+                                stack.append(v)
+                    elif isinstance(cur, list):
+                        stack.extend(cur)
+        except Exception:
+            continue
+    base = home / ".9router"
+    for pat in ("*.sqlite", "*.sqlite3", "*.db"):
+        for p in base.glob(pat) if base.exists() else []:
+            try:
+                con = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=1)
+                try:
+                    for (tab,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'"):
+                        if tab.lower().replace("_", "") in ("apikeys", "apikey"):
+                            cols = [r[1] for r in con.execute(f'PRAGMA table_info("{tab}")')]
+                            if "key" in cols:
+                                for (k,) in con.execute(f'SELECT key FROM "{tab}"'):
+                                    if isinstance(k, str) and len(_sanitize_key(k)) >= 8:
+                                        return _sanitize_key(k)
+                finally:
+                    con.close()
+            except Exception:
+                continue
+    return ""
+
+
+def _collect_kit_status() -> Dict[str, Any]:
+    st = _kit_load_state()
+    host = str(st.get("router_host", "127.0.0.1"))
+    port = int(st.get("router_port", 20128))
+    probe = _probe_router_api(st)
+    clis = []
+    for cmd in ("claude", "opencode", "gemini", "qwen", "codex", "agy"):
+        p = shutil.which(cmd)
+        clis.append({"cmd": cmd, "installed": bool(p), "path": p or "Not installed"})
+    return {
+        "ok": True,
+        "version": VUZ_VERSION,
+        "kit_version": KIT_VERSION,
+        "router_url": f"http://{host}:{port}",
+        "router_open": _port_open(host, port),
+        "router_probe": probe,
+        "default_model": st.get("default_model", "auto-code"),
+        "token_profile": st.get("token_profile", "ultra-save"),
+        "router_key_configured": len(_sanitize_key(str(st.get("router_key", "")))) >= 8,
+        "x11": _inspect_x11_status(),
+        "clis": clis,
+    }
+
+
+def _run_kit_test(state: Dict[str, Any]) -> Dict[str, Any]:
+    key = _sanitize_key(str(state.get("router_key", "")))
+    host = str(state.get("router_host", "127.0.0.1"))
+    port = int(state.get("router_port", 20128))
+    model = str(state.get("default_model", "auto-code") or "auto-code")
+    base_url = f"http://{host}:{port}"
+    if len(key) < 8:
+        return {"ok": False, "error": "NO_ROUTER_KEY", "diagnosis": "Chua co ROUTER_KEY -> chay: vuz --kit-set-key <KEY>", "endpoints": []}
+    if not _port_open(host, port):
+        return {"ok": False, "error": "ROUTER_OFFLINE", "diagnosis": "9Router dang tat -> chay: vuz --kit-start", "endpoints": []}
+
+    chat_body = {"model": model, "max_tokens": 16, "stream": False, "messages": [{"role": "user", "content": "hi"}]}
+    gem_body = {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}
+    specs = [
+        ("OpenAI /v1/models", "GET", "/v1/models", {"Authorization": f"Bearer {key}"}, None),
+        ("OpenAI /v1/chat/completions", "POST", "/v1/chat/completions", {"Authorization": f"Bearer {key}"}, chat_body),
+        ("Claude /v1/messages", "POST", "/v1/messages", {"x-api-key": key, "anthropic-version": "2023-06-01"}, chat_body),
+        ("Gemini generateContent", "POST", f"/v1beta/models/{model}:generateContent", {"x-goog-api-key": key}, gem_body),
+    ]
+    endpoints = []
+    for label, method, path, hdrs, body in specs:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        h = {"Accept": "application/json", **hdrs}
+        if body is not None:
+            h["Content-Type"] = "application/json"
+        req = urllib.request.Request(base_url + path, data=data, headers=h, method=method)
+        t0 = time.perf_counter()
+        code = 0
+        detail = ""
+        try:
+            with urllib.request.urlopen(req, timeout=10.0) as r:
+                code = r.status
+        except urllib.error.HTTPError as e:
+            code = e.code
+            detail = e.read().decode("utf-8", errors="replace")[:90]
+        except Exception as e:
+            detail = str(e)[:90]
+        ok = 200 <= code < 300
+        endpoints.append({"label": label, "method": method, "path": path, "status_code": code, "ok": ok, "latency_ms": int((time.perf_counter() - t0) * 1000), "detail": "" if ok else detail})
+    return {"ok": all(ep["ok"] for ep in endpoints), "base_url": base_url, "model": model, "endpoints": endpoints}
+
+
+def _pack_context(target_raw: str) -> Dict[str, Any]:
+    ignore_dirs = {".git", ".gradle", "build", "node_modules", "__pycache__", ".idea", ".vscode", "dist", "out"}
+    code_exts = {".py", ".kt", ".java", ".xml", ".gradle", ".kts", ".js", ".ts", ".json", ".sh", ".sql", ".yaml", ".yml"}
+    target_dir = Path(target_raw).expanduser().resolve()
+    _, _, _, exports, _ = _kit_paths()
+    out_file = exports / f"{target_dir.name}_pack.txt"
+    files_cnt = 0
+    total_chars = 0
+    with open(out_file, "w", encoding="utf-8") as out:
+        out.write(f"# VUZ AI KIT CONTEXT PACK | PROJECT: {target_dir.name}\n# GENERATED: {datetime.datetime.now().isoformat(timespec='seconds')}\n\n")
+        for root, dirs, files in os.walk(target_dir):
+            dirs[:] = sorted(d for d in dirs if d not in ignore_dirs and not d.startswith("."))
+            for fn in sorted(files):
+                fp = Path(root) / fn
+                if fp.suffix.lower() not in code_exts:
+                    continue
+                try:
+                    if fp.stat().st_size > 150_000:
+                        continue
+                    rel = fp.relative_to(target_dir)
+                    block = f"\n{'=' * 60}\nFILE: {rel}\n{'=' * 60}\n{fp.read_text(encoding='utf-8', errors='replace')}\n"
+                    out.write(block)
+                    files_cnt += 1
+                    total_chars += len(block)
+                except OSError:
+                    continue
+    return {"ok": True, "files": files_cnt, "est_tokens": int(total_chars / 3.8), "output": str(out_file)}
+
+
+def _collect_doctor_report(base_url: str) -> Dict[str, Any]:
+    sys_diag = _collect_system_diagnostics()
+    x11_diag = _inspect_x11_status()
+    kit_diag = _collect_kit_status()
+    health_code = 0
+    health_body: Dict[str, Any] = {}
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"{base_url.rstrip('/')}/api/health", headers={"Accept": "application/json"}), timeout=2.5) as resp:
+            health_code = resp.status
+            health_body = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        health_code = exc.code
+    except Exception as exc:
+        health_body = {"error": str(exc)}
+    return {
+        "ok": True,
+        "version": VUZ_VERSION,
+        "backend_url": base_url,
+        "backend_health": {"http_status": health_code, **health_body},
+        "system": sys_diag,
+        "termux_x11": x11_diag,
+        "ai_kit": kit_diag,
+    }
+
+
+def _try_delegate_repo_kit() -> Optional[int]:
+    for root in (Path.home() / "VuzTool-v2.1" / "vuz-tool-termux", Path.home() / "VuzTool" / "vuz-tool-termux"):
+        if (root / "vuz_termux" / "vuz_kit.py").is_file():
+            sys.path.insert(0, str(root))
+            try:
+                from vuz_termux.vuz_kit import main as kit_main  # type: ignore
+                return int(kit_main([]))
+            except Exception:
+                return None
+    return None
+
+
+def _help_payload(parser: argparse.ArgumentParser) -> Dict[str, Any]:
+    return {
+        "ok": True,
+        "package": "vuz-tool-termux",
+        "version": VUZ_VERSION,
+        "usage": parser.format_usage().strip(),
+        "commands": [
+            "--version",
+            "help",
+            "--diag",
+            "doctor",
+            "--bridge",
+            "--bridge-ping",
+            "--x11-status",
+            "--x11-stop",
+            "--x11-enable-external",
+            "--enable-external-apps",
+            "--kit",
+            "--kit-status",
+            "--kit-check",
+            "--kit-test",
+            "--kit-detect-key",
+            "--kit-set-key",
+            "--kit-start",
+            "--kit-stop",
+            "--kit-profile",
+            "--kit-pack",
+            "--bot-version",
+            "--bot-init",
+            "--bot-start",
+            "--bot-stop",
+            "--bot-status",
+            "--bot-doctor",
+            "--bot-notify",
+            "--py-tools",
+        ],
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="vuz", description=f"Vuz Tool Termux CLI v{VUZ_VERSION}")
+    p.add_argument("--version", action="store_true", help="Print CLI version")
+    p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
+    p.add_argument("--url", default="http://127.0.0.1:8787", help="Local Server URL")
+    p.add_argument("--diag", action="store_true", help="System diagnostics")
+    p.add_argument("--doctor", action="store_true", help="Run Termux + X11 + AI Kit + Local Server doctor")
+    p.add_argument("--bridge", action="store_true", help="Send diagnostics to Android APK bridge")
+    p.add_argument("--bridge-ping", action="store_true", help="Send lightweight ping payload to Android APK bridge")
+    p.add_argument("--x11-status", action="store_true", help="Inspect Termux:X11 & desktop toolchain status")
+    p.add_argument("--x11-enable-external", "--enable-external-apps", dest="x11_enable_external", action="store_true", help="Enable allow-external-apps=true")
+    p.add_argument("--x11-stop", action="store_true", help="Stop active X11/DE/VNC/code-server desktop processes")
+    p.add_argument("--kit", action="store_true", help="Launch Vuz AI Kit Pro TUI")
+    p.add_argument("--kit-status", action="store_true", help="Inspect 9Router, X11, Token Profile & AI CLIs")
+    p.add_argument("--kit-check", action="store_true", help="Check 9Router key and probe API")
+    p.add_argument("--kit-test", action="store_true", help="Run 4-endpoint 9Router API diagnostic matrix")
+    p.add_argument("--kit-detect-key", action="store_true", help="Auto-detect 9Router key from local store")
+    p.add_argument("--kit-set-key", metavar="KEY", help="Save ROUTER_KEY and re-sync env")
+    p.add_argument("--kit-start", action="store_true", help="Start 9Router supervisor in tmux (9r)")
+    p.add_argument("--kit-stop", action="store_true", help="Stop 9Router supervisor & release wake-lock")
+    p.add_argument("--kit-profile", choices=["ultra-save", "balanced", "deep-think"], help="Set AI Kit Token Profile")
+    p.add_argument("--kit-pack", metavar="DIR", nargs="?", const=".", help="Pack workspace into context_pack.txt")
+    p.add_argument("--bot-version", action="store_true", help="Print VuzBot version")
+    p.add_argument("--bot-init", action="store_true", help="Initialize VuzBot config at ~/.vuztool/bot/config.json")
+    p.add_argument("--bot-start", action="store_true", help="Start VuzBot background daemon")
+    p.add_argument("--bot-stop", action="store_true", help="Stop VuzBot background daemon")
+    p.add_argument("--bot-status", action="store_true", help="Show VuzBot runtime status")
+    p.add_argument("--bot-doctor", action="store_true", help="Run VuzBot health and channel checks")
+    p.add_argument("--bot-notify", metavar="TEXT", help="Push notification through VuzBot gateway")
+    p.add_argument("--py-tools", action="store_true", help="List Vuz Python tools in ~/.vuztool/py_tools")
+    return p
+
+
+def _resolve_vuzbot_script() -> Optional[Path]:
+    candidates = [
+        Path("/data/data/com.termux/files/usr/bin/vuzbot"),
+        Path(__file__).resolve().with_name("vuzbot.py"),
+        Path(__file__).resolve().with_name("vuzbot"),
+        Path.home() / ".vuztool" / "bot" / "vuzbot.py",
+    ]
+    which_bot = shutil.which("vuzbot")
+    if which_bot:
+        candidates.insert(1, Path(which_bot))
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+def _run_vuzbot_subcommand(sub_args: List[str], as_json: bool) -> int:
+    bot_path = _resolve_vuzbot_script()
+    if bot_path is None:
+        msg = "vuzbot: not found (/data/data/com.termux/files/usr/bin/vuzbot)"
+        if as_json:
+            _out({"ok": False, "error": "VUZBOT_NOT_INSTALLED", "message": msg}, as_json=True)
+        else:
+            print(msg, file=sys.stderr)
+        return 127
+    proc = subprocess.run([sys.executable, str(bot_path), *sub_args], capture_output=True, text=True)
+    out_txt = proc.stdout.strip()
+    err_txt = proc.stderr.strip()
+    if as_json:
+        if out_txt.startswith("{"):
+            try:
+                parsed = json.loads(out_txt)
+                if isinstance(parsed, dict):
+                    parsed.setdefault("ok", proc.returncode == 0)
+                    _out(parsed, as_json=True)
+                    return int(proc.returncode)
+            except Exception:
+                pass
+        if sub_args[:1] == ["version"] and proc.returncode == 0:
+            _out({"ok": True, "package": "vuzbot", "version": out_txt}, as_json=True)
+            return 0
+        _out({"ok": proc.returncode == 0, "output": out_txt, "error": err_txt}, as_json=True)
+    else:
+        if out_txt:
+            print(out_txt)
+        if err_txt:
+            print(err_txt, file=sys.stderr)
+    return int(proc.returncode)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    doctor_mode = False
+    help_mode = False
+    if raw_argv and raw_argv[0] == "doctor":
+        doctor_mode = True
+        raw_argv = raw_argv[1:]
+    elif raw_argv and raw_argv[0] in ("help", "--help", "-h"):
+        help_mode = True
+        raw_argv = [tok for tok in raw_argv[1:] if tok == "--json"]
+
+    parser = build_parser()
+    if help_mode:
+        if "--json" in raw_argv:
+            _out(_help_payload(parser), as_json=True)
+        else:
+            parser.print_help()
+        return 0
+
+    args = parser.parse_args(raw_argv)
+
+    if args.version:
+        if args.json:
+            _out({"ok": True, "package": "vuz-tool-termux", "version": VUZ_VERSION}, as_json=True)
+        else:
+            print(f"vuz-tool-termux {VUZ_VERSION}")
+        return 0
+    if doctor_mode or args.doctor:
+        _out(_collect_doctor_report(args.url), args.json)
+        return 0
+    if args.diag:
+        _out(_collect_system_diagnostics(), args.json)
+        return 0
+    if args.bridge:
+        _out(_emit_android_bridge_payload("termux_diagnostics", _collect_system_diagnostics()), args.json)
+        return 0
+    if args.bridge_ping:
+        res = _emit_android_bridge_payload("open_termux_doctor", {"target": "bridge_ping", "summary": f"Vuz CLI {VUZ_VERSION} ping OK", "version": VUZ_VERSION})
+        res["ping"] = "pong"
+        res["version"] = VUZ_VERSION
+        _out(res, args.json)
+        return 0
+    if args.x11_status:
+        _out(_inspect_x11_status(), args.json)
+        return 0
+    if args.x11_enable_external:
+        res = _enable_allow_external_apps()
+        _out(res, args.json)
+        return 0 if res.get("ok") else 1
+    if args.x11_stop:
+        res = _stop_x11_desktop()
+        _out(res, args.json)
+        return 0 if res.get("ok") else 1
+    if args.kit_status:
+        _out(_collect_kit_status(), args.json)
+        return 0
+    if args.kit_check:
+        st = _kit_load_state()
+        probe = _probe_router_api(st)
+        has_key = len(_sanitize_key(str(st.get("router_key", "")))) >= 8
+        _out({"ok": bool(probe["ok"]), "has_key": has_key, "probe": probe}, args.json)
+        return 0 if probe["ok"] else 1
+    if args.kit_test:
+        st = _kit_load_state()
+        rep = _run_kit_test(st)
+        _out(rep, args.json)
+        return 0 if rep.get("ok") else 1
+    if args.kit_detect_key:
+        st = _kit_load_state()
+        if len(_sanitize_key(str(st.get("router_key", "")))) >= 8:
+            _out({"ok": True, "already_configured": True}, args.json)
+            return 0
+        found = _detect_router_key()
+        if found:
+            st["router_key"] = found
+            _kit_save_state(st)
+            _out({"ok": True, "detected": True}, args.json)
+            return 0
+        _out({"ok": False, "detected": False}, args.json)
+        return 1
+    if args.kit_set_key is not None:
+        st = _kit_load_state()
+        st["router_key"] = _sanitize_key(args.kit_set_key)
+        _kit_save_state(st)
+        has_key = len(str(st["router_key"])) >= 8
+        _out({"ok": has_key, "kit_version": KIT_VERSION}, args.json)
+        return 0
+    if args.kit_start:
+        st = _kit_load_state()
+        host = str(st.get("router_host", "127.0.0.1"))
+        port = int(st.get("router_port", 20128))
+        if _port_open(host, port):
+            _out({"ok": True, "message": f"Online ({host}:{port})"}, args.json)
+            return 0
+        if not shutil.which("9router") or not shutil.which("tmux"):
+            _out({"ok": False, "message": "Missing 9router or tmux in Termux"}, args.json)
+            return 1
+        if shutil.which("termux-wake-lock"):
+            subprocess.run(["termux-wake-lock"], capture_output=True)
+        subprocess.run(["tmux", "kill-session", "-t", "9r"], capture_output=True)
+        subprocess.run(["tmux", "new-session", "-d", "-s", "9r", "9router --no-browser"], capture_output=True)
+        for _ in range(12):
+            time.sleep(0.25)
+            if _port_open(host, port, 0.25):
+                _out({"ok": True, "message": f"Started ({host}:{port})"}, args.json)
+                return 0
+        _out({"ok": False, "message": "9Router failed to bind port"}, args.json)
+        return 1
+    if args.kit_stop:
+        if shutil.which("tmux"):
+            subprocess.run(["tmux", "kill-session", "-t", "9r"], capture_output=True)
+        if shutil.which("pkill"):
+            subprocess.run(["pkill", "-f", "9router"], capture_output=True)
+        if shutil.which("termux-wake-unlock"):
+            subprocess.run(["termux-wake-unlock"], capture_output=True)
+        _out({"ok": True, "message": "Stopped 9Router"}, args.json)
+        return 0
+    if args.kit_profile:
+        st = _kit_load_state()
+        st["token_profile"] = args.kit_profile
+        _kit_save_state(st)
+        _out({"ok": True, "token_profile": args.kit_profile}, args.json)
+        return 0
+    if args.kit_pack:
+        _out(_pack_context(args.kit_pack), args.json)
+        return 0
+    if args.kit:
+        rc = _try_delegate_repo_kit()
+        if rc is not None:
+            return rc
+        _out(_collect_kit_status(), True)
+        return 0
+    if args.bot_version:
+        return _run_vuzbot_subcommand(["version"], args.json)
+    if args.bot_init:
+        return _run_vuzbot_subcommand(["init"], args.json)
+    if args.bot_start:
+        return _run_vuzbot_subcommand(["start"], args.json)
+    if args.bot_stop:
+        return _run_vuzbot_subcommand(["stop"], args.json)
+    if args.bot_status:
+        return _run_vuzbot_subcommand(["status", "--json"] if args.json else ["status"], args.json)
+    if args.bot_doctor:
+        return _run_vuzbot_subcommand(["doctor", "--json"] if args.json else ["doctor"], args.json)
+    if args.bot_notify is not None:
+        return _run_vuzbot_subcommand(["notify", args.bot_notify], args.json)
+    if args.py_tools:
+        tools_list: List[Dict[str, Any]] = []
+        seen = set()
+        for d in (Path.home() / ".vuztool" / "py_tools", Path("/data/data/com.termux/files/usr/bin")):
+            if d.is_dir():
+                for fp in sorted(d.glob("*.py")):
+                    if fp.name not in seen:
+                        seen.add(fp.name)
+                        tools_list.append({
+                            "name": fp.name,
+                            "path": str(fp),
+                            "size": fp.stat().st_size,
+                            "sha256": hashlib.sha256(fp.read_bytes()).hexdigest(),
+                        })
+        _out({"ok": True, "count": len(tools_list), "tools": tools_list}, args.json)
+        return 0
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

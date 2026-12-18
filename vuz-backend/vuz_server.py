@@ -13,6 +13,11 @@ from vuz_backend.app import VuzBackendApp
 def make_handler(app: VuzBackendApp):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        server_version = "VuzServer"
+        sys_version = ""
+
+        def version_string(self) -> str:
+            return "VuzServer"
 
         def _dispatch(self, method: str) -> None:
             client_ip = self.client_address[0] if self.client_address else "127.0.0.1"
@@ -22,7 +27,18 @@ def make_handler(app: VuzBackendApp):
             ):
                 self._handle_termux_sse(client_ip)
                 return
-            length = int(self.headers.get("Content-Length", "0") or 0)
+            raw_len = self.headers.get("Content-Length", "0") or "0"
+            try:
+                length = int(raw_len)
+            except ValueError:
+                self.send_error(400, "Invalid Content-Length")
+                return
+            if length < 0:
+                self.send_error(400, "Negative Content-Length")
+                return
+            if length > 1_048_576:
+                self.send_error(413, "Payload too large (max 1 MiB)")
+                return
             body = self.rfile.read(length) if length > 0 else b""
             status, resp_headers, resp_bytes = app.handle(
                 method, self.path, dict(self.headers.items()), body, client_ip

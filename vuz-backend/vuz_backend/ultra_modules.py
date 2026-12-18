@@ -318,8 +318,95 @@ def _probe_tls_certificate(host: str, port: int = 443) -> Dict[str, Any]:
     return out
 
 
+def _probe_passive_text_endpoint(
+    opener: urllib.request.OpenerDirector,
+    url: str,
+    *,
+    allow_loopback_for_test: bool = False,
+) -> Tuple[int, str]:
+    ok, _ = validate_public_http_url(url, allow_loopback_for_test=allow_loopback_for_test)
+    if not ok:
+        return 0, ""
+    req = urllib.request.Request(
+        url,
+        method="GET",
+        headers={"User-Agent": "VzTool-WebInspector/1.1 (+security-audit)", "Accept": "text/plain,*/*"},
+    )
+    try:
+        with opener.open(req, timeout=2.5) as resp:
+            return int(resp.status), resp.read(24_576).decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as he:
+        return int(he.code), ""
+    except Exception:
+        return 0, ""
+
+
+def _probe_options_methods(
+    opener: urllib.request.OpenerDirector,
+    url: str,
+    *,
+    allow_loopback_for_test: bool = False,
+) -> List[str]:
+    ok, _ = validate_public_http_url(url, allow_loopback_for_test=allow_loopback_for_test)
+    if not ok:
+        return []
+    req = urllib.request.Request(
+        url,
+        method="OPTIONS",
+        headers={"User-Agent": "VzTool-WebInspector/1.1 (+security-audit)"},
+    )
+    try:
+        with opener.open(req, timeout=2.5) as resp:
+            allow_hdr = str(resp.headers.get("Allow") or "")
+    except urllib.error.HTTPError as he:
+        allow_hdr = str(he.headers.get("Allow") or "") if he.headers else ""
+    except Exception:
+        allow_hdr = ""
+    return [m.strip().upper() for m in allow_hdr.split(",") if m.strip()]
+
+
+def _probe_cors_origin_reflection(
+    opener: urllib.request.OpenerDirector,
+    url: str,
+    *,
+    allow_loopback_for_test: bool = False,
+) -> Tuple[bool, str]:
+    ok, _ = validate_public_http_url(url, allow_loopback_for_test=allow_loopback_for_test)
+    if not ok:
+        return False, ""
+    probe_origin = "https://untrusted-probe.example"
+    req = urllib.request.Request(
+        url,
+        method="GET",
+        headers={
+            "User-Agent": "VzTool-WebInspector/1.1 (+security-audit)",
+            "Origin": probe_origin,
+        },
+    )
+    try:
+        with opener.open(req, timeout=2.5) as resp:
+            acao = str(resp.headers.get("Access-Control-Allow-Origin") or "").strip()
+            acac = str(resp.headers.get("Access-Control-Allow-Credentials") or "").strip().lower()
+    except urllib.error.HTTPError as he:
+        acao = str(he.headers.get("Access-Control-Allow-Origin") or "").strip() if he.headers else ""
+        acac = str(he.headers.get("Access-Control-Allow-Credentials") or "").strip().lower() if he.headers else ""
+    except Exception:
+        return False, ""
+    reflected = acao == probe_origin
+    return reflected, acac
+
+
+_DEFAULT_NGINX_HARDENING_SNIPPET = """server_tokens off;
+add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+add_header Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; object-src 'none'" always;
+add_header X-Frame-Options "DENY" always;
+add_header X-Content-Type-Options "nosniff" always;
+add_header Referrer-Policy "no-referrer" always;
+add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;"""
+
+
 def inspect_web_target(raw_url: str, *, allow_loopback_for_test: bool = False) -> Dict[str, Any]:
-    """Inspect a public HTTP/HTTPS target for headers, redirects, TLS, cookies, mixed content, and tech hints."""
+    """Inspect a public HTTP/HTTPS target for headers, redirects, TLS, cookies, mixed content, CORS reflection, OPTIONS, SRI/tabnabbing, and passive recon."""
     ok, err = validate_public_http_url(raw_url, allow_loopback_for_test=allow_loopback_for_test)
     if not ok:
         return {"ok": False, "error": err, "code": "INVALID_URL"}
@@ -376,25 +463,39 @@ def inspect_web_target(raw_url: str, *, allow_loopback_for_test: bool = False) -
                 "redirect_chain": redirect_chain,
             }
 
-    duration_ms = int((time.monotonic() - t0) * 1000)
     parsed_final = urllib.parse.urlparse(current_url)
     is_https = parsed_final.scheme.lower() == "https"
     tls_info = _probe_tls_certificate(parsed_final.hostname or "", parsed_final.port or 443) if is_https and parsed_final.hostname else {"tls_available": False}
 
     findings: List[Dict[str, str]] = []
+    remediation_hints: List[str] = []
     score = 100
 
-    def _add(header: str, status: str, detail: str, penalty: int = 0) -> None:
+    def _add(header: str, status: str, detail: str, penalty: int = 0, fix_hint: str = "") -> None:
         nonlocal score
         score = max(0, score - penalty)
         findings.append({"header": header, "status": status, "detail": detail})
+        if fix_hint and status in ("FAIL", "WARN"):
+            remediation_hints.append(fix_hint)
 
     if not is_https:
-        _add("HTTPS/TLS", "FAIL", "Final URL does not use HTTPS transport encryption.", 25)
+        _add(
+            "HTTPS/TLS",
+            "FAIL",
+            "Final URL does not use HTTPS transport encryption.",
+            25,
+            "Enable HTTPS/TLS 1.3 and redirect all HTTP traffic to HTTPS (301).",
+        )
     elif tls_info.get("tls_available"):
         exp_d = tls_info.get("expires_in_days")
         if exp_d is not None and exp_d < 14:
-            _add("HTTPS/TLS", "WARN", f"TLS active ({tls_info.get('protocol')}), certificate expires in {exp_d} days.", 8)
+            _add(
+                "HTTPS/TLS",
+                "WARN",
+                f"TLS active ({tls_info.get('protocol')}), certificate expires in {exp_d} days.",
+                8,
+                "Renew TLS certificate soon or enable automated ACME renewal.",
+            )
         else:
             _add("HTTPS/TLS", "PASS", f"TLS {tls_info.get('protocol')} ({tls_info.get('cipher')})", 0)
     else:
@@ -404,42 +505,128 @@ def inspect_web_target(raw_url: str, *, allow_loopback_for_test: bool = False) -
     if hsts:
         _add("Strict-Transport-Security", "PASS", hsts[:160], 0)
     else:
-        _add("Strict-Transport-Security", "FAIL" if is_https else "WARN", "Missing HSTS header.", 12 if is_https else 5)
+        _add(
+            "Strict-Transport-Security",
+            "FAIL" if is_https else "WARN",
+            "Missing HSTS header.",
+            12 if is_https else 5,
+            "Add Strict-Transport-Security: max-age=31536000; includeSubDomains.",
+        )
 
     csp = final_headers.get("content-security-policy", "")
     if csp:
         if "'unsafe-inline'" in csp or "'unsafe-eval'" in csp:
-            _add("Content-Security-Policy", "WARN", "CSP present but permits unsafe-inline or unsafe-eval.", 8)
+            _add(
+                "Content-Security-Policy",
+                "WARN",
+                "CSP present but permits unsafe-inline or unsafe-eval.",
+                8,
+                "Remove 'unsafe-inline'/'unsafe-eval' from CSP and use external scripts or nonces.",
+            )
         else:
             _add("Content-Security-Policy", "PASS", csp[:180], 0)
     else:
-        _add("Content-Security-Policy", "FAIL", "Missing Content-Security-Policy header.", 15)
+        _add(
+            "Content-Security-Policy",
+            "FAIL",
+            "Missing Content-Security-Policy header.",
+            15,
+            "Configure Content-Security-Policy (e.g. default-src 'self'; object-src 'none').",
+        )
 
     xfo = final_headers.get("x-frame-options", "")
     if xfo or ("frame-ancestors" in csp.lower()):
         _add("Framing Protection", "PASS", xfo or "Protected by CSP frame-ancestors", 0)
     else:
-        _add("Framing Protection", "WARN", "Missing X-Frame-Options or CSP frame-ancestors.", 8)
+        _add(
+            "Framing Protection",
+            "WARN",
+            "Missing X-Frame-Options or CSP frame-ancestors.",
+            8,
+            "Set X-Frame-Options: DENY and CSP frame-ancestors 'none'.",
+        )
 
     xcto = final_headers.get("x-content-type-options", "")
     if xcto.lower() == "nosniff":
         _add("X-Content-Type-Options", "PASS", "nosniff", 0)
     else:
-        _add("X-Content-Type-Options", "WARN", "Missing X-Content-Type-Options: nosniff.", 7)
+        _add(
+            "X-Content-Type-Options",
+            "WARN",
+            "Missing X-Content-Type-Options: nosniff.",
+            7,
+            "Add X-Content-Type-Options: nosniff to block MIME-type sniffing.",
+        )
 
     ref_pol = final_headers.get("referrer-policy", "")
     if ref_pol:
         _add("Referrer-Policy", "PASS", ref_pol[:80], 0)
     else:
-        _add("Referrer-Policy", "WARN", "Missing Referrer-Policy header.", 5)
+        _add(
+            "Referrer-Policy",
+            "WARN",
+            "Missing Referrer-Policy header.",
+            5,
+            "Add Referrer-Policy: no-referrer or strict-origin-when-cross-origin.",
+        )
+
+    perm_pol = final_headers.get("permissions-policy", "")
+    if perm_pol:
+        _add("Permissions-Policy", "PASS", perm_pol[:100], 0)
+    else:
+        _add(
+            "Permissions-Policy",
+            "WARN",
+            "Missing Permissions-Policy header.",
+            3,
+            "Restrict unused browser APIs via Permissions-Policy: camera=(), microphone=(), geolocation=().",
+        )
 
     acao = final_headers.get("access-control-allow-origin", "")
     if acao == "*":
-        _add("CORS", "WARN", "Wildcard Access-Control-Allow-Origin: * exposed.", 8)
+        _add(
+            "CORS",
+            "WARN",
+            "Wildcard Access-Control-Allow-Origin: * exposed.",
+            8,
+            "Restrict Access-Control-Allow-Origin to explicit trusted origins on non-public APIs.",
+        )
     elif acao:
         _add("CORS", "PASS", f"Restricted ACAO: {acao[:100]}", 0)
     else:
         _add("CORS", "PASS", "Cross-origin header not exposed.", 0)
+
+    # Read-only untrusted Origin reflection probe
+    reflected_cors, reflected_acac = _probe_cors_origin_reflection(
+        opener,
+        current_url,
+        allow_loopback_for_test=allow_loopback_for_test,
+    )
+    if reflected_cors:
+        cred_note = " with Allow-Credentials: true" if reflected_acac == "true" else ""
+        _add(
+            "CORS Origin Reflection",
+            "FAIL",
+            f"Server blindly reflected untrusted Origin header{cred_note}.",
+            12,
+            "Validate Origin against an exact allowlist before echoing Access-Control-Allow-Origin.",
+        )
+
+    # Read-only OPTIONS method exposure probe
+    allowed_methods = _probe_options_methods(
+        opener,
+        current_url,
+        allow_loopback_for_test=allow_loopback_for_test,
+    )
+    risky_methods = [m for m in allowed_methods if m in ("TRACE", "TRACK")]
+    if risky_methods:
+        _add(
+            "HTTP Methods (OPTIONS)",
+            "WARN",
+            f"Dangerous HTTP method(s) advertised in Allow header: {', '.join(risky_methods)}.",
+            6,
+            "Disable TRACE/TRACK HTTP methods on the web server/reverse proxy.",
+        )
 
     if set_cookie_headers:
         bad_cookies = [
@@ -448,19 +635,106 @@ def inspect_web_target(raw_url: str, *, allow_loopback_for_test: bool = False) -
             if ("httponly" not in c.lower()) or (is_https and "secure" not in c.lower()) or ("samesite" not in c.lower())
         ]
         if bad_cookies:
-            _add("Set-Cookie", "WARN", f"Cookies missing HttpOnly/Secure/SameSite: {', '.join(bad_cookies[:3])}", 8)
+            _add(
+                "Set-Cookie",
+                "WARN",
+                f"Cookies missing HttpOnly/Secure/SameSite: {', '.join(bad_cookies[:3])}",
+                8,
+                "Mark session cookies with HttpOnly; Secure; SameSite=Strict (or Lax).",
+            )
         else:
             _add("Set-Cookie", "PASS", f"{len(set_cookie_headers)} cookie(s) enforce HttpOnly/Secure/SameSite.", 0)
 
+    # Server / Stack version disclosure check
+    srv_val = final_headers.get("server", "")
+    pow_val = final_headers.get("x-powered-by", "")
+    ver_leaks = [v for v in (srv_val, pow_val) if v and re.search(r"\d+\.\d+", v)]
+    if ver_leaks:
+        _add(
+            "Version Disclosure",
+            "WARN",
+            f"Server/stack header leaks exact version: {', '.join(v[:60] for v in ver_leaks)}.",
+            3,
+            "Suppress version banners (e.g. server_tokens off; remove X-Powered-By).",
+        )
+
     mixed_hits = re.findall(r"""(?:src|href)\s*=\s*["'](http://[^"']+)["']""", body_sample, re.IGNORECASE) if is_https else []
     if mixed_hits:
-        _add("Mixed Content", "WARN", f"Detected {len(mixed_hits)} HTTP subresource reference(s) on HTTPS page.", 10)
+        _add(
+            "Mixed Content",
+            "WARN",
+            f"Detected {len(mixed_hits)} HTTP subresource reference(s) on HTTPS page.",
+            10,
+            "Upgrade all http:// script, stylesheet, and image links to https://.",
+        )
+
+    # External script Subresource Integrity (SRI) + Reverse Tabnabbing audit in HTML sample
+    ext_scripts = re.findall(r"""<script\b[^>]*\bsrc\s*=\s*["']https?://[^"']+["'][^>]*>""", body_sample, re.IGNORECASE)
+    sri_missing = sum(1 for tag in ext_scripts if not re.search(r"""\bintegrity\s*=""", tag, re.IGNORECASE))
+    if sri_missing > 0:
+        _add(
+            "Subresource Integrity (SRI)",
+            "WARN",
+            f"{sri_missing} external <script> tag(s) lack integrity= SRI hash.",
+            4,
+            "Add integrity='sha384-...' and crossorigin='anonymous' to external scripts, or self-host them.",
+        )
+
+    blank_links = re.findall(r"""<a\b[^>]*\btarget\s*=\s*["']_blank["'][^>]*>""", body_sample, re.IGNORECASE)
+    tabnabbing_count = sum(
+        1 for tag in blank_links if not re.search(r"""\brel\s*=\s*["'][^"']*(?:noopener|noreferrer)""", tag, re.IGNORECASE)
+    )
+    if tabnabbing_count > 0:
+        _add(
+            "Reverse Tabnabbing",
+            "WARN",
+            f"{tabnabbing_count} <a target='_blank'> link(s) omit rel='noopener noreferrer'.",
+            3,
+            "Add rel='noopener noreferrer' to all target='_blank' anchors.",
+        )
+
+    # Passive RFC 9116 security.txt & robots.txt exposure check
+    root_origin = f"{parsed_final.scheme}://{parsed_final.netloc}"
+    sec_st, sec_body = _probe_passive_text_endpoint(
+        opener,
+        f"{root_origin}/.well-known/security.txt",
+        allow_loopback_for_test=allow_loopback_for_test,
+    )
+    sec_txt_status = "present" if sec_st == 200 and "contact:" in sec_body.lower() else ("found_incomplete" if sec_st == 200 else "missing")
+    if sec_txt_status == "present":
+        _add("security.txt (RFC 9116)", "PASS", "/.well-known/security.txt publishes Contact policy.", 0)
+    else:
+        _add("security.txt (RFC 9116)", "WARN", "No valid /.well-known/security.txt Contact file found.", 0)
+
+    rob_st, rob_body = _probe_passive_text_endpoint(
+        opener,
+        f"{root_origin}/robots.txt",
+        allow_loopback_for_test=allow_loopback_for_test,
+    )
+    sensitive_robots: List[str] = []
+    if rob_st == 200 and rob_body:
+        for line in rob_body.splitlines():
+            m_dis = re.match(r"^\s*disallow:\s*(\S+)", line, re.IGNORECASE)
+            if m_dis:
+                dis_path = m_dis.group(1)
+                if any(tok in dis_path.lower() for tok in (".env", ".git", "/admin", "/backup", "config", ".sql", "phpmyadmin")):
+                    sensitive_robots.append(dis_path[:60])
+        if sensitive_robots:
+            _add(
+                "Robots.txt Exposure",
+                "WARN",
+                f"/robots.txt hints at sensitive paths: {', '.join(sensitive_robots[:4])}.",
+                4,
+                "Avoid relying on robots.txt to hide admin/backup/config endpoints; enforce server auth or remove from webroot.",
+            )
+
+    duration_ms = int((time.monotonic() - t0) * 1000)
 
     tech_hints: List[str] = []
-    if final_headers.get("server"):
-        tech_hints.append(f"Server: {final_headers['server'][:80]}")
-    if final_headers.get("x-powered-by"):
-        tech_hints.append(f"X-Powered-By: {final_headers['x-powered-by'][:80]}")
+    if srv_val:
+        tech_hints.append(f"Server: {srv_val[:80]}")
+    if pow_val:
+        tech_hints.append(f"X-Powered-By: {pow_val[:80]}")
     gen_m = re.search(r"""<meta[^>]+name=["']generator["'][^>]+content=["']([^"']+)["']""", body_sample, re.IGNORECASE)
     if gen_m:
         tech_hints.append(f"Generator: {gen_m.group(1)[:80]}")
@@ -478,6 +752,16 @@ def inspect_web_target(raw_url: str, *, allow_loopback_for_test: bool = False) -
         "findings": findings,
         "tech_hints": tech_hints,
         "headers_count": len(final_headers),
+        "remediation_hints": remediation_hints,
+        "hardening_snippet": _DEFAULT_NGINX_HARDENING_SNIPPET,
+        "recon_summary": {
+            "security_txt": sec_txt_status,
+            "robots_sensitive": sensitive_robots[:6],
+            "options_allow": allowed_methods,
+            "cors_reflected": reflected_cors,
+            "sri_missing_count": sri_missing,
+            "tabnabbing_count": tabnabbing_count,
+        },
     }
 
 
@@ -544,6 +828,11 @@ def fetch_public_rss_feed(
 
         if not title and not link:
             continue
+        safe_link = ""
+        if link:
+            lp = urllib.parse.urlparse(link.strip())
+            if lp.scheme.lower() in ("http", "https") and lp.netloc:
+                safe_link = link.strip()[:320]
         haystack = f"{title} {summary}".lower()
         matched_kws = [k for k in kw_lower if k in haystack] if kw_lower else []
         if kw_lower and not matched_kws:
@@ -551,7 +840,7 @@ def fetch_public_rss_feed(
         items.append(
             {
                 "title": title[:200],
-                "url": link[:320],
+                "url": safe_link,
                 "published": pub[:64],
                 "summary": summary[:220],
                 "matched_keywords": ", ".join(matched_kws),
@@ -566,8 +855,27 @@ def fetch_public_rss_feed(
 _HOSTNAME_RE = re.compile(r"^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$")
 
 
-def dns_lookup_public(host: str) -> Dict[str, Any]:
-    """Perform SSRF-safe DNS resolution (A/AAAA + PTR) for public hostnames only."""
+def _query_doh_records(domain: str, rec_type: str) -> List[str]:
+    import json
+
+    url = f"https://cloudflare-dns.com/dns-query?name={urllib.parse.quote(domain)}&type={urllib.parse.quote(rec_type)}"
+    req = urllib.request.Request(
+        url,
+        headers={"Accept": "application/dns-json", "User-Agent": "VzTool-DnsRecon/1.1"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=3.5) as resp:
+            if int(resp.status) >= 400:
+                return []
+            payload = json.loads(resp.read(65_536).decode("utf-8", errors="replace"))
+            ans = payload.get("Answer") or []
+            return [str(a.get("data") or "").strip().strip('"') for a in ans if str(a.get("data") or "").strip()][:8]
+    except Exception:
+        return []
+
+
+def dns_lookup_public(host: str, *, include_security: bool = False) -> Dict[str, Any]:
+    """Perform SSRF-safe DNS resolution (A/AAAA + PTR, plus optional DoH SPF/DMARC/CAA/MX posture) for public hostnames only."""
     cleaned = (host or "").strip().lower().rstrip(".")
     if cleaned.startswith(("http://", "https://")):
         cleaned = (urllib.parse.urlparse(cleaned).hostname or "").lower()
@@ -626,7 +934,7 @@ def dns_lookup_public(host: str) -> Dict[str, Any]:
             canonical = socket.gethostbyaddr(ipv4[0])[0]
         except Exception:
             canonical = ""
-    return {
+    result: Dict[str, Any] = {
         "ok": True,
         "hostname": cleaned,
         "ipv4": ipv4[:12],
@@ -635,6 +943,20 @@ def dns_lookup_public(host: str) -> Dict[str, Any]:
         "latency_ms": latency_ms,
         "blocked_private_count": len(blocked_private),
     }
+    if include_security:
+        txt_recs = _query_doh_records(cleaned, "TXT")
+        dmarc_recs = _query_doh_records(f"_dmarc.{cleaned}", "TXT")
+        caa_recs = _query_doh_records(cleaned, "CAA")
+        mx_recs = _query_doh_records(cleaned, "MX")
+        spf_recs = [r for r in txt_recs if "v=spf1" in r.lower()]
+        dmarc_valid = [r for r in dmarc_recs if "v=dmarc1" in r.lower()]
+        result["security_posture"] = {
+            "spf": spf_recs,
+            "dmarc": dmarc_valid,
+            "caa": caa_recs,
+            "mx": mx_recs,
+        }
+    return result
 
 
 def collect_admin_server_diagnostics(

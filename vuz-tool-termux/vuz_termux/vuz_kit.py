@@ -1763,11 +1763,18 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.headless_start:
         ok, msg = sup.ensure_running()
-        print(f"[Vuz AI Kit] {msg}")
+        if args.json:
+            print(json.dumps({"ok": ok, "message": msg, "router_url": sup.base_url}, ensure_ascii=False))
+        else:
+            print(f"[Vuz AI Kit] {msg}")
         return 0 if ok else 1
 
     if args.headless_stop:
-        print(f"[Vuz AI Kit] {sup.stop()}")
+        msg = sup.stop()
+        if args.json:
+            print(json.dumps({"ok": True, "message": msg}, ensure_ascii=False))
+        else:
+            print(f"[Vuz AI Kit] {msg}")
         return 0
 
     app = NeonDashboardApp(action_file=args.action_file or None, config=cfg)

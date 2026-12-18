@@ -1,0 +1,6 @@
+{
+  "package": "vuz-tool-termux",
+  "version": "1.1.1",
+  "sha256": "4c98aa5ccf8422420aa09585e0e920370f3b7d09e624aad1fda565a64e0af0d0",
+  "target_path": "/data/data/com.termux/files/usr/bin/vuz"
+}

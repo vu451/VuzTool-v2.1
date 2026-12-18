@@ -138,4 +138,40 @@
     <string name="perm_continue">Tiếp tục</string>
     <string name="perm_cancel">Hủy</string>
     <string name="channel_store_restricted">Tính năng này bị ẩn trên bản Store để tuân thủ chính sách quyền tối thiểu. Hãy dùng bản phát hành Direct nếu cần.</string>
+
+    <!-- Termux vuz CLI Version & SHA-256 Update -->
+    <string name="vuz_cli_card_title">Script vuz trong Termux</string>
+    <string name="vuz_cli_update_button">Cập nhật vuz</string>
+    <string name="vuz_cli_check_button">Kiểm tra</string>
+    <string name="vuz_cli_confirm_title">Xác nhận cập nhật script vuz (SHA-256)</string>
+    <string name="vuz_cli_confirm_body">Vz Tool sẽ gửi trình cài đặt qua Termux RUN_COMMAND để cập nhật %1$s lên v%2$s. Tệp chỉ được ghi khi mã kiểm tra SHA-256 (%3$s) khớp hoàn toàn.</string>
+    <string name="vuz_cli_confirm_ok">Xác nhận &amp; Cập nhật</string>
+    <string name="vuz_cli_up_to_date">Đã khớp v%1$s</string>
+    <string name="vuz_cli_unverified">Chưa kiểm tra (App: v%1$s)</string>
+    <string name="vuz_cli_outdated">Lệch phiên bản (Termux: v%1$s • App: v%2$s)</string>
+    <string name="vuz_cli_missing">Thiếu script vuz (App: v%1$s)</string>
+
+    <!-- VuzBot, LoadTest Ultra & Py Tools Hub -->
+    <string name="vuzbot_card_title">VuzBot Gateway trong Termux</string>
+    <string name="vuzbot_update_button">Cập nhật Bot</string>
+    <string name="vuz_bundle_update_button">Cập nhật tất cả</string>
+    <string name="vuzbot_up_to_date">VuzBot v%1$s sẵn sàng</string>
+    <string name="vuzbot_outdated">VuzBot cũ (Termux: v%1$s • App: v%2$s)</string>
+    <string name="vuzbot_missing">Chưa cài VuzBot (App: v%1$s)</string>
+    <string name="vuzbot_unverified">VuzBot chưa kiểm tra (App: v%1$s)</string>
+    <string name="py_tools_hub_title">Kho Công cụ Python &amp; Custom .py</string>
+    <string name="py_tools_import_btn">Thêm file .py</string>
+    <string name="py_tools_create_btn">Tạo Script .py</string>
+    <string name="loadtest_ultra_title">LoadTest Ultra Studio v4</string>
+    <string name="loadtest_ultra_preflight">Kiểm tra DNS / SSL</string>
+    <string name="loadtest_ultra_push_bot">Gửi báo cáo tới VuzBot</string>
+    <string name="vuzbot_control_title">Trung tâm Điều khiển VuzBot v1.2.0</string>
+    <string name="vuzbot_control_desc">Kết nối trực tiếp VuzBot Gateway qua HMAC-SHA256: xem /metrics trực tiếp, đẩy /notify và chat qua /hook.</string>
+    <string name="vuzbot_gateway_url_label">URL VuzBot Gateway (HTTPS hoặc 127.0.0.1:8790)</string>
+    <string name="vuzbot_secret_label">VuzBot HMAC Secret (để trống nếu giữ nguyên)</string>
+    <string name="vuzbot_notify_btn">Đẩy /notify (HMAC)</string>
+    <string name="vuzbot_chat_console_title">Bảng Chat Tương Tác VuzBot (/hook)</string>
+    <string name="vuzbot_chat_hint">Nhập lệnh (/status, /stats...) hoặc hỏi bot</string>
+    <string name="vuzbot_config_builder_title">Trình tạo nhanh config.json VuzBot</string>
+    <string name="vuzbot_termux_actions_title">Đồng bộ &amp; Điều khiển VuzBot qua Termux</string>
 </resources>

@@ -81,6 +81,7 @@ import com.example.ui.components.LanguageToggleButton
 import com.example.ui.components.NeonBadge
 import com.example.ui.components.OtaUiState
 import com.example.ui.components.PulsingStatusDot
+import com.example.ui.components.QuickGuideDialog
 import com.example.ui.components.SensitiveScreenEffect
 import com.example.ui.components.ShareActionChooserSheet
 import com.example.ui.components.SignatureMigrationDialog
@@ -241,6 +242,8 @@ fun VuzToolApp(
   val botSummary by vm.botSummary.collectAsStateWithLifecycle()
   val botActionStatus by vm.botActionStatus.collectAsStateWithLifecycle()
   val botBusy by vm.botBusy.collectAsStateWithLifecycle()
+  val vuzBotMetrics by vm.vuzBotMetrics.collectAsStateWithLifecycle()
+  val botChatMessages by vm.botChatMessages.collectAsStateWithLifecycle()
   val pomodoroSessions by vm.pomodoroSessions.collectAsStateWithLifecycle()
   val vaultEntries by vm.vaultEntries.collectAsStateWithLifecycle()
   val signedCatalog by vm.signedCatalog.collectAsStateWithLifecycle()
@@ -1004,12 +1007,21 @@ fun VuzToolApp(
                   botSummary = botSummary,
                   botActionStatus = botActionStatus,
                   botBusy = botBusy,
+                  vuzBotMetrics = vuzBotMetrics,
+                  botChatMessages = botChatMessages,
                   onLoadBotSummary = vm::loadBotSummary,
                   onSaveBotConfig = vm::saveBotConfig,
                   onClearTelegramToken = vm::clearTelegramToken,
                   onVerifyTelegramBot = vm::verifyTelegramBot,
                   onSendTelegramAlert = vm::sendTelegramAlert,
                   onSendWebhookAlert = vm::sendWebhookAlert,
+                  onSaveVuzBotConfig = vm::saveVuzBotConfig,
+                  onClearVuzBotSecret = vm::clearVuzBotSecret,
+                  onTestVuzBotGateway = vm::testVuzBotGateway,
+                  onSendVuzBotNotify = vm::sendVuzBotNotify,
+                  onAskVuzBotHook = vm::askVuzBotHook,
+                  onClearBotChat = vm::clearBotChatConsole,
+                  onAuditBridge = vm::auditBridgeCommand,
                   onRunSpeedTest = syncVm::runSpeedTest,
                   onRunNetworkTool = vm::runTool,
                 )
@@ -1171,57 +1183,13 @@ fun VuzToolApp(
   }
 
   if (showGuideDialog) {
-    AlertDialog(
-      onDismissRequest = { showGuideDialog = false },
-      containerColor = SurfaceDark,
-      title = {
-        Text(
-          VuzStrings.t(language, "Hướng Dẫn Sử Dụng Vz Tool", "Vz Tool User Guide"),
-          color = NeonCyan,
-        )
-      },
-      text = {
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 460.dp)
-            .verticalScroll(rememberScrollState()),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          Text(
-            VuzStrings.t(
-              language,
-              """
-              • Hằng ngày & Pro: Pomodoro tập trung, Két mật khẩu AES-256-GCM (Free tối đa 5 mục / Pro không giới hạn), JSON/Base64/JWT, Ghi chú, Việc làm, Thu/chi, Máy tính, QR.
-              • Plugin đã ký Ed25519: Kích hoạt WebApp Sandbox, Theme động, APK tiện ích (Termux, Shizuku, Obtainium) với kiểm tra SHA-256 & chứng chỉ ký. Cài file APK ngoài luôn qua PackageInstaller hệ thống.
-              • Gói Pro & Thiết bị: Tối đa 2 thiết bị băm SHA-256, hạn dùng offline 7 ngày, đối chiếu VietQR / Momo / Mã kích hoạt qua Web Admin. Hỗ trợ: $KIM_VU_SUPPORT_EMAIL.
-              • Hướng dẫn cài APK từ GitHub (Sideload & Play Protect):
-                1) Tải APK từ GitHub Releases chính thức (kiểm tra khớp SHA256SUMS.txt).
-                2) Vào Cài đặt → Cài đặt ứng dụng không xác định → bật cho Trình duyệt hoặc Vz Tool.
-                3) Trên Android 13+, vào Thông tin ứng dụng → menu 3 chấm góc trên → 'Cho phép cài đặt bị hạn chế' (Allow restricted settings) nếu hệ thống chặn quyền.
-                4) Nếu Play Protect cảnh báo ứng dụng ngoài CH Play: nhấn 'Chi tiết khác' → 'Vẫn cài đặt' (Install anyway).
-              """.trimIndent(),
-              """
-              • Daily & Pro Utilities: Pomodoro Timer, AES-256-GCM Password Vault (5 entries Free / Unlimited Pro), JSON/Base64/JWT Workbench, Notes, To-dos, Budget, Calc, QR.
-              • Ed25519 Signed Plugins: Sandboxed WebApps, Dynamic Themes, and Verified Utility APKs (Termux, Shizuku, Obtainium) with pinned SHA-256 & cert verification. Local APK picking always uses Android PackageInstaller.
-              • Pro License & Devices: Up to 2 SHA-256 hashed devices, 7-day offline grace, VietQR / Momo / Activation Code via external Web Admin. Support: $KIM_VU_SUPPORT_EMAIL.
-              • GitHub Sideload & Play Protect Guide:
-                1) Download APK from official GitHub Releases and verify SHA256SUMS.txt.
-                2) Enable 'Install unknown apps' for your browser or Vz Tool in Android Settings.
-                3) On Android 13+, open App Info → top-right 3-dot menu → 'Allow restricted settings' if needed.
-                4) If Play Protect warns about non-Play APK, tap 'More details' → 'Install anyway'.
-              """.trimIndent(),
-            ),
-            style = MaterialTheme.typography.bodySmall,
-            color = TextPrimary,
-          )
-        }
-      },
-      confirmButton = {
-        Button(onClick = { showGuideDialog = false }) {
-          Text(VuzStrings.t(language, "Đã hiểu", "Got it"))
-        }
-      },
+    QuickGuideDialog(
+      language = language,
+      supportEmail = KIM_VU_SUPPORT_EMAIL,
+      onDismiss = { showGuideDialog = false },
+      onOpenTools = { currentDest = MainDestination.TOOLS },
+      onOpenOnlineSecurity = { currentDest = MainDestination.ONLINE },
+      onOpenSetupCenter = { showSetupCenterSheet = true },
     )
   }
 

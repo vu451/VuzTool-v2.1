@@ -50,6 +50,7 @@ import com.example.tools.*
 import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonBadge
 import com.example.ui.components.TerminalOutputBox
+import com.example.ui.components.VuzCliDiagnosticBanner
 import com.example.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -612,6 +613,14 @@ private fun EcosystemPowerPanel(
                 bridgeState.exitCode?.let { "Exit" to "$it" },
               ),
               rawOutput = outRaw.ifBlank { bridgeState.statusMessage },
+            )
+            Spacer(Modifier.height(8.dp))
+            VuzCliDiagnosticBanner(
+              language = language,
+              context = context,
+              execState = bridgeState,
+              onShowBanner = onShowBanner,
+              onAuditAction = onAuditBridgeCommand,
             )
           }
         }
@@ -1721,6 +1730,14 @@ private fun TermuxDoctorPanel(
           title = execState.command.ifBlank { "vuz doctor --json" },
           lines = structuredLines,
           rawOutput = raw.ifBlank { execState.statusMessage },
+        )
+        Spacer(Modifier.height(8.dp))
+        VuzCliDiagnosticBanner(
+          language = language,
+          context = context,
+          execState = execState,
+          onShowBanner = onShowBanner,
+          onAuditAction = onAuditBridgeCommand,
         )
       }
     }

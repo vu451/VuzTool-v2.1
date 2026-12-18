@@ -44,6 +44,10 @@ data class WebSecurityReport(
   val mixedContentHttpUrls: Int,
   val durationMs: Long,
   val errorMessage: String? = null,
+  val remediationHintsVi: List<String> = emptyList(),
+  val remediationHintsEn: List<String> = emptyList(),
+  val reconSummary: Map<String, String> = emptyMap(),
+  val hardeningSnippet: String = WebSecurityInspector.DEFAULT_NGINX_HARDENING_SNIPPET,
 ) {
   fun toMarkdownReport(language: AppLanguage): String {
     val sb = StringBuilder()
@@ -68,6 +72,14 @@ data class WebSecurityReport(
       val msg = if (language == AppLanguage.VI) f.detailVi else f.detailEn
       sb.appendLine("- **[${f.status} / ${f.severity}] ${f.headerName}**: $msg")
     }
+    val hints = if (language == AppLanguage.VI) remediationHintsVi else remediationHintsEn
+    if (hints.isNotEmpty()) {
+      sb.appendLine("\n## Remediation & Hardening")
+      hints.distinct().forEachIndexed { i, h ->
+        sb.appendLine("${i + 1}. $h")
+      }
+      sb.appendLine("\n```nginx\n$hardeningSnippet\n```")
+    }
     return sb.toString().trim()
   }
 
@@ -87,6 +99,7 @@ data class WebSecurityReport(
       .put("mixed_content_http_urls", mixedContentHttpUrls)
       .put("duration_ms", durationMs)
       .put("error_message", errorMessage ?: JSONObject.NULL)
+      .put("hardening_snippet", hardeningSnippet)
     val chainArr = JSONArray()
     redirectChain.forEach { hop ->
       chainArr.put(
@@ -107,8 +120,14 @@ data class WebSecurityReport(
           .put("detail_en", f.detailEn),
       )
     }
+    val hintsArr = JSONArray()
+    remediationHintsEn.distinct().forEach { hintsArr.put(it) }
+    val reconObj = JSONObject()
+    reconSummary.forEach { (k, v) -> reconObj.put(k, v) }
     root.put("redirect_chain", chainArr)
     root.put("findings", findArr)
+    root.put("remediation_hints", hintsArr)
+    root.put("recon_summary", reconObj)
     return root.toString(2)
   }
 }
@@ -285,7 +304,8 @@ class WebSecurityInspector(
             requestedUrl = cleanInput,
             final = stepResult,
             redirectChain = chain,
-            durationMs = System.currentTimeMillis() - startedAt,
+            startedAtMs = startedAt,
+            allowLoopbackForTest = allowLoopbackForTest,
           )
         }
       }
@@ -320,13 +340,78 @@ class WebSecurityInspector(
     )
   }
 
+  private val probeClient: OkHttpClient = client.newBuilder()
+    .connectTimeout(3, TimeUnit.SECONDS)
+    .readTimeout(3, TimeUnit.SECONDS)
+    .callTimeout(4, TimeUnit.SECONDS)
+    .followRedirects(false)
+    .followSslRedirects(false)
+    .build()
+
+  private fun probeCorsOriginReflection(url: String, allowLoopbackForTest: Boolean): Pair<Boolean, Boolean> {
+    val (valid, _) = WebWatchManager.validatePublicWebUrl(url, allowLoopbackForTest)
+    if (!valid) return false to false
+    val untrustedOrigin = "https://untrusted-probe.example"
+    return runCatching {
+      val req = Request.Builder()
+        .url(url)
+        .header("User-Agent", "VzToolInspector/${BuildConfig.VERSION_NAME}")
+        .header("Origin", untrustedOrigin)
+        .get()
+        .build()
+      probeClient.newCall(req).execute().use { resp ->
+        val acao = resp.header("Access-Control-Allow-Origin").orEmpty().trim()
+        val acac = resp.header("Access-Control-Allow-Credentials").orEmpty().trim()
+        (acao == untrustedOrigin) to acac.equals("true", ignoreCase = true)
+      }
+    }.getOrDefault(false to false)
+  }
+
+  private fun probeOptionsAllowHeader(url: String, allowLoopbackForTest: Boolean): List<String> {
+    val (valid, _) = WebWatchManager.validatePublicWebUrl(url, allowLoopbackForTest)
+    if (!valid) return emptyList()
+    return runCatching {
+      val req = Request.Builder()
+        .url(url)
+        .header("User-Agent", "VzToolInspector/${BuildConfig.VERSION_NAME}")
+        .method("OPTIONS", null)
+        .build()
+      probeClient.newCall(req).execute().use { resp ->
+        resp.header("Allow").orEmpty()
+          .split(",")
+          .map { it.trim().uppercase() }
+          .filter { it.isNotBlank() }
+      }
+    }.getOrDefault(emptyList())
+  }
+
+  private fun probePassiveText(url: String, allowLoopbackForTest: Boolean): Pair<Int, String> {
+    val (valid, _) = WebWatchManager.validatePublicWebUrl(url, allowLoopbackForTest)
+    if (!valid) return 0 to ""
+    return runCatching {
+      val req = Request.Builder()
+        .url(url)
+        .header("User-Agent", "VzToolInspector/${BuildConfig.VERSION_NAME}")
+        .header("Accept", "text/plain,*/*")
+        .get()
+        .build()
+      probeClient.newCall(req).execute().use { resp ->
+        val body = if (resp.code == 200) resp.peekBody(24L * 1024L).string() else ""
+        resp.code to body
+      }
+    }.getOrDefault(0 to "")
+  }
+
   private fun evaluateFinalResponse(
     requestedUrl: String,
     final: StepOutcome.Final,
     redirectChain: List<RedirectHop>,
-    durationMs: Long,
+    startedAtMs: Long,
+    allowLoopbackForTest: Boolean,
   ): WebSecurityReport {
     val findings = mutableListOf<SecurityHeaderFinding>()
+    val hintsVi = mutableListOf<String>()
+    val hintsEn = mutableListOf<String>()
     var score = 100
     val lowerHeaders = final.headers.entries.associate { it.key.lowercase() to it.value }
 
@@ -620,6 +705,192 @@ class WebSecurityInspector(
           detailEn = "Detected $mixedCount http:// subresource reference(s) inside HTTPS HTML.",
         ),
       )
+      hintsVi.add("Chuyển toàn bộ tài nguyên http:// sang https:// để tránh Mixed Content.")
+      hintsEn.add("Upgrade all http:// subresource links to https://.")
+    }
+
+    // 9. Server / Stack version leak
+    val serverHdr = lowerHeaders["server"].orEmpty()
+    val poweredHdr = lowerHeaders["x-powered-by"].orEmpty()
+    val versionRegex = Regex("""\d+\.\d+""")
+    val versionLeaks = listOf(serverHdr, poweredHdr).filter { it.isNotBlank() && versionRegex.containsMatchIn(it) }
+    if (versionLeaks.isNotEmpty()) {
+      score -= 3
+      findings.add(
+        SecurityHeaderFinding(
+          headerName = "Server-Version-Leak",
+          status = "WARN",
+          severity = "LOW",
+          detailVi = "Header tiết lộ phiên bản máy chủ: ${versionLeaks.joinToString(" | ").take(90)}.",
+          detailEn = "Server/stack header exposes exact version: ${versionLeaks.joinToString(" | ").take(90)}.",
+        ),
+      )
+      hintsVi.add("Ẩn số phiên bản server (server_tokens off; gỡ X-Powered-By).")
+      hintsEn.add("Disable version banners (server_tokens off; strip X-Powered-By).")
+    }
+
+    // 10. Subresource Integrity (SRI) & Reverse Tabnabbing in HTML
+    val extScripts = Regex("""<script\b[^>]*\bsrc\s*=\s*["']https?://[^"']+["'][^>]*>""", RegexOption.IGNORE_CASE)
+      .findAll(final.htmlSample)
+      .toList()
+    val sriMissingCount = extScripts.count { match ->
+      !Regex("""\bintegrity\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(match.value)
+    }
+    if (sriMissingCount > 0) {
+      score -= 4
+      findings.add(
+        SecurityHeaderFinding(
+          headerName = "Subresource-Integrity",
+          status = "WARN",
+          severity = "LOW",
+          detailVi = "$sriMissingCount thẻ <script> ngoài thiếu thuộc tính integrity= (SRI).",
+          detailEn = "$sriMissingCount external <script> tag(s) omit SRI integrity= attribute.",
+        ),
+      )
+      hintsVi.add("Thêm integrity='sha384-...' + crossorigin='anonymous' cho script CDN ngoài.")
+      hintsEn.add("Add integrity='sha384-...' and crossorigin='anonymous' to third-party <script> tags.")
+    }
+
+    val blankLinks = Regex("""<a\b[^>]*\btarget\s*=\s*["']_blank["'][^>]*>""", RegexOption.IGNORE_CASE)
+      .findAll(final.htmlSample)
+      .toList()
+    val tabnabbingCount = blankLinks.count { match ->
+      !Regex("""\brel\s*=\s*["'][^"']*(?:noopener|noreferrer)""", RegexOption.IGNORE_CASE).containsMatchIn(match.value)
+    }
+    if (tabnabbingCount > 0) {
+      score -= 3
+      findings.add(
+        SecurityHeaderFinding(
+          headerName = "Reverse-Tabnabbing",
+          status = "WARN",
+          severity = "LOW",
+          detailVi = "$tabnabbingCount liên kết target='_blank' thiếu rel='noopener noreferrer'.",
+          detailEn = "$tabnabbingCount target='_blank' link(s) missing rel='noopener noreferrer'.",
+        ),
+      )
+      hintsVi.add("Bổ sung rel='noopener noreferrer' vào các thẻ <a target='_blank'>.")
+      hintsEn.add("Add rel='noopener noreferrer' to all target='_blank' anchors.")
+    }
+
+    // 11. Read-only CORS Origin reflection probe
+    val (corsReflected, corsReflectedCreds) = probeCorsOriginReflection(final.finalUrl, allowLoopbackForTest)
+    if (corsReflected) {
+      score -= 12
+      findings.add(
+        SecurityHeaderFinding(
+          headerName = "CORS-Origin-Reflection",
+          status = "FAIL",
+          severity = "HIGH",
+          detailVi = "Server phản chiếu Origin lạ bất kỳ${if (corsReflectedCreds) " kèm Allow-Credentials: true" else ""}.",
+          detailEn = "Server blindly reflects untrusted Origin header${if (corsReflectedCreds) " with Allow-Credentials: true" else ""}.",
+        ),
+      )
+      hintsVi.add("Chỉ cho phép Origin nằm trong danh sách domain tin cậy thay vì phản chiếu Origin động.")
+      hintsEn.add("Validate Origin against a strict allowlist instead of echoing arbitrary Origins.")
+    }
+
+    // 12. Read-only HTTP OPTIONS method probe
+    val allowedMethods = probeOptionsAllowHeader(final.finalUrl, allowLoopbackForTest)
+    val riskyMethods = allowedMethods.filter { it in setOf("TRACE", "TRACK") }
+    if (riskyMethods.isNotEmpty()) {
+      score -= 6
+      findings.add(
+        SecurityHeaderFinding(
+          headerName = "HTTP-Methods-OPTIONS",
+          status = "WARN",
+          severity = "MEDIUM",
+          detailVi = "Allow header bật phương thức rủi ro: ${riskyMethods.joinToString(", ")}.",
+          detailEn = "OPTIONS Allow header exposes risky HTTP method(s): ${riskyMethods.joinToString(", ")}.",
+        ),
+      )
+      hintsVi.add("Tắt phương thức TRACE/TRACK trên Web Server hoặc Reverse Proxy.")
+      hintsEn.add("Disable TRACE/TRACK HTTP methods on your web server.")
+    }
+
+    // 13. Passive RFC 9116 security.txt & robots.txt exposure check
+    val parsedUri = runCatching { URI(final.finalUrl) }.getOrNull()
+    val originRoot = if (parsedUri != null && !parsedUri.scheme.isNullOrBlank() && !parsedUri.authority.isNullOrBlank()) {
+      "${parsedUri.scheme}://${parsedUri.authority}"
+    } else {
+      ""
+    }
+    var securityTxtState = "unavailable"
+    val sensitiveRobots = mutableListOf<String>()
+    if (originRoot.isNotBlank()) {
+      val (secCode, secText) = probePassiveText("$originRoot/.well-known/security.txt", allowLoopbackForTest)
+      securityTxtState = when {
+        secCode == 200 && secText.contains("contact:", ignoreCase = true) -> {
+          findings.add(
+            SecurityHeaderFinding(
+              headerName = "Security-Txt",
+              status = "PASS",
+              severity = "INFO",
+              detailVi = "Có /.well-known/security.txt hợp lệ (RFC 9116).",
+              detailEn = "Valid RFC 9116 /.well-known/security.txt published.",
+            ),
+          )
+          "present"
+        }
+        secCode == 200 -> {
+          findings.add(
+            SecurityHeaderFinding(
+              headerName = "Security-Txt",
+              status = "WARN",
+              severity = "INFO",
+              detailVi = "Có security.txt nhưng thiếu dòng Contact:.",
+              detailEn = "security.txt found but lacks Contact: directive.",
+            ),
+          )
+          "incomplete"
+        }
+        else -> {
+          findings.add(
+            SecurityHeaderFinding(
+              headerName = "Security-Txt",
+              status = "WARN",
+              severity = "INFO",
+              detailVi = "Chưa có /.well-known/security.txt (khuyến nghị RFC 9116).",
+              detailEn = "No /.well-known/security.txt file published (RFC 9116).",
+            ),
+          )
+          "missing"
+        }
+      }
+
+      val (robCode, robText) = probePassiveText("$originRoot/robots.txt", allowLoopbackForTest)
+      if (robCode == 200 && robText.isNotBlank()) {
+        val sensitiveTokens = listOf(".env", ".git", "/admin", "/backup", "config", ".sql", "phpmyadmin")
+        robText.lineSequence().forEach { line ->
+          val m = Regex("""^\s*disallow:\s*(\S+)""", RegexOption.IGNORE_CASE).find(line)
+          val path = m?.groupValues?.getOrNull(1).orEmpty()
+          if (path.isNotBlank() && sensitiveTokens.any { path.contains(it, ignoreCase = true) }) {
+            sensitiveRobots.add(path.take(60))
+          }
+        }
+        if (sensitiveRobots.isNotEmpty()) {
+          score -= 4
+          findings.add(
+            SecurityHeaderFinding(
+              headerName = "Robots-Sensitive-Paths",
+              status = "WARN",
+              severity = "MEDIUM",
+              detailVi = "/robots.txt liệt kê đường dẫn nhạy cảm: ${sensitiveRobots.take(4).joinToString(", ")}.",
+              detailEn = "/robots.txt reveals sensitive Disallow paths: ${sensitiveRobots.take(4).joinToString(", ")}.",
+            ),
+          )
+          hintsVi.add("Không dựa vào robots.txt để giấu /admin, .env, backup; hãy bảo vệ bằng xác thực hoặc xóa khỏi webroot.")
+          hintsEn.add("Do not rely on robots.txt to hide admin/backup/config paths; restrict access on server.")
+        }
+      }
+    }
+
+    if (csp.isBlank()) {
+      hintsVi.add("Thêm header Content-Security-Policy chặt chẽ để giảm rủi ro XSS.")
+      hintsEn.add("Add a strict Content-Security-Policy header to mitigate XSS.")
+    }
+    if (final.isHttps && lowerHeaders["strict-transport-security"].isNullOrBlank()) {
+      hintsVi.add("Bật Strict-Transport-Security (HSTS) tối thiểu 180 ngày.")
+      hintsEn.add("Enable Strict-Transport-Security (HSTS) for at least 180 days.")
     }
 
     val boundedScore = score.coerceIn(0, 100)
@@ -630,6 +901,14 @@ class WebSecurityInspector(
       boundedScore >= 55 -> "C"
       else -> "D"
     }
+    val reconSummary = linkedMapOf(
+      "security_txt" to securityTxtState,
+      "robots_sensitive" to sensitiveRobots.take(5).joinToString(",").ifBlank { "none" },
+      "options_allow" to allowedMethods.joinToString(",").ifBlank { "n/a" },
+      "cors_reflected" to corsReflected.toString(),
+      "sri_missing_count" to sriMissingCount.toString(),
+      "tabnabbing_count" to tabnabbingCount.toString(),
+    )
     return WebSecurityReport(
       ok = true,
       requestedUrl = requestedUrl,
@@ -646,7 +925,11 @@ class WebSecurityInspector(
       findings = findings,
       responseHeaders = final.headers,
       mixedContentHttpUrls = mixedCount,
-      durationMs = durationMs,
+      durationMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(1L),
+      remediationHintsVi = hintsVi.distinct(),
+      remediationHintsEn = hintsEn.distinct(),
+      reconSummary = reconSummary,
+      hardeningSnippet = DEFAULT_NGINX_HARDENING_SNIPPET,
     )
   }
 
@@ -668,6 +951,14 @@ class WebSecurityInspector(
   }
 
   companion object {
+    const val DEFAULT_NGINX_HARDENING_SNIPPET = """server_tokens off;
+add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+add_header Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; object-src 'none'" always;
+add_header X-Frame-Options "DENY" always;
+add_header X-Content-Type-Options "nosniff" always;
+add_header Referrer-Policy "no-referrer" always;
+add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;"""
+
     fun defaultInspectorClient(): OkHttpClient = OkHttpClient.Builder()
       .connectTimeout(12, TimeUnit.SECONDS)
       .readTimeout(15, TimeUnit.SECONDS)

@@ -73,6 +73,7 @@ class NetworkToolsExecutor(
         "net_wol_builder" -> wolSender(params["mac"].orEmpty(), params["broadcast"].orEmpty())
         "net_lan_scan" -> lanDiscovery(params["subnet"].orEmpty())
         "net_doh_lookup" -> dohDnsLookup(params["domain"].orEmpty(), params["type"].orEmpty())
+        "net_domain_sec_recon" -> domainEmailAndDnsRecon(params["domain"].orEmpty().ifBlank { params["host"].orEmpty() })
         "net_link_gateway_diag" -> linkGatewayDiag(params["host"].orEmpty())
         "net_captive_http_probe" -> captivePortalProbe()
         else -> ToolExecutionResult(toolId, false, "Unknown network tool: $toolId")
@@ -497,7 +498,7 @@ class NetworkToolsExecutor(
     val domain = rawDomain.trim().lowercase().removePrefix("https://").removePrefix("http://").substringBefore("/")
     require(domain.contains(".")) { "Valid domain required (e.g. cloudflare.com)" }
     val recType = rawType.trim().uppercase().ifBlank { "A" }.let {
-      if (it in setOf("A", "AAAA", "MX", "TXT", "NS", "CNAME")) it else "A"
+      if (it in setOf("A", "AAAA", "MX", "TXT", "NS", "CNAME", "CAA")) it else "A"
     }
 
     val rows = mutableListOf<Pair<String, String>>()
@@ -547,6 +548,85 @@ class NetworkToolsExecutor(
       "DoH $recType lookup for $domain",
       rows,
       rawSb.toString(),
+    )
+  }
+
+  private fun querySingleDohAnswers(domain: String, recType: String): List<String> {
+    val urls = listOf(
+      "https://cloudflare-dns.com/dns-query?name=$domain&type=$recType",
+      "https://dns.google/resolve?name=$domain&type=$recType",
+    )
+    for (url in urls) {
+      val list = runCatching {
+        val req = Request.Builder().url(url).header("Accept", "application/dns-json").get().build()
+        httpClient.newCall(req).execute().use { resp ->
+          if (!resp.isSuccessful) return@use emptyList<String>()
+          val j = JSONObject(resp.body?.string().orEmpty())
+          val ans = j.optJSONArray("Answer") ?: return@use emptyList<String>()
+          (0 until ans.length())
+            .map { idx -> ans.getJSONObject(idx).optString("data").trim().trim('"') }
+            .filter { it.isNotBlank() }
+            .distinct()
+        }
+      }.getOrNull()
+      if (list != null) return list
+    }
+    return emptyList()
+  }
+
+  private fun domainEmailAndDnsRecon(rawDomain: String): ToolExecutionResult {
+    val domain = rawDomain.trim().lowercase()
+      .removePrefix("https://")
+      .removePrefix("http://")
+      .substringBefore("/")
+      .trimEnd('.')
+    require(domain.contains(".")) { "Valid public domain required (e.g. github.com)" }
+
+    val txtRecords = querySingleDohAnswers(domain, "TXT")
+    val spfRecords = txtRecords.filter { it.contains("v=spf1", ignoreCase = true) }
+    val dmarcRecords = querySingleDohAnswers("_dmarc.$domain", "TXT")
+      .filter { it.contains("v=dmarc1", ignoreCase = true) }
+    val caaRecords = querySingleDohAnswers(domain, "CAA")
+    val mxRecords = querySingleDohAnswers(domain, "MX")
+
+    val spfStatus = when {
+      spfRecords.isEmpty() -> "WARN: Missing SPF (v=spf1) — spoofable sender policy"
+      spfRecords.any { it.contains("+all", ignoreCase = true) } -> "FAIL: Weak SPF (+all allows any sender)"
+      spfRecords.any { it.contains("-all", ignoreCase = true) } -> "PASS: Strict SPF (-all)"
+      else -> "PASS: Soft-fail/neutral SPF configured"
+    }
+    val dmarcStatus = when {
+      dmarcRecords.isEmpty() -> "WARN: Missing _dmarc.$domain TXT policy"
+      dmarcRecords.any { it.contains("p=reject", ignoreCase = true) || it.contains("p=quarantine", ignoreCase = true) } ->
+        "PASS: Enforced DMARC (${dmarcRecords.first().take(80)})"
+      else -> "WARN: Monitoring-only DMARC (p=none)"
+    }
+    val caaStatus = if (caaRecords.isNotEmpty()) {
+      "PASS: ${caaRecords.take(3).joinToString("; ")}"
+    } else {
+      "INFO: No CAA records (any public CA may sign certificates)"
+    }
+
+    val rows = listOf(
+      "Domain" to domain,
+      "SPF (Email Auth)" to spfStatus,
+      "DMARC (_dmarc)" to dmarcStatus,
+      "CAA (Cert Auth)" to caaStatus,
+      "MX Records" to mxRecords.take(4).joinToString("; ").ifBlank { "None" },
+    )
+    val raw = buildString {
+      appendLine("Domain Security Posture Recon (Passive DoH): $domain")
+      appendLine("- SPF: ${spfRecords.joinToString(" | ").ifBlank { "MISSING" }}")
+      appendLine("- DMARC: ${dmarcRecords.joinToString(" | ").ifBlank { "MISSING" }}")
+      appendLine("- CAA: ${caaRecords.joinToString(" | ").ifBlank { "MISSING" }}")
+      appendLine("- MX: ${mxRecords.joinToString(" | ").ifBlank { "NONE" }}")
+    }
+    return ToolExecutionResult(
+      toolId = "net_domain_sec_recon",
+      success = true,
+      summary = "SPF/DMARC/CAA recon for $domain",
+      rows = rows,
+      rawOutput = raw.trim(),
     )
   }
 

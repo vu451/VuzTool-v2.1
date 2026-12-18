@@ -29,6 +29,7 @@ import com.example.tools.*
 import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonBadge
 import com.example.ui.components.TerminalOutputBox
+import com.example.ui.components.VuzCliDiagnosticBanner
 import com.example.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -277,6 +278,14 @@ fun TermuxX11DesktopPanel(
             title = execState.command.take(48),
             lines = listOf("Status" to execState.statusMessage, "Exit" to (execState.exitCode?.toString() ?: "running")),
             rawOutput = (execState.stdout + "\n" + execState.stderr).trim().ifBlank { execState.statusMessage },
+          )
+          Spacer(Modifier.height(8.dp))
+          VuzCliDiagnosticBanner(
+            language = language,
+            context = context,
+            execState = execState,
+            onShowBanner = onShowBanner,
+            onAuditAction = onAuditBridgeCommand,
           )
         }
       }

@@ -125,7 +125,6 @@ class RoomMigrationFullHistoryTest {
     assertEquals(0, migratedRoomDb.webWatchDao().getAllOnce("guest").size)
 
     migratedRoomDb.close()
-    ctx.deleteDatabase(dbName)
-    Unit
+    assertTrue(ctx.deleteDatabase(dbName))
   }
 }

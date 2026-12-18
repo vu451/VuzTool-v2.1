@@ -1,0 +1,6 @@
+{
+  "package": "vuzbot",
+  "version": "1.2.0",
+  "sha256": "000ab5e7e70751187c3595dbc14362053984a2c7f06e442fa546b361d0a2b768",
+  "target_path": "/data/data/com.termux/files/usr/bin/vuzbot"
+}

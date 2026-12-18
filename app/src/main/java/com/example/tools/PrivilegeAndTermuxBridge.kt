@@ -145,6 +145,7 @@ object PrivilegeAndTermuxBridge {
     "/data/data/com.termux/files/usr/bin/python",
     "/data/data/com.termux/files/usr/bin/python3",
     "/data/data/com.termux/files/usr/bin/vuz",
+    "/data/data/com.termux/files/usr/bin/vuzbot",
     "/data/data/com.termux/files/usr/bin/vuz-kit",
     "/data/data/com.termux/files/usr/bin/vx",
     "/data/data/com.termux/files/usr/bin/ping",
@@ -560,6 +561,7 @@ object PrivilegeAndTermuxBridge {
           allowFallbackOnAuthError = (preferredChannel == TermuxBridgeDispatchMode.AUTO && canRunCommandFallback),
         )
         if (serverRes != null) {
+          VuzScriptManager.observeBridgeExecResult(cleanCmd, serverRes.stdout, serverRes.stderr, serverRes.exitCode)
           onAudit(
             "termux_local_sse",
             "cmd=${cleanCmd.take(140)} exit=${serverRes.exitCode}",
@@ -949,6 +951,311 @@ object PrivilegeAndTermuxBridge {
       statusMessage = if (exitCode == 0 && errCode == 0) "Hoàn tất qua RUN_COMMAND (exit 0)" else "Hoàn tất (exit $exitCode)",
       updatedAtMs = System.currentTimeMillis(),
     )
+    VuzScriptManager.observeBridgeExecResult(
+      command = _execState.value.command,
+      stdout = stdout.take(MAX_OUTPUT_CHARS),
+      stderr = combinedErr.take(MAX_OUTPUT_CHARS),
+      exitCode = exitCode,
+    )
+  }
+
+  /**
+   * Probes the currently installed Termux `vuz` version via RUN_COMMAND (`vuz --version`).
+   */
+  fun probeInstalledVuzVersion(
+    context: Context,
+    onAudit: (target: String, details: String, severity: String) -> Unit = { _, _, _ -> },
+  ): Pair<Boolean, String> {
+    if (!com.example.security.DistributionPolicy.allowTermuxBridge) {
+      return false to "Bản Store không hỗ trợ Termux RUN_COMMAND."
+    }
+    VuzScriptManager.refreshBundledMetadata(context)
+    val (dispatched, msg) = launchTermuxCommand(
+      context = context,
+      executablePath = "/data/data/com.termux/files/usr/bin/bash",
+      arguments = arrayOf("-lc", "vuz --version"),
+      background = true,
+    )
+    _execState.value = TermuxExecState(
+      running = dispatched,
+      channel = TermuxExecChannel.RUN_COMMAND_INTENT,
+      command = "vuz --version",
+      statusMessage = msg,
+      stderr = if (dispatched) "" else msg,
+      exitCode = if (dispatched) null else 1,
+      updatedAtMs = System.currentTimeMillis(),
+    )
+    onAudit("vuz_cli_probe", "dispatched=$dispatched", if (dispatched) "INFO" else "WARN")
+    return dispatched to msg
+  }
+
+  internal fun buildVerifiedVuzUpdateIntent(
+    context: Context,
+    asset: BundledVuzAsset,
+    installerStdin: String,
+    nonce: String,
+  ): Intent {
+    val callbackIntent = Intent(context, TermuxCommandResultReceiver::class.java).apply {
+      setPackage(context.packageName)
+      putExtra(TermuxCommandResultReceiver.EXTRA_BRIDGE_NONCE, nonce)
+    }
+    val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+    val reqCode = nonce.hashCode() and 0x7FFFFFFF
+    val pendingIntent = PendingIntent.getBroadcast(context, reqCode, callbackIntent, flags)
+
+    return Intent("com.termux.RUN_COMMAND").apply {
+      setClassName("com.termux", "com.termux.app.RunCommandService")
+      putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/python3")
+      putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-"))
+      putExtra("com.termux.RUN_COMMAND_STDIN", installerStdin)
+      putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
+      putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
+      putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0")
+      putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pendingIntent)
+    }
+  }
+
+  /**
+   * Updates `/data/data/com.termux/files/usr/bin/vuz` via Termux RUN_COMMAND using a two-stage
+   * SHA-256 verification: verified in Kotlin against `assets/vuz_meta.json`, then recomputed in
+   * Termux Python 3 via STDIN before atomic `os.replace`. Never writes target on SHA-256 mismatch.
+   */
+  fun dispatchVerifiedVuzScriptUpdate(
+    context: Context,
+    onAudit: (target: String, details: String, severity: String) -> Unit = { _, _, _ -> },
+  ): Pair<Boolean, String> {
+    if (!com.example.security.DistributionPolicy.allowTermuxBridge) {
+      return false to "Bản Store không hỗ trợ cập nhật qua Termux RUN_COMMAND."
+    }
+    if (!isPackageInstalled(context.packageManager, "com.termux")) {
+      return false to "Termux (com.termux) chưa được cài đặt trên thiết bị."
+    }
+    val hasPermission = ContextCompat.checkSelfPermission(
+      context,
+      PERMISSION_TERMUX_RUN_COMMAND,
+    ) == PackageManager.PERMISSION_GRANTED
+    if (!hasPermission) {
+      return false to "Thiếu quyền com.termux.permission.RUN_COMMAND. Hãy cấp quyền trong Setup Center / Termux Doctor."
+    }
+
+    val assetResult = VuzScriptManager.loadAndVerifyBundledAsset(context)
+    val asset = assetResult.getOrElse { err ->
+      onAudit("vuz_cli_update", "BLOCKED asset verification failed: ${err.message}", "ALERT")
+      return false to "Lỗi xác thực SHA-256 gói vuz trong app: ${err.message}"
+    }
+    val stdinScript = VuzScriptManager.buildVerifiedInstallerStdin(
+      scriptBytes = asset.scriptBytes,
+      expectedSha256 = asset.sha256,
+      expectedVersion = asset.version,
+      targetPath = asset.targetPath,
+    ).getOrElse { err ->
+      onAudit("vuz_cli_update", "BLOCKED installer build failed: ${err.message}", "ALERT")
+      return false to "Không thể tạo trình cài đặt SHA-256: ${err.message}"
+    }
+
+    return runCatching {
+      val nonceBytes = ByteArray(16).also { rng.nextBytes(it) }
+      val nonce = nonceBytes.joinToString("") { "%02x".format(it) }
+      pendingNonces.add(nonce)
+
+      val intent = buildVerifiedVuzUpdateIntent(context, asset, stdinScript, nonce)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        try {
+          context.startForegroundService(intent)
+        } catch (_: Exception) {
+          context.startService(intent)
+        }
+      } else {
+        context.startService(intent)
+      }
+      val statusMsg = "Đang cập nhật vuz v${asset.version} qua RUN_COMMAND (SHA-256: ${asset.sha256.take(12)}...)"
+      _execState.value = TermuxExecState(
+        running = true,
+        channel = TermuxExecChannel.RUN_COMMAND_INTENT,
+        command = "vuz-update v${asset.version}",
+        statusMessage = statusMsg,
+        updatedAtMs = System.currentTimeMillis(),
+      )
+      onAudit("vuz_cli_update", "Dispatched verified vuz v${asset.version} sha256=${asset.sha256}", "INFO")
+      true to statusMsg
+    }.getOrElse { err ->
+      onAudit("vuz_cli_update", "Dispatch failed: ${err.message}", "WARN")
+      false to "Không gửi được lệnh cập nhật sang Termux (hãy bật allow-external-apps=true): ${err.message}"
+    }
+  }
+
+  /**
+   * Probes the currently installed Termux `vuzbot` version via RUN_COMMAND (`vuz --bot-version --json`).
+   */
+  fun probeInstalledVuzBotVersion(
+    context: Context,
+    onAudit: (target: String, details: String, severity: String) -> Unit = { _, _, _ -> },
+  ): Pair<Boolean, String> {
+    if (!com.example.security.DistributionPolicy.allowTermuxBridge) {
+      return false to "Bản Store không hỗ trợ Termux RUN_COMMAND."
+    }
+    VuzScriptManager.refreshBundledMetadata(context)
+    val (dispatched, msg) = launchTermuxCommand(
+      context = context,
+      executablePath = "/data/data/com.termux/files/usr/bin/bash",
+      arguments = arrayOf("-lc", "vuz --bot-version --json"),
+      background = true,
+    )
+    _execState.value = TermuxExecState(
+      running = dispatched,
+      channel = TermuxExecChannel.RUN_COMMAND_INTENT,
+      command = "vuz --bot-version --json",
+      statusMessage = msg,
+      stderr = if (dispatched) "" else msg,
+      exitCode = if (dispatched) null else 1,
+      updatedAtMs = System.currentTimeMillis(),
+    )
+    onAudit("vuzbot_probe", "dispatched=$dispatched", if (dispatched) "INFO" else "WARN")
+    return dispatched to msg
+  }
+
+  /**
+   * Installs or updates `/data/data/com.termux/files/usr/bin/vuzbot` via Termux RUN_COMMAND
+   * with two-stage SHA-256 verification.
+   */
+  fun dispatchVerifiedVuzBotUpdate(
+    context: Context,
+    onAudit: (target: String, details: String, severity: String) -> Unit = { _, _, _ -> },
+  ): Pair<Boolean, String> {
+    val botAsset = VuzScriptManager.loadAndVerifyBundledBotAsset(context).getOrElse { err ->
+      onAudit("vuzbot_update", "BLOCKED asset verification failed: ${err.message}", "ALERT")
+      return false to "Lỗi xác thực SHA-256 VuzBot trong app: ${err.message}"
+    }
+    return dispatchVerifiedStdinItems(
+      context = context,
+      items = listOf(botAsset),
+      commandLabel = "vuzbot-update v${botAsset.version}",
+      successLabel = "Đang cập nhật VuzBot v${botAsset.version} qua RUN_COMMAND (SHA-256: ${botAsset.sha256.take(12)}...)",
+      auditTarget = "vuzbot_update",
+      onAudit = onAudit,
+    )
+  }
+
+  /**
+   * Atomically updates `vuz`, `vuzbot`, and optional `py_tools` (`lt_ultra.py`, `net_probe.py`,
+   * `sys_watchdog.py`, `hash_vault.py`) via RUN_COMMAND after SHA-256 checks on every item.
+   */
+  fun dispatchVerifiedBundleUpdate(
+    context: Context,
+    includePyTools: Boolean = true,
+    onAudit: (target: String, details: String, severity: String) -> Unit = { _, _, _ -> },
+  ): Pair<Boolean, String> {
+    val vuzAsset = VuzScriptManager.loadAndVerifyBundledAsset(context).getOrElse { err ->
+      return false to "Lỗi xác thực SHA-256 vuz: ${err.message}"
+    }
+    val botAsset = VuzScriptManager.loadAndVerifyBundledBotAsset(context).getOrElse { err ->
+      return false to "Lỗi xác thực SHA-256 vuzbot: ${err.message}"
+    }
+    val items = mutableListOf(vuzAsset, botAsset)
+    if (includePyTools) {
+      val pyPairs = VuzScriptManager.loadAndVerifyBundledPyTools(context).getOrElse { err ->
+        return false to "Lỗi xác thực SHA-256 py_tools: ${err.message}"
+      }
+      items.addAll(pyPairs.map { it.second })
+    }
+    return dispatchVerifiedStdinItems(
+      context = context,
+      items = items,
+      commandLabel = "vuz-bundle-update (${items.size} files)",
+      successLabel = "Đang đồng bộ ${items.size} thành phần (vuz + VuzBot + Py Tools) qua SHA-256...",
+      auditTarget = "vuz_bundle_update",
+      onAudit = onAudit,
+    )
+  }
+
+  /**
+   * Pushes a bundled or custom `.py` tool to `~/.vuztool/py_tools/<filename>` with SHA-256 check.
+   */
+  fun dispatchVerifiedPyToolInstall(
+    context: Context,
+    filename: String,
+    scriptBytes: ByteArray,
+    expectedSha256: String,
+    version: String = "1.0.0",
+    onAudit: (target: String, details: String, severity: String) -> Unit = { _, _, _ -> },
+  ): Pair<Boolean, String> {
+    if (!CustomPyToolStore.isValidPyFilename(filename)) {
+      return false to "Tên file Python không hợp lệ: $filename"
+    }
+    val asset = BundledVuzAsset(
+      packageName = filename,
+      version = version,
+      sha256 = expectedSha256,
+      targetPath = "${VuzScriptManager.TARGET_PY_TOOLS_DIR}/$filename",
+      scriptBytes = scriptBytes,
+      executable = true,
+    )
+    return dispatchVerifiedStdinItems(
+      context = context,
+      items = listOf(asset),
+      commandLabel = "py-tool-install $filename",
+      successLabel = "Đang cài $filename sang Termux ~/.vuztool/py_tools/ (SHA-256: ${expectedSha256.take(12)}...)",
+      auditTarget = "py_tool_install",
+      onAudit = onAudit,
+    )
+  }
+
+  private fun dispatchVerifiedStdinItems(
+    context: Context,
+    items: List<BundledVuzAsset>,
+    commandLabel: String,
+    successLabel: String,
+    auditTarget: String,
+    onAudit: (target: String, details: String, severity: String) -> Unit,
+  ): Pair<Boolean, String> {
+    if (!com.example.security.DistributionPolicy.allowTermuxBridge) {
+      return false to "Bản Store không hỗ trợ cập nhật qua Termux RUN_COMMAND."
+    }
+    if (!isPackageInstalled(context.packageManager, "com.termux")) {
+      return false to "Termux (com.termux) chưa được cài đặt trên thiết bị."
+    }
+    val hasPermission = ContextCompat.checkSelfPermission(
+      context,
+      PERMISSION_TERMUX_RUN_COMMAND,
+    ) == PackageManager.PERMISSION_GRANTED
+    if (!hasPermission) {
+      return false to "Thiếu quyền com.termux.permission.RUN_COMMAND. Hãy cấp quyền trong Setup Center / Termux Doctor."
+    }
+
+    val stdinScript = VuzScriptManager.buildVerifiedMultiInstallerStdin(items).getOrElse { err ->
+      onAudit(auditTarget, "BLOCKED installer build failed: ${err.message}", "ALERT")
+      return false to "Không thể tạo trình cài đặt SHA-256: ${err.message}"
+    }
+
+    return runCatching {
+      val nonceBytes = ByteArray(16).also { rng.nextBytes(it) }
+      val nonce = nonceBytes.joinToString("") { "%02x".format(it) }
+      pendingNonces.add(nonce)
+
+      val intent = buildVerifiedVuzUpdateIntent(context, items.first(), stdinScript, nonce)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        try {
+          context.startForegroundService(intent)
+        } catch (_: Exception) {
+          context.startService(intent)
+        }
+      } else {
+        context.startService(intent)
+      }
+      _execState.value = TermuxExecState(
+        running = true,
+        channel = TermuxExecChannel.RUN_COMMAND_INTENT,
+        command = commandLabel,
+        statusMessage = successLabel,
+        updatedAtMs = System.currentTimeMillis(),
+      )
+      onAudit(auditTarget, "Dispatched $commandLabel", "INFO")
+      true to successLabel
+    }.getOrElse { err ->
+      onAudit(auditTarget, "Dispatch failed: ${err.message}", "WARN")
+      false to "Không gửi được lệnh cập nhật sang Termux (hãy bật allow-external-apps=true): ${err.message}"
+    }
   }
 
   /**

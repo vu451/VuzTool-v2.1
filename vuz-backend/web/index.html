@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Vuz Tool — Unified Ecosystem &amp; Direct APK Hub</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -14,8 +15,8 @@
       <span id="versionBadge" class="badge badge-ok">v1.1.1 ULTRA</span>
     </div>
     <nav class="nav">
-      <a class="nav-link" href="/portal">User Workspace</a>
-      <a class="nav-link btn-violet" href="/admin">Admin Center</a>
+      <a class="nav-link" href="/portal">User Portal</a>
+      <a class="nav-link btn-violet" href="/admin">Admin</a>
       <button id="btnReduceMotion" type="button" class="btn btn-sm">Motion: Full</button>
       <button id="btnTheme" type="button" class="btn btn-sm">Sáng</button>
     </nav>
@@ -29,7 +30,7 @@
 
     <section id="localUnlockCard" class="card banner-warn stack-sm hidden">
       <h2 class="section-title">Mở khóa Local Server (127.0.0.1)</h2>
-      <p class="muted small-text">vuz_server.py yêu cầu X-Vuz-Session-Token hiển thị trên terminal để tạo cookie phiên cục bộ an toàn.</p>
+      <p class="muted small-text">Nhập <code>X-Vuz-Session-Token</code> hiển thị trên terminal để mở phiên cục bộ.</p>
       <div class="row-wrap">
         <input id="inLocalToken" type="password" class="inline-input" autocomplete="off" placeholder="X-Vuz-Session-Token" />
         <button id="btnUnlockLocal" type="button" class="btn btn-primary">Mở khóa</button>
@@ -39,10 +40,33 @@
     <section class="card card-accent stack-sm">
       <div class="row-between">
         <div>
-          <h1 class="hero-title">Vuz Tool Unified Local Control &amp; APK Hub</h1>
-          <p class="muted small-text">Tách biệt hoàn toàn Không gian Người dùng &amp; Trung tâm Quản trị • Tối ưu cho điện thoại • 200+ ULTRA Modules • Ed25519 Offline Licensing</p>
+          <h1 class="hero-title">Vuz Tool Control &amp; APK Hub</h1>
+          <p class="muted small-text">Không gian người dùng &amp; quản trị tách biệt • Giao diện gọn cho điện thoại • 200+ công cụ Dev/Security.</p>
         </div>
-        <span id="catalogCountBadge" class="badge role-pill role-pill-user">200+ MODULES READY</span>
+        <span id="catalogCountBadge" class="badge role-pill role-pill-user">200+ MODULES</span>
+      </div>
+      <div class="quick-steps-grid" aria-label="Hướng dẫn nhanh 3 bước">
+        <div class="quick-step">
+          <span class="step-num">1</span>
+          <div>
+            <strong>Mở khóa phiên</strong>
+            <div class="muted small-text">Nếu chạy nội bộ, dán token từ Termux. Trên internet, bỏ qua bước này.</div>
+          </div>
+        </div>
+        <div class="quick-step">
+          <span class="step-num">2</span>
+          <div>
+            <strong>Chọn không gian</strong>
+            <div class="muted small-text">Vào <strong>User Portal</strong> để dùng công cụ web &amp; kiểm tra bảo mật, hoặc <strong>Admin</strong> để quản trị.</div>
+          </div>
+        </div>
+        <div class="quick-step">
+          <span class="step-num">3</span>
+          <div>
+            <strong>Tải &amp; đối chiếu APK</strong>
+            <div class="muted small-text">Kiểm tra mã SHA-256 bên dưới trước khi cài bản Release lên Android.</div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -50,82 +74,74 @@
       <article class="split-role-card split-role-card-user">
         <div class="stack-sm">
           <div class="row-between">
-            <h2 class="section-title">1. User Workspace (/portal)</h2>
+            <h2 class="section-title">User Workspace</h2>
             <span class="badge role-pill role-pill-user">NGƯỜI DÙNG</span>
           </div>
-          <p class="muted small-text">Không gian tác nghiệp hằng ngày cho thành viên trên điện thoại &amp; máy tính:</p>
+          <p class="muted small-text">Công cụ hằng ngày, kiểm tra bảo mật web và đồng bộ Termux:</p>
           <ul class="step-list small-text">
-            <li><strong>200+ ULTRA Lab Explorer</strong>: Lọc 10 nhóm A–J, chạy công cụ ngay hoặc sao chép lệnh Termux.</li>
-            <li><strong>Web Sec &amp; DNS Lookup</strong>: Kiểm tra HSTS/CSP/TLS, tra cứu DNS công khai chống SSRF.</li>
-            <li><strong>Dev Utilities Offline</strong>: JSON/XML, Base64, Regex, Timestamp, Password Entropy, JWT, SHA-256, QR SVG.</li>
-            <li><strong>Links, Watchtower &amp; Load Test</strong>: Quản lý link, RSS Watchtower, Load Test giới hạn + Termux Bridge.</li>
+            <li><strong>200+ ULTRA Lab</strong>: Lọc nhanh 10 nhóm, chạy hoặc chép lệnh Termux 1 chạm.</li>
+            <li><strong>Web Sec &amp; Recon</strong>: Quét Header/CSP, CORS reflection, OPTIONS, security.txt &amp; DNS/SPF.</li>
+            <li><strong>Dev &amp; Watchtower</strong>: JSON/JWT/SHA-256 offline, Managed Links &amp; RSS Watchtower.</li>
           </ul>
         </div>
-        <a href="/portal" class="btn btn-primary w-full">Mở User Workspace (/portal)</a>
+        <a href="/portal" class="btn btn-primary w-full">Mở User Portal (/portal)</a>
       </article>
 
       <article class="split-role-card split-role-card-admin">
         <div class="stack-sm">
           <div class="row-between">
-            <h2 class="section-title">2. Private Admin Center (/admin)</h2>
+            <h2 class="section-title">Private Admin Center</h2>
             <span class="badge role-pill role-pill-admin">QUẢN TRỊ VIÊN</span>
           </div>
-          <p class="muted small-text">Bảng điều khiển tách biệt dành riêng cho Admin &amp; Super Admin (2FA + RBAC):</p>
+          <p class="muted small-text">Điều khiển hệ thống an toàn với 2FA TOTP &amp; phân quyền RBAC:</p>
           <ul class="step-list small-text">
-            <li><strong>RBAC &amp; Duyệt Thanh toán</strong>: Cấp Delegated Admin, duyệt VietQR/Momo, cấp/reset 2-Device License.</li>
-            <li><strong>Remote Config &amp; OTA</strong>: Ký số Ed25519 cấu hình từ xa, Feature Flags Kill Switch, phát hành OTA v1.1.1.</li>
-            <li><strong>Server &amp; Port Diagnostics</strong>: Giám sát cổng 8787/5900/11434/20128, SQLite DB, nhật ký lỗi WARN/ALERT.</li>
-            <li><strong>Audit Chain &amp; Backup</strong>: Kiểm tra toàn vẹn Hash Chain, khôi phục JSON &amp; xuất Security Report.</li>
+            <li><strong>RBAC &amp; License</strong>: Duyệt VietQR, cấp mã 2 thiết bị &amp; quản lý Delegated Admin.</li>
+            <li><strong>Remote Config &amp; OTA</strong>: Ký số Ed25519 cấu hình, Kill Switch &amp; phát hành bản v1.1.1.</li>
+            <li><strong>Diagnostics &amp; Backup</strong>: Theo dõi cổng dịch vụ, Hash Chain &amp; sao lưu/khôi phục JSON.</li>
           </ul>
         </div>
-        <a href="/admin" class="btn btn-violet w-full">Mở Private Admin (/admin)</a>
+        <a href="/admin" class="btn btn-violet w-full">Mở Admin Center (/admin)</a>
       </article>
     </section>
 
     <section class="kpi-grid" id="healthCards">
       <div class="card">
-        <div class="muted small-text">Server Status</div>
+        <div class="muted small-text">Trạng thái Server</div>
         <div class="stat-num" id="stStatus">...</div>
         <div class="mono muted small-text" id="stUptime">Checking /api/health</div>
       </div>
       <div class="card">
-        <div class="muted small-text">Ed25519 License Key</div>
+        <div class="muted small-text">Khóa Ed25519</div>
         <span class="badge badge-ok">ACTIVE</span>
         <div class="mono small-text" id="stPubKey">...</div>
       </div>
       <div class="card">
-        <div class="muted small-text">Registered Accounts</div>
+        <div class="muted small-text">Tài khoản</div>
         <div class="stat-num" id="stUsers">0</div>
         <div class="muted small-text" id="stSa">Super Admin check...</div>
       </div>
     </section>
 
     <section class="card stack-sm">
-      <h2 class="section-title">Tải Vz Tool Chính Thức (Single Verified Release)</h2>
-      <p class="muted small-text">Chỉ hiển thị bản Release có chữ ký chính thức. Luôn đối chiếu mã băm SHA-256 và dấu vân tay chứng chỉ trước khi cài đặt.</p>
+      <h2 class="section-title">Tải Vz Tool Chính Thức (Verified APK)</h2>
+      <p class="muted small-text">Luôn đối chiếu mã SHA-256 và vân tay chứng chỉ trước khi cài đặt trên Android.</p>
       <div id="otaPrimaryCard" class="stack-sm"></div>
       <div id="otaOtherChannels" class="muted small-text"></div>
-    </section>
-
-    <section class="grid">
-      <div class="card stack-sm">
-        <h3 class="section-title">Hướng dẫn Cài đặt từ Nguồn không xác định</h3>
-        <ol class="step-list small-text">
-          <li>Nhấn nút tải duy nhất phía trên để lấy bản <strong>Release chính thức</strong>.</li>
-          <li>Kiểm tra toàn vẹn SHA-256 khớp với giá trị công bố hoặc dùng tính năng <em>Kiểm tra APK</em> ngay trong Vz Tool.</li>
-          <li>Mở tệp APK → Android yêu cầu bật <strong>Cài đặt ứng dụng không xác định</strong> cho trình duyệt hoặc Trình quản lý tệp → Nhấn Cài đặt.</li>
-          <li>Nếu nâng cấp từ bản thử nghiệm cũ khác chữ ký, hãy sao lưu mã hóa trong Hồ sơ trước khi gỡ bản cũ.</li>
-        </ol>
-      </div>
-      <div class="card stack-sm">
-        <h3 class="section-title">Lệnh Kiểm tra SHA-256 trước khi cài</h3>
-        <pre id="shaCmdPreview" class="pre-box mono small-text"># Linux / Termux / macOS:
+      <details class="card-details">
+        <summary>Hướng dẫn cài đặt &amp; Lệnh kiểm tra SHA-256</summary>
+        <div class="stack-sm">
+          <ol class="step-list small-text">
+            <li>Tải bản <strong>Release chính thức</strong> phía trên và kiểm tra SHA-256 khớp với giá trị công bố.</li>
+            <li>Mở tệp APK → bật <strong>Cài đặt ứng dụng không xác định</strong> cho trình duyệt → nhấn Cài đặt.</li>
+            <li>Nếu Play Protect hỏi xác nhận bản ngoài CH Play: chọn <em>Chi tiết khác</em> → <em>Vẫn cài đặt</em>.</li>
+          </ol>
+          <pre id="shaCmdPreview" class="pre-box mono small-text"># Linux / Termux / macOS:
 sha256sum app-universal-release.apk
-shasum -a 256 app-universal-release.apk
 
 # Windows PowerShell:
 Get-FileHash .\app-universal-release.apk -Algorithm SHA256</pre>
-      </div>
+        </div>
+      </details>
     </section>
   </main>
 

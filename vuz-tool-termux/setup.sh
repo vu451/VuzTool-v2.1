@@ -20,6 +20,12 @@ chmod +x "$BIN_DIR/vuz-kit"
 cp "$SCRIPT_DIR/vuz_termux/vx.sh" "$BIN_DIR/vx"
 chmod +x "$BIN_DIR/vx"
 
+cat > "$BIN_DIR/vuzbot" <<EOF
+#!/usr/bin/env bash
+PYTHONPATH="$SCRIPT_DIR:\${PYTHONPATH:-}" exec python3 -m vuz_termux.vuzbot "\$@"
+EOF
+chmod +x "$BIN_DIR/vuzbot"
+
 mkdir -p "$HOME/.ai-kit" "$HOME/.ai-kit/exports" "$HOME/.config/opencode" "$HOME/Desktop"
 cat > "$HOME/.ai-kit/kit.sh" <<'VUZ_SH_EOF'
 # VUZ AI KIT PRO v3.1 - Thin Shell Shim (zero hardcoded secrets; uses ROUTER_KEY env or 9Router detect)
@@ -145,5 +151,5 @@ fi
 
 VUZ_VER="$(grep -E '^VUZ_VERSION_NAME=' "$SCRIPT_DIR/../gradle.properties" 2>/dev/null | head -n1 | cut -d= -f2 | tr -d '\r ' || true)"
 VUZ_VER="${VUZ_VER:-1.1.1}"
-echo "[Vuz Tool Termux v${VUZ_VER} / AI Kit Pro v${VUZ_VER}] Installed launchers: $BIN_DIR/vuz, $BIN_DIR/vuz-kit, $BIN_DIR/vx"
+echo "[Vuz Tool Termux v${VUZ_VER} / AI Kit Pro v${VUZ_VER}] Installed launchers: $BIN_DIR/vuz, $BIN_DIR/vuz-kit, $BIN_DIR/vx, $BIN_DIR/vuzbot"
 echo "Load AI Kit shell shim via: source \"$HOME/.ai-kit/kit.sh\" && ai"

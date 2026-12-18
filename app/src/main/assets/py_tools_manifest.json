@@ -1,0 +1,49 @@
+{
+  "version": "1.0.0",
+  "tools": [
+    {
+      "id": "lt_ultra",
+      "name": "LoadTest Ultra",
+      "filename": "lt_ultra.py",
+      "version": "4.0.0",
+      "sha256": "3824007f76aa062760b36a311dea5627bf772b911e090a88c23f99caab93ddab",
+      "target_path": "$HOME/.vuztool/py_tools/lt_ultra.py",
+      "summary_vi": "Load test HTTP 6 chế độ (Constant, Ramp, Step, Spike, Wave, Burst), Circuit Breaker & báo cáo JSON/CSV/HTML",
+      "summary_en": "6-pattern HTTP load tester with Circuit Breaker, Pre-Flight DNS/SSL & JSON/CSV/HTML reports",
+      "sample_args": "--url https://httpbin.org/get -w 5 -d 10 --headless --json"
+    },
+    {
+      "id": "net_probe",
+      "name": "Vuz NetProbe",
+      "filename": "net_probe.py",
+      "version": "1.0.0",
+      "sha256": "e522e0894bf61f8d9a8cf04c9dbf2d9eaa0076243124418097a4df89f6782508",
+      "target_path": "$HOME/.vuztool/py_tools/net_probe.py",
+      "summary_vi": "Kiểm tra DNS, quét cổng TCP, chứng chỉ TLS & HTTP TTFB bằng thư viện chuẩn Python",
+      "summary_en": "Pure-stdlib DNS, TCP port scanner, TLS certificate & HTTP TTFB probe",
+      "sample_args": "--host cloudflare.com --json"
+    },
+    {
+      "id": "sys_watchdog",
+      "name": "Vuz SysWatchdog",
+      "filename": "sys_watchdog.py",
+      "version": "1.0.0",
+      "sha256": "47528d2279dfdf0ec94370c3eee1810bd681512051bb1d668282e58f068b366b",
+      "target_path": "$HOME/.vuztool/py_tools/sys_watchdog.py",
+      "summary_vi": "Giám sát CPU, RAM, Disk & cảnh báo ngưỡng hệ thống Termux/Android",
+      "summary_en": "Lightweight CPU, RAM & Disk health watchdog with threshold alerts",
+      "sample_args": "--warn-ram 85 --json"
+    },
+    {
+      "id": "hash_vault",
+      "name": "Vuz HashVault",
+      "filename": "hash_vault.py",
+      "version": "1.0.0",
+      "sha256": "0af9aaa9d48912fc40aa8eb0737c7be8e59c8135ad0aa114c03688e8e1ad71c5",
+      "target_path": "$HOME/.vuztool/py_tools/hash_vault.py",
+      "summary_vi": "Tính SHA-256 kiểm tra toàn vẹn & tìm file trùng lặp trong thư mục",
+      "summary_en": "SHA-256 file integrity & duplicate file detector",
+      "sample_args": "--path ~/.vuztool --json"
+    }
+  ]
+}
