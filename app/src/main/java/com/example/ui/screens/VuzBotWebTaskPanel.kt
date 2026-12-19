@@ -57,6 +57,7 @@ fun VuzBotWebTaskPanel(
   var parsedPlan by remember { mutableStateOf<WebTaskIntentPlan?>(null) }
   var taskResult by remember { mutableStateOf<WebTaskResult?>(null) }
   var statusNote by remember { mutableStateOf<String?>(null) }
+  var showBrowserBotDialog by remember { mutableStateOf(false) }
 
   fun inspectAndPlan(targetUrl: String, desc: String) {
     val cleanUrl = targetUrl.trim()
@@ -204,6 +205,27 @@ fun VuzBotWebTaskPanel(
       }
     }
 
+    Spacer(Modifier.height(6.dp))
+    OutlinedButton(
+      onClick = {
+        parsedPlan = VuzBotWebTaskEngine.parseTaskDescription(taskDescInput, null)
+        showBrowserBotDialog = true
+      },
+      enabled = !busy && urlInput.isNotBlank(),
+      modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("webtask_open_browser_bot_btn"),
+    ) {
+      Icon(Icons.Filled.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+      Spacer(Modifier.width(6.dp))
+      Text(
+        VuzStrings.t(
+          language,
+          "Mở Bot Trình duyệt (JS / Google Apps Script)",
+          "Open Live Browser Bot (JS / Apps Script)",
+        ),
+        maxLines = 1,
+      )
+    }
+
     statusNote?.let { msg ->
       Spacer(Modifier.height(6.dp))
       Text(msg, style = MaterialTheme.typography.labelSmall, color = AmberWarning)
@@ -266,25 +288,45 @@ fun VuzBotWebTaskPanel(
                       color = AmberWarning,
                     )
                   }
-                  if (insp.likelyRequiresJs) {
+                  if (insp.isGoogleAppsScript) {
                     Text(
-                      VuzStrings.t(language, "⚠ Trang dùng JavaScript động (SPA), có thể cần mở trình duyệt.", "⚠ JS-rendered page detected; browser fallback may be required."),
+                      VuzStrings.t(
+                        language,
+                        "⚡ Phát hiện Google Apps Script: trang tải form bằng JS/iframe sandbox nên Quét tĩnh thấy 0 form. Hãy bấm 'Mở Bot Trình duyệt' ngay bên dưới!",
+                        "⚡ Google Apps Script detected: form renders via JS/iframe sandbox so static scan finds 0 forms. Tap 'Open Live Browser Bot' below!",
+                      ),
+                      style = MaterialTheme.typography.labelSmall,
+                      color = NeonCyan,
+                    )
+                  } else if (insp.likelyRequiresJs) {
+                    Text(
+                      VuzStrings.t(language, "⚠ Trang dùng JavaScript động (SPA), hãy mở Bot Trình duyệt để tự điền & lấy kết quả.", "⚠ JS-rendered page detected; use Live Browser Bot to auto-fill & extract."),
                       style = MaterialTheme.typography.labelSmall,
                       color = AmberWarning,
                     )
                   }
-                  TextButton(
-                    onClick = {
-                      runCatching {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(insp.finalUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        context.startActivity(intent)
-                      }
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                  ) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(VuzStrings.t(language, "Mở trên trình duyệt", "Open in Browser"))
+                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                      onClick = { showBrowserBotDialog = true },
+                      modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                      Icon(Icons.Filled.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                      Spacer(Modifier.width(4.dp))
+                      Text(VuzStrings.t(language, "Bot Trình duyệt", "Browser Bot"))
+                    }
+                    TextButton(
+                      onClick = {
+                        runCatching {
+                          val intent = Intent(Intent.ACTION_VIEW, Uri.parse(insp.finalUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          context.startActivity(intent)
+                        }
+                      },
+                      modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                      Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                      Spacer(Modifier.width(4.dp))
+                      Text(VuzStrings.t(language, "Trình duyệt ngoài", "External"))
+                    }
                   }
                 }
               }
@@ -299,12 +341,20 @@ fun VuzBotWebTaskPanel(
               Text(
                 VuzStrings.t(
                   language,
-                  "Trang không có thẻ <form> tĩnh. Nhấn 'Đọc nhanh' để bot trích nội dung trực tiếp.",
-                  "No static HTML <form> found. Tap 'Quick Read' to extract text directly.",
+                  "Trang không có thẻ <form> tĩnh. Nhấn 'Dùng Bot Trình duyệt (JS)' để tự điền & lấy kết quả, hoặc 'Đọc nhanh' nếu là trang văn bản.",
+                  "No static HTML <form> found. Use 'Live Browser Bot (JS)' to auto-fill & extract, or 'Quick Read' for plain text.",
                 ),
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
               )
+              Button(
+                onClick = { showBrowserBotDialog = true },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("webtask_preview_browser_bot_btn"),
+              ) {
+                Icon(Icons.Filled.SmartToy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(VuzStrings.t(language, "Dùng Bot Trình duyệt (Tự điền JS)", "Use Live Browser Bot (JS Auto-Fill)"))
+              }
             } else {
               Text(
                 "Action: ${activeForm.method} ${activeForm.actionUrl}" +
@@ -432,6 +482,24 @@ fun VuzBotWebTaskPanel(
             }
           }
 
+          if (res.tableRows.isEmpty() && res.matchedLines.size <= 2 && urlInput.isNotBlank()) {
+            FilledTonalButton(
+              onClick = { showBrowserBotDialog = true },
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("webtask_result_retry_browser_btn"),
+            ) {
+              Icon(Icons.Filled.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(
+                VuzStrings.t(
+                  language,
+                  "Kết quả quá ngắn (trang JS)? Mở Bot Trình duyệt",
+                  "Result too short (JS page)? Open Browser Bot",
+                ),
+                maxLines = 1,
+              )
+            }
+          }
+
           Text(
             VuzStrings.t(
               language,
@@ -444,5 +512,34 @@ fun VuzBotWebTaskPanel(
         }
       }
     }
+  }
+
+  if (showBrowserBotDialog && urlInput.isNotBlank()) {
+    val activePlan = parsedPlan ?: VuzBotWebTaskEngine.parseTaskDescription(taskDescInput, null)
+    val browserUrl = inspection?.takeIf { it.ok }?.finalUrl?.ifBlank { urlInput.trim() } ?: urlInput.trim()
+    val isGas = inspection?.isGoogleAppsScript == true || VuzBotWebTaskEngine.detectGoogleAppsScript(browserUrl, "")
+    VuzBotBrowserTaskDialog(
+      language = language,
+      targetUrl = browserUrl,
+      lookupValue = activePlan.primaryLookupValue,
+      hintKeys = activePlan.fieldValues.keys.toList(),
+      extractKeywords = activePlan.extractKeywords,
+      isGoogleAppsScript = isGas,
+      onDismiss = { showBrowserBotDialog = false },
+      onResultExtracted = { extracted ->
+        showBrowserBotDialog = false
+        taskResult = extracted
+        statusNote = VuzStrings.t(
+          language,
+          "Đã lấy kết quả từ Bot Trình duyệt (${extracted.matchedLines.size} dòng).",
+          "Extracted result from Live Browser Bot (${extracted.matchedLines.size} lines).",
+        )
+        onAuditAction(
+          "vuzbot_webtask_browser_extract",
+          "url=${browserUrl.take(80)} ok=${extracted.ok} rows=${extracted.tableRows.size}",
+          if (extracted.ok) "INFO" else "WARN",
+        )
+      },
+    )
   }
 }

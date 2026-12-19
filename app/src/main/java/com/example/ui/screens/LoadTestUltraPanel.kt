@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -37,7 +38,6 @@ import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonBadge
 import com.example.ui.theme.*
 import kotlinx.coroutines.launch
-import java.net.URI
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
@@ -89,37 +89,73 @@ fun LoadTestUltraPanel(
     }
   }
 
+  val liveTargetHost = remember(urlInput) { LoadTestUltraEngine.extractHost(urlInput) }
+  val liveAllowlistSet = remember(allowlistInput) {
+    allowlistInput.split(",").map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+  }
+  val hostNeedsAllowlist = liveTargetHost.isNotBlank() && liveTargetHost !in liveAllowlistSet
+
   fun applyPreset(url: String, method: UltraHttpMethod, pattern: UltraLoadPattern, workers: Float, dur: Float) {
     urlInput = url
-    val host = runCatching { URI(url).host.orEmpty() }.getOrDefault("")
-    if (host.isNotBlank()) allowlistInput = "$host, 127.0.0.1, localhost"
+    val host = LoadTestUltraEngine.extractHost(url)
+    if (host.isNotBlank()) {
+      val current = allowlistInput.split(",").map { it.trim() }.filter { it.isNotBlank() }
+      allowlistInput = (listOf(host, "127.0.0.1", "localhost") + current).distinctBy { it.lowercase() }.joinToString(", ")
+    }
     selectedMethod = method
     selectedPattern = pattern
     workersFloat = workers
     durationFloat = dur
+    engine.clearValidationError()
   }
 
-  fun buildConfig(): UltraLoadConfig {
+  fun buildConfig(
+    allowlistOverride: String = allowlistInput,
+    ownerOverride: Boolean = ownerConfirmed,
+  ): UltraLoadConfig {
     val hdrMap = headersInput.lines().mapNotNull { ln ->
       val idx = ln.indexOf(':')
       if (idx > 0) ln.substring(0, idx).trim() to ln.substring(idx + 1).trim() else null
     }.toMap()
-    val allow = allowlistInput.split(",").map { it.trim() }.filter { it.isNotBlank() }
+    val allow = allowlistOverride.split(",").map { it.trim() }.filter { it.isNotBlank() }
     return UltraLoadConfig(
-      targetUrl = urlInput.trim(),
+      targetUrl = LoadTestUltraEngine.normalizeUrl(urlInput),
       authorizedHostAllowlist = allow,
-      ownerAuthorizationConfirmed = ownerConfirmed,
+      ownerAuthorizationConfirmed = ownerOverride,
       method = selectedMethod,
       pattern = selectedPattern,
       workers = workersFloat.roundToInt().coerceIn(1, UltraLoadConfig.MAX_WORKERS),
       durationSeconds = durationFloat.roundToInt().coerceIn(1, UltraLoadConfig.MAX_DURATION_SEC),
-      rateLimitRps = rateLimitInput.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+      rateLimitRps = rateLimitInput.replace(',', '.').toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
       retries = retriesFloat.roundToInt().coerceIn(0, 3),
       autoThrottle = autoThrottle,
       circuitBreakerEnabled = circuitBreaker,
       headers = hdrMap,
       jsonBody = jsonBodyInput.trim(),
     )
+  }
+
+  fun startUltraTest(addHost: String? = null, confirmOwner: Boolean = false) {
+    var nextAllow = allowlistInput
+    if (!addHost.isNullOrBlank()) {
+      val current = allowlistInput.split(",").map { it.trim() }.filter { it.isNotBlank() }
+      if (current.none { it.equals(addHost, ignoreCase = true) }) {
+        nextAllow = (current + addHost).joinToString(", ")
+        allowlistInput = nextAllow
+      }
+    }
+    val nextOwner = ownerConfirmed || confirmOwner
+    if (confirmOwner) ownerConfirmed = true
+    val sig = AtomicBoolean(false)
+    activeStopSignal = sig
+    testRunning = true
+    exportMessage = null
+    engine.clearValidationError()
+    scope.launch {
+      engine.run(buildConfig(allowlistOverride = nextAllow, ownerOverride = nextOwner), stopSignal = sig)
+      testRunning = false
+      activeStopSignal = null
+    }
   }
 
   fun shareOrCopy(title: String, content: String) {
@@ -238,7 +274,10 @@ fun LoadTestUltraPanel(
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
       value = urlInput,
-      onValueChange = { urlInput = it },
+      onValueChange = {
+        urlInput = it
+        engine.clearValidationError()
+      },
       label = { Text(VuzStrings.t(language, "URL mục tiêu (HTTPS hoặc localhost)", "Target URL (HTTPS or localhost)")) },
       singleLine = true,
       modifier = Modifier.fillMaxWidth().testTag("loadtest_ultra_url_input"),
@@ -246,16 +285,31 @@ fun LoadTestUltraPanel(
     Spacer(Modifier.height(6.dp))
     OutlinedTextField(
       value = allowlistInput,
-      onValueChange = { allowlistInput = it },
+      onValueChange = {
+        allowlistInput = it
+        engine.clearValidationError()
+      },
       label = { Text(VuzStrings.t(language, "Host được ủy quyền (cách bởi dấu phẩy)", "Authorized Host Allowlist (comma-separated)")) },
       singleLine = true,
       modifier = Modifier.fillMaxWidth().testTag("loadtest_ultra_allowlist_input"),
     )
     Spacer(Modifier.height(4.dp))
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier
+        .fillMaxWidth()
+        .heightIn(min = 48.dp)
+        .clickable {
+          ownerConfirmed = !ownerConfirmed
+          engine.clearValidationError()
+        },
+    ) {
       Checkbox(
         checked = ownerConfirmed,
-        onCheckedChange = { ownerConfirmed = it },
+        onCheckedChange = {
+          ownerConfirmed = it
+          engine.clearValidationError()
+        },
         modifier = Modifier.testTag("loadtest_ultra_owner_check"),
       )
       Text(
@@ -358,6 +412,54 @@ fun LoadTestUltraPanel(
       Spacer(Modifier.height(6.dp))
     }
 
+    // Inline readiness hint directly above action buttons so users immediately know what's needed
+    if (hostNeedsAllowlist || !ownerConfirmed) {
+      Surface(
+        color = AmberWarning.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(Icons.Filled.Info, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(16.dp))
+          Text(
+            when {
+              hostNeedsAllowlist -> VuzStrings.t(
+                language,
+                "'$liveTargetHost' chưa có trong Allowlist.",
+                "'$liveTargetHost' is not in the Allowlist yet.",
+              )
+              else -> VuzStrings.t(
+                language,
+                "Chạm checkbox xác nhận quyền sở hữu ở trên để chạy.",
+                "Check owner confirmation above to run.",
+              )
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = AmberWarning,
+            modifier = Modifier.weight(1f),
+          )
+          if (hostNeedsAllowlist) {
+            TextButton(
+              onClick = {
+                val current = allowlistInput.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                allowlistInput = (current + liveTargetHost).distinctBy { it.lowercase() }.joinToString(", ")
+                ownerConfirmed = true
+                engine.clearValidationError()
+              },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("loadtest_ultra_quick_allow_btn"),
+            ) {
+              Text(VuzStrings.t(language, "Cho phép", "Allow"), maxLines = 1)
+            }
+          }
+        }
+      }
+      Spacer(Modifier.height(6.dp))
+    }
+
     // Action Buttons
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
       OutlinedButton(
@@ -379,17 +481,7 @@ fun LoadTestUltraPanel(
         )
       }
       Button(
-        onClick = {
-          val sig = AtomicBoolean(false)
-          activeStopSignal = sig
-          testRunning = true
-          exportMessage = null
-          scope.launch {
-            engine.run(buildConfig(), stopSignal = sig)
-            testRunning = false
-            activeStopSignal = null
-          }
-        },
+        onClick = { startUltraTest() },
         enabled = !testRunning,
         modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("loadtest_ultra_start_btn"),
       ) {
@@ -400,6 +492,8 @@ fun LoadTestUltraPanel(
     }
     if (testRunning) {
       Spacer(Modifier.height(6.dp))
+      LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = NeonCyan)
+      Spacer(Modifier.height(6.dp))
       Button(
         onClick = { activeStopSignal?.set(true) },
         colors = ButtonDefaults.buttonColors(containerColor = RoseDanger),
@@ -408,6 +502,55 @@ fun LoadTestUltraPanel(
         Icon(Icons.Filled.Stop, contentDescription = null)
         Spacer(Modifier.width(6.dp))
         Text("EMERGENCY STOP", fontWeight = FontWeight.Bold)
+      }
+    }
+
+    // Immediate inline validation error card right beneath action buttons (never hidden below the fold!)
+    snapshot.validationError?.let { err ->
+      Spacer(Modifier.height(8.dp))
+      val blockedHost = remember(err, urlInput) {
+        if (err.contains("Allowlist", ignoreCase = true)) {
+          LoadTestUltraEngine.extractHost(urlInput)
+        } else ""
+      }
+      val needsOwnerConfirm = err.contains("xác nhận quyền sở hữu", ignoreCase = true)
+      Surface(
+        color = RoseDanger.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, RoseDanger.copy(alpha = 0.55f)),
+        modifier = Modifier.fillMaxWidth().testTag("loadtest_ultra_validation_error"),
+      ) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(err, style = MaterialTheme.typography.bodySmall, color = RoseDanger)
+          if (blockedHost.isNotBlank()) {
+            Text(
+              VuzStrings.t(
+                language,
+                "Bảo vệ an toàn: app chỉ gửi tải tới tên miền bạn tự cho phép. Chỉ thêm nếu bạn là chủ sở hữu hoặc được ủy quyền.",
+                "Safety guard: only hosts you explicitly allow can be tested. Add it only if you own or have permission.",
+              ),
+              style = MaterialTheme.typography.labelSmall,
+              color = TextSecondary,
+            )
+            FilledTonalButton(
+              onClick = { startUltraTest(addHost = blockedHost, confirmOwner = true) },
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("loadtest_ultra_add_allowlist_btn"),
+            ) {
+              Icon(Icons.Filled.AddModerator, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(VuzStrings.t(language, "Thêm '$blockedHost' & Chạy ngay", "Allow '$blockedHost' & Run"), maxLines = 1)
+            }
+          } else if (needsOwnerConfirm) {
+            FilledTonalButton(
+              onClick = { startUltraTest(addHost = liveTargetHost.takeIf { hostNeedsAllowlist }, confirmOwner = true) },
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("loadtest_ultra_confirm_and_run_btn"),
+            ) {
+              Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(VuzStrings.t(language, "Xác nhận quyền sở hữu & Chạy", "Confirm Owner & Run"), maxLines = 1)
+            }
+          }
+        }
       }
     }
 
@@ -530,7 +673,7 @@ fun LoadTestUltraPanel(
             )
           }
           Text(
-            "HTTP HEAD: ${pf.httpStatusCode} (${pf.ttfbMs} ms) ${pf.serverHeader} ${pf.httpError}".trim(),
+            "HTTP Probe: ${pf.httpStatusCode} (${pf.ttfbMs} ms) ${pf.serverHeader} ${pf.httpError}".trim(),
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
           )
@@ -538,57 +681,10 @@ fun LoadTestUltraPanel(
       }
     }
 
-    // Live Metrics & Charts
-    if (snapshot.phase != UltraTestPhase.IDLE) {
+    // Live Metrics & Charts (validation errors are shown right below the Run button above)
+    if (snapshot.phase != UltraTestPhase.IDLE && snapshot.validationError == null) {
       Spacer(Modifier.height(10.dp))
-      snapshot.validationError?.let { err ->
-        val blockedHost = remember(err, urlInput) {
-          if (err.contains("Allowlist", ignoreCase = true)) {
-            runCatching { URI(urlInput.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
-          } else ""
-        }
-        Surface(
-          color = RoseDanger.copy(alpha = 0.12f),
-          shape = RoundedCornerShape(10.dp),
-          border = BorderStroke(1.dp, RoseDanger.copy(alpha = 0.5f)),
-          modifier = Modifier.fillMaxWidth().testTag("loadtest_ultra_validation_error"),
-        ) {
-          Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(err, style = MaterialTheme.typography.bodySmall, color = RoseDanger)
-            if (blockedHost.isNotBlank()) {
-              Text(
-                VuzStrings.t(
-                  language,
-                  "Bảo vệ an toàn: app chỉ gửi tải tới tên miền bạn tự cho phép. Chỉ thêm nếu bạn là chủ sở hữu hoặc được ủy quyền.",
-                  "Safety guard: only hosts you explicitly allow can be tested. Add it only if you own or have permission.",
-                ),
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-              )
-              FilledTonalButton(
-                onClick = {
-                  val current = allowlistInput.split(",").map { it.trim() }.filter { it.isNotBlank() }
-                  if (current.none { it.equals(blockedHost, true) }) {
-                    allowlistInput = (current + blockedHost).joinToString(", ")
-                  }
-                  ownerConfirmed = true
-                  exportMessage = VuzStrings.t(
-                    language,
-                    "Đã thêm '$blockedHost' vào Authorized Host Allowlist. Nhấn Chạy Ultra để thử lại.",
-                    "Added '$blockedHost' to Authorized Host Allowlist. Tap Run Ultra to retry.",
-                  )
-                },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("loadtest_ultra_add_allowlist_btn"),
-              ) {
-                Icon(Icons.Filled.AddModerator, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(VuzStrings.t(language, "Thêm '$blockedHost' vào Allowlist", "Add '$blockedHost' to Allowlist"), maxLines = 1)
-              }
-            }
-          }
-        }
-      }
-      if (snapshot.validationError == null) {
+      run {
         val phaseLabel = if (language == AppLanguage.VI) snapshot.phase.labelVi else snapshot.phase.labelEn
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
           NeonBadge(phaseLabel, if (snapshot.phase == UltraTestPhase.RUNNING) NeonCyan else EmeraldSuccess)

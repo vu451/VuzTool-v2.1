@@ -47,6 +47,7 @@ data class WebTaskInspection(
   val hasCaptcha: Boolean = false,
   val hasPasswordField: Boolean = false,
   val likelyRequiresJs: Boolean = false,
+  val isGoogleAppsScript: Boolean = false,
   val previewText: String = "",
   val error: String? = null,
 )
@@ -55,7 +56,9 @@ data class WebTaskIntentPlan(
   val summary: String,
   val fieldValues: Map<String, String>,
   val extractKeywords: List<String>,
-)
+) {
+  val primaryLookupValue: String get() = fieldValues.values.firstOrNull { it.isNotBlank() }.orEmpty()
+}
 
 data class WebTaskResult(
   val ok: Boolean,
@@ -440,10 +443,19 @@ class VuzBotWebTaskEngine(
       val hasCaptcha = detectCaptcha(html)
       val hasPassword = forms.any { f -> f.fields.any { it.type == "password" } }
       val plain = htmlToLines(html).take(8).joinToString("\n")
-      val likelyJs = forms.isEmpty() && (
+      val isGas = detectGoogleAppsScript(finalUrl, html) || detectGoogleAppsScript(requestedUrl, html)
+      val hasSpaMarkers =
         html.contains("id=\"root\"", true) ||
           html.contains("id=\"app\"", true) ||
-          html.contains("__NEXT_DATA__", true)
+          html.contains("id=\"__next\"", true) ||
+          html.contains("__NEXT_DATA__", true) ||
+          html.contains("__NUXT__", true) ||
+          html.contains("data-reactroot", true) ||
+          html.contains("ng-version", true) ||
+          html.contains("<iframe", true)
+      val scriptCount = Regex("(?is)<script\\b").findAll(html).count()
+      val likelyJs = forms.isEmpty() && (
+        isGas || hasSpaMarkers || (plain.length < 180 && scriptCount >= 2)
         )
 
       return WebTaskInspection(
@@ -455,6 +467,7 @@ class VuzBotWebTaskEngine(
         hasCaptcha = hasCaptcha,
         hasPasswordField = hasPassword,
         likelyRequiresJs = likelyJs,
+        isGoogleAppsScript = isGas,
         previewText = plain,
       )
     }
@@ -566,6 +579,61 @@ class VuzBotWebTaskEngine(
       }
 
       val allLines = htmlToLines(html)
+      val titleSafe = title.ifBlank { finalUrl }
+      return buildResultFromLines(
+        ok = statusCode in 200..399,
+        statusCode = statusCode,
+        finalUrl = finalUrl,
+        pageTitle = titleSafe,
+        allLines = allLines,
+        tableRows = tableRows,
+        extractKeywords = extractKeywords,
+        elapsedMs = elapsedMs,
+        initialWarnings = warnings,
+      )
+    }
+
+    /**
+     * Converts plain text (e.g., extracted from live WebView DOM or pasted from a sandboxed
+     * Google Apps Script iframe) into a structured [WebTaskResult] with Prompt-Injection scanning.
+     */
+    fun extractResultFromPlainText(
+      rawText: String,
+      finalUrl: String,
+      pageTitle: String,
+      extractKeywords: List<String>,
+      elapsedMs: Long,
+      tableRows: List<List<String>> = emptyList(),
+      warnings: List<String> = emptyList(),
+    ): WebTaskResult {
+      val allLines = rawText.lines()
+        .map { it.replace(WS_REGEX, " ").trim() }
+        .filter { it.length >= 2 }
+        .distinct()
+      return buildResultFromLines(
+        ok = allLines.isNotEmpty() || tableRows.isNotEmpty(),
+        statusCode = 200,
+        finalUrl = finalUrl,
+        pageTitle = pageTitle.ifBlank { finalUrl },
+        allLines = allLines,
+        tableRows = tableRows,
+        extractKeywords = extractKeywords,
+        elapsedMs = elapsedMs,
+        initialWarnings = warnings,
+      )
+    }
+
+    private fun buildResultFromLines(
+      ok: Boolean,
+      statusCode: Int,
+      finalUrl: String,
+      pageTitle: String,
+      allLines: List<String>,
+      tableRows: List<List<String>>,
+      extractKeywords: List<String>,
+      elapsedMs: Long,
+      initialWarnings: List<String>,
+    ): WebTaskResult {
       val kwLower = extractKeywords.map { it.trim().lowercase() }.filter { it.isNotBlank() }
       val matched = if (kwLower.isNotEmpty()) {
         allLines.filter { ln ->
@@ -576,32 +644,252 @@ class VuzBotWebTaskEngine(
         emptyList()
       }
 
-      val displayLines = if (matched.isNotEmpty()) matched.take(20) else allLines.take(15)
+      val warnings = initialWarnings.toMutableList()
+      val scanSample = allLines.take(40).joinToString("\n")
+      if (scanSample.isNotBlank()) {
+        val scan = VuzBotV2Engine.scanPromptInjection(scanSample)
+        if (scan.signals.isNotEmpty()) {
+          warnings += "Lá chắn Prompt-Injection (${scan.level}, điểm ${scan.score}): phát hiện ${scan.signals.joinToString(", ")}."
+        }
+      }
+
+      val displayLines = if (matched.isNotEmpty()) matched.take(24) else allLines.take(18)
       val summary = buildString {
         if (tableRows.isNotEmpty()) {
           appendLine("Bảng kết quả (${tableRows.size} dòng):")
-          tableRows.take(12).forEach { row -> appendLine("• " + row.joinToString(" | ")) }
+          tableRows.take(16).forEach { row -> appendLine("• " + row.joinToString(" | ")) }
         }
         if (displayLines.isNotEmpty()) {
           if (isNotEmpty()) appendLine()
           appendLine(if (matched.isNotEmpty()) "Dòng khớp yêu cầu:" else "Nội dung chính:")
-          displayLines.take(12).forEach { appendLine("• $it") }
+          displayLines.take(16).forEach { appendLine("• $it") }
         }
       }.trim().ifBlank { "Không tìm thấy nội dung văn bản nào trong phản hồi." }
 
       return WebTaskResult(
-        ok = statusCode in 200..399,
+        ok = ok,
         statusCode = statusCode,
         finalUrl = finalUrl,
-        pageTitle = title.ifBlank { finalUrl },
+        pageTitle = pageTitle,
         matchedLines = displayLines,
-        tableRows = tableRows.take(20),
+        tableRows = tableRows.take(24),
         summaryText = summary,
-        rawExcerpt = allLines.take(35).joinToString("\n").take(2500),
+        rawExcerpt = allLines.take(45).joinToString("\n").take(3000),
         elapsedMs = elapsedMs,
-        warnings = warnings,
+        warnings = warnings.distinct(),
         error = if (statusCode in 200..399) null else "HTTP $statusCode",
       )
+    }
+
+    private fun escapeJsString(value: String): String = buildString(value.length + 2) {
+      append('"')
+      for (ch in value) {
+        when (ch) {
+          '\\' -> append("\\\\")
+          '"' -> append("\\\"")
+          '\'' -> append("\\'")
+          '\n' -> append("\\n")
+          '\r' -> append("\\r")
+          '\t' -> append("\\t")
+          '\b' -> append("\\b")
+          '\u000c' -> append("\\f")
+          '<' -> append("\\u003C")
+          '>' -> append("\\u003E")
+          '\u2028' -> append("\\u2028")
+          '\u2029' -> append("\\u2029")
+          else -> {
+            if (ch.code < 0x20) append("\\u%04x".format(ch.code))
+            else append(ch)
+          }
+        }
+      }
+      append('"')
+    }
+
+    /**
+     * Builds a strictly escaped JS snippet to auto-fill the best matching input field and
+     * optionally click the lookup/submit button across the main document and any same-origin iframes.
+     */
+    fun buildAutoFillJs(
+      value: String,
+      hintKeys: List<String> = emptyList(),
+      autoClickSubmit: Boolean = true,
+    ): String {
+      val quotedVal = escapeJsString(value)
+      val hintsJson = (hintKeys + listOf("sbd", "bao danh", "so bao danh", "mssv", "ma thi sinh", "ma sv", "roll", "search", "tim", "code", "id"))
+        .map { it.trim().lowercase() }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .joinToString(prefix = "[", postfix = "]", separator = ",") { escapeJsString(it) }
+      val submitFlag = if (autoClickSubmit) "true" else "false"
+      return """
+        (function(){
+          var val = $quotedVal;
+          var hints = $hintsJson;
+          var shouldClick = $submitFlag;
+          var crossOriginCount = 0;
+          function collectDocs(win, depth){
+            var docs = [];
+            if(!win || depth > 3) return docs;
+            try {
+              if(win.document) docs.push({doc: win.document, win: win});
+              var frames = win.document ? win.document.querySelectorAll('iframe,frame') : [];
+              for(var i=0;i<frames.length;i++){
+                try {
+                  var cw = frames[i].contentWindow;
+                  var cd = frames[i].contentDocument || (cw && cw.document);
+                  if(cd && cd.body){
+                    docs = docs.concat(collectDocs(cw, depth+1));
+                  } else {
+                    crossOriginCount++;
+                  }
+                } catch(e){ crossOriginCount++; }
+              }
+            } catch(e){}
+            return docs;
+          }
+          function isVisible(el, win){
+            if(!el) return false;
+            var t = (el.getAttribute('type') || 'text').toLowerCase();
+            if(t === 'hidden' || t === 'submit' || t === 'button' || t === 'checkbox' || t === 'radio' || t === 'file') return false;
+            if(el.disabled || el.readOnly) return false;
+            try {
+              var st = win.getComputedStyle(el);
+              if(st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+            } catch(e){}
+            return el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0;
+          }
+          function setNativeValue(el, win, v){
+            try {
+              var proto = win.HTMLInputElement && win.HTMLInputElement.prototype;
+              var desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+              if(el.tagName === 'TEXTAREA' && win.HTMLTextAreaElement){
+                desc = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value');
+              }
+              if(desc && desc.set){ desc.set.call(el, v); } else { el.value = v; }
+            } catch(e){ el.value = v; }
+            el.focus();
+            el.dispatchEvent(new Event('input', {bubbles:true}));
+            el.dispatchEvent(new Event('change', {bubbles:true}));
+            el.dispatchEvent(new KeyboardEvent('keyup', {bubbles:true}));
+          }
+          var docs = collectDocs(window, 0);
+          var best = null, bestScore = -1, bestDoc = null, bestWin = null;
+          for(var d=0; d<docs.length; d++){
+            var doc = docs[d].doc, win = docs[d].win;
+            var inputs = doc.querySelectorAll('input,textarea');
+            for(var i=0;i<inputs.length;i++){
+              var el = inputs[i];
+              if(!isVisible(el, win)) continue;
+              var lblText = '';
+              if(el.id){
+                var lb = doc.querySelector('label[for="'+el.id+'"]');
+                if(lb) lblText = lb.innerText || '';
+              }
+              var hay = ((el.name||'')+' '+(el.id||'')+' '+(el.placeholder||'')+' '+(el.getAttribute('aria-label')||'')+' '+lblText).toLowerCase();
+              var score = 1;
+              for(var h=0; h<hints.length; h++){
+                if(hay.indexOf(hints[h]) >= 0){ score += 10; }
+              }
+              var typ = (el.getAttribute('type')||'text').toLowerCase();
+              if(typ === 'search' || typ === 'number' || typ === 'tel' || typ === 'text') score += 2;
+              if(score > bestScore){ bestScore = score; best = el; bestDoc = doc; bestWin = win; }
+            }
+          }
+          if(!best){
+            return JSON.stringify({status: crossOriginCount > 0 ? 'cross_origin_iframe' : 'no_input', crossOriginCount: crossOriginCount});
+          }
+          setNativeValue(best, bestWin, val);
+          var clickedLabel = '';
+          if(shouldClick){
+            var btnRegex = /(tra\s*c[uứ]u|t[iì]m\s*ki[eế]m|xem\s*[dđ]i[eể]m|g[uử]i|search|lookup|submit|find|check)/i;
+            var btns = bestDoc.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"]');
+            var targetBtn = null;
+            for(var b=0; b<btns.length; b++){
+              var bt = btns[b];
+              if(bt.disabled) continue;
+              var txt = ((bt.innerText || bt.value || bt.getAttribute('aria-label') || '') + '').trim();
+              if((bt.type === 'submit') || btnRegex.test(txt)){
+                targetBtn = bt;
+                clickedLabel = txt || 'submit';
+                break;
+              }
+            }
+            if(targetBtn){
+              targetBtn.click();
+            } else if(best.form && typeof best.form.requestSubmit === 'function'){
+              best.form.requestSubmit();
+              clickedLabel = 'form.requestSubmit';
+            } else if(best.form){
+              best.form.submit();
+              clickedLabel = 'form.submit';
+            }
+          }
+          return JSON.stringify({
+            status: clickedLabel ? 'filled_and_submitted' : 'filled_only',
+            matchedField: best.placeholder || best.name || best.id || 'input',
+            clickedButton: clickedLabel,
+            crossOriginCount: crossOriginCount
+          });
+        })();
+      """.trimIndent()
+    }
+
+    /**
+     * Safely reads rendered text and HTML table rows from the active document and same-origin iframes.
+     */
+    fun buildExtractDomJs(): String = """
+      (function(){
+        var crossOriginCount = 0;
+        var chunks = [];
+        var rows = [];
+        function walk(win, depth){
+          if(!win || depth > 3) return;
+          try {
+            var doc = win.document;
+            if(!doc) return;
+            if(doc.body && doc.body.innerText){
+              chunks.push(doc.body.innerText);
+            }
+            var trs = doc.querySelectorAll('tr');
+            for(var r=0; r<trs.length && rows.length<30; r++){
+              var cells = trs[r].querySelectorAll('th,td');
+              var row = [];
+              for(var c=0; c<cells.length; c++){
+                var t = (cells[c].innerText || '').replace(/\s+/g, ' ').trim();
+                if(t) row.push(t);
+              }
+              if(row.length >= 2) rows.push(row);
+            }
+            var frames = doc.querySelectorAll('iframe,frame');
+            for(var i=0;i<frames.length;i++){
+              try {
+                var cw = frames[i].contentWindow;
+                var cd = frames[i].contentDocument || (cw && cw.document);
+                if(cd && cd.body){ walk(cw, depth+1); } else { crossOriginCount++; }
+              } catch(e){ crossOriginCount++; }
+            }
+          } catch(e){}
+        }
+        walk(window, 0);
+        return JSON.stringify({
+          title: document.title || '',
+          text: chunks.join('\n').slice(0, 12000),
+          rows: rows,
+          crossOriginCount: crossOriginCount
+        });
+      })();
+    """.trimIndent()
+
+    fun detectGoogleAppsScript(url: String, html: String): Boolean {
+      val lowUrl = url.lowercase()
+      val lowHtml = html.lowercase()
+      return lowUrl.contains("script.google.com/macros/") ||
+        lowUrl.contains("script.googleusercontent.com") ||
+        lowHtml.contains("goog.script.init") ||
+        lowHtml.contains("sandboxframe") ||
+        lowHtml.contains("userhtmlframe") ||
+        lowHtml.contains("script.googleusercontent.com")
     }
 
     fun formatForVuzBotAudit(url: String, taskDesc: String, result: WebTaskResult): String = buildString {

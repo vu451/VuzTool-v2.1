@@ -177,7 +177,32 @@ class LoadTestUltraEngine(
   private val _snapshot = MutableStateFlow(LoadTestUltraSnapshot())
   val snapshot: StateFlow<LoadTestUltraSnapshot> = _snapshot.asStateFlow()
 
+  fun clearValidationError() {
+    if (_snapshot.value.validationError != null) {
+      _snapshot.value = LoadTestUltraSnapshot()
+    }
+  }
+
   companion object {
+    fun normalizeUrl(raw: String): String {
+      val trimmed = raw.trim()
+      if (trimmed.isBlank()) return ""
+      if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+        return trimmed
+      }
+      val low = trimmed.lowercase()
+      val isLoopback = low == "localhost" || low.startsWith("localhost:") || low.startsWith("localhost/") ||
+        low == "127.0.0.1" || low.startsWith("127.0.0.1:") || low.startsWith("127.0.0.1/") ||
+        low == "::1" || low.startsWith("[::1]")
+      return if (isLoopback) "http://$trimmed" else "https://$trimmed"
+    }
+
+    fun extractHost(raw: String): String {
+      val norm = normalizeUrl(raw)
+      if (norm.isBlank()) return ""
+      return runCatching { URI(norm).host?.lowercase()?.trim().orEmpty() }.getOrDefault("")
+    }
+
     fun defaultClient(cfg: UltraLoadConfig): OkHttpClient {
       val timeout = cfg.timeoutSeconds.coerceIn(2, 45).toLong()
       return OkHttpClient.Builder()
@@ -192,7 +217,8 @@ class LoadTestUltraEngine(
       if (!config.ownerAuthorizationConfirmed) {
         return false to "Cần xác nhận quyền sở hữu / ủy quyền kiểm thử trước khi chạy."
       }
-      val rawUrl = config.targetUrl.trim()
+      val rawUrl = normalizeUrl(config.targetUrl)
+      if (rawUrl.isBlank()) return false to "URL mục tiêu không được để trống."
       val uri = runCatching { URI(rawUrl) }.getOrNull()
         ?: return false to "URL mục tiêu không hợp lệ."
       val scheme = uri.scheme?.lowercase().orEmpty()
@@ -375,7 +401,7 @@ class LoadTestUltraEngine(
   )
 
   suspend fun runMonitorOnce(targetUrl: String, timeoutSec: Int = 10): MonitorBeat = withContext(Dispatchers.IO) {
-    val clean = targetUrl.trim()
+    val clean = normalizeUrl(targetUrl)
     val (pubOk, pubErr) = runCatching {
       val uri = URI(clean)
       val host = uri.host?.lowercase().orEmpty()
@@ -412,7 +438,7 @@ class LoadTestUltraEngine(
   }
 
   suspend fun runPreflightChecks(config: UltraLoadConfig): PreflightDiagnosticsReport = withContext(Dispatchers.IO) {
-    val rawUrl = config.targetUrl.trim()
+    val rawUrl = normalizeUrl(config.targetUrl)
     val uri = runCatching { URI(rawUrl) }.getOrNull()
       ?: return@withContext PreflightDiagnosticsReport(false, rawUrl, "", dnsError = "Invalid URL")
     val host = uri.host.orEmpty().trim()
@@ -475,6 +501,27 @@ class LoadTestUltraEngine(
       }
     }.onFailure { httpErr = it.message ?: "HEAD failed" }
 
+    // Fallback to lightweight GET if host rejects HEAD (common on Google Apps Script / APIs)
+    if (httpCode == 0 || httpCode == 403 || httpCode == 405 || httpCode == 501) {
+      val tGet = System.nanoTime()
+      runCatching {
+        val getReq = Request.Builder()
+          .url(rawUrl)
+          .header("User-Agent", "VzToolLoadTestUltra/${BuildConfig.VERSION_NAME}")
+          .get()
+          .build()
+        headClient.newCall(getReq).execute().use { resp ->
+          httpCode = resp.code
+          ttfbMs = max(1L, (System.nanoTime() - tGet) / 1_000_000L)
+          serverHdr = resp.header("Server").orEmpty().ifBlank { serverHdr }
+          rateLimitHdrs = rateLimitHdrs || resp.headers.names().any { it.contains("ratelimit", ignoreCase = true) }
+          httpErr = ""
+        }
+      }.onFailure { ex ->
+        if (httpCode == 0) httpErr = ex.message ?: "GET probe failed"
+      }
+    }
+
     PreflightDiagnosticsReport(
       ok = dnsErr.isBlank() && (!sslChecked || sslValid) && httpCode > 0,
       targetUrl = rawUrl,
@@ -497,10 +544,12 @@ class LoadTestUltraEngine(
   }
 
   suspend fun run(
-    config: UltraLoadConfig,
+    rawConfig: UltraLoadConfig,
     stopSignal: AtomicBoolean = AtomicBoolean(false),
     skipPreflight: Boolean = false,
   ): LoadTestUltraSnapshot = withContext(Dispatchers.IO) {
+    val normalizedTarget = normalizeUrl(rawConfig.targetUrl)
+    val config = rawConfig.copy(targetUrl = normalizedTarget)
     val (valid, errMsg) = validateConfig(config)
     if (!valid) {
       val rejected = LoadTestUltraSnapshot(

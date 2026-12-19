@@ -127,6 +127,21 @@ def run_webtask_lookup(url: str, desc: str) -> str:
         except Exception as exc:
             return f"⚠️ Gửi biểu mẫu thất bại: {exc}"
 
+    if not fm and (
+        "script.google.com/macros/" in final_url.lower()
+        or "goog.script.init" in page.lower()
+        or "sandboxframe" in page.lower()
+        or "id=\"root\"" in page.lower()
+        or "id=\"__next\"" in page.lower()
+    ):
+        title_m = re.search(r"(?is)<title[^>]*>(.*?)</title>", page)
+        title_txt = _html.unescape(title_m.group(1)).strip() if title_m else final_url
+        return (
+            f"🌐 Trang '{title_txt}' chạy bằng JavaScript/iframe sandbox (vd: Google Apps Script) "
+            "nên HTTP tĩnh chỉ đọc được vỏ trang (0 form).\n"
+            "👉 Hãy mở mục '🤖 Bot Trình duyệt (JS Live)' ngay trong app VuzTool để tự điền & lấy kết quả."
+        )
+
     lines = strip_html_lines(page)
     kws = ["điểm", "tổng", "toán", "văn", "anh", "kết quả", "sbd", "score", "result", "total"]
     kws += [v.lower() for v in pairs.values() if len(v) >= 3]
