@@ -67,9 +67,20 @@ class VuzBackendApp:
         web_dir: Optional[Path] = None,
         require_local_token: bool = False,
         local_token_ttl_sec: int = 86400,
+        mode: Optional[str] = None,
+        admin_path: Optional[str] = None,
     ):
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        raw_mode = (mode or os.environ.get("VUZ_SERVER_MODE", "all")).strip().lower()
+        self.server_mode = raw_mode if raw_mode in ("user", "admin", "all") else "all"
+        raw_admin = (admin_path or os.environ.get("VUZ_ADMIN_PATH", "/admin")).strip() or "/admin"
+        if not raw_admin.startswith("/"):
+            raw_admin = "/" + raw_admin
+        raw_admin = raw_admin.rstrip("/") or "/admin"
+        if raw_admin in ("/", "/portal", "/static") or raw_admin.startswith("/api"):
+            raw_admin = "/admin"
+        self.admin_path = raw_admin
         self.db = Database(self.data_dir / "vuz_backend.db")
         self.keyring = KeyRing(self.data_dir / "server_keys.json")
         self.limiter = SlidingRateLimiter()
@@ -492,12 +503,15 @@ class VuzBackendApp:
             if not path.startswith("/api/"):
                 return self._serve_web(path)
 
+            if self.server_mode == "user" and (path == "/api/admin" or path.startswith("/api/admin/")):
+                raise HttpError(404, "Not found", "NOT_FOUND")
+
             if path == "/api/local/unlock" and method.upper() == "POST":
                 data = self._parse_json(body)
                 tok = (norm_headers.get("x-vuz-session-token") or str(data.get("token", ""))).strip()
                 if self.require_local_token:
                     if time.time() > self.local_token_expires_at:
-                        raise HttpError(401, "Local session token expired", "LOCAL_TOKEN_EXPIRED")
+                        raise HttpError(401, "Local session token expired", "LOCAL_TOKEN_REQUIRED")
                     if not tok or not hmac.compare_digest(tok, self.local_session_token):
                         raise HttpError(401, "Invalid local session token", "LOCAL_TOKEN_REQUIRED")
                 proto = (norm_headers.get("x-forwarded-proto") or "").strip().lower()
@@ -563,13 +577,18 @@ class VuzBackendApp:
                 "Cache-Control": "public, max-age=3600",
             }, sec_txt
 
-        route_map = {
-            "/": "index.html",
-            "/portal": "portal.html",
-            "/portal/": "portal.html",
-            "/admin": "admin.html",
-            "/admin/": "admin.html",
-        }
+        route_map: Dict[str, str] = {}
+        if self.server_mode in ("user", "all"):
+            route_map.update({
+                "/": "index.html",
+                "/portal": "portal.html",
+                "/portal/": "portal.html",
+            })
+        if self.server_mode in ("admin", "all"):
+            route_map[self.admin_path] = "admin.html"
+            route_map[self.admin_path + "/"] = "admin.html"
+            if self.server_mode == "admin":
+                route_map["/"] = "admin.html"
         web_root = self.web_dir.resolve()
         if path in route_map:
             target = (web_root / route_map[path]).resolve()
@@ -577,6 +596,8 @@ class VuzBackendApp:
             rel = path[len("/static/"):].lstrip("/")
             if not rel or ".." in rel or "\\" in rel:
                 raise HttpError(403, "Path traversal blocked", "FORBIDDEN")
+            if self.server_mode == "user" and (rel == "admin" or rel.startswith("admin/") or rel.startswith("admin.")):
+                raise HttpError(404, "Not found", "NOT_FOUND")
             target = (web_root / rel).resolve()
             if not target.is_relative_to(web_root):
                 raise HttpError(403, "Path traversal blocked", "FORBIDDEN")

@@ -22,6 +22,11 @@ enum class VuzCliFailureKind {
   MISSING_VUZ,
   OUTDATED_OR_MISSING_BOT,
   EXTERNAL_APPS_OR_PERMISSION,
+  MISSING_PYTHON,
+  CRLF_OR_PERMISSION_DENIED,
+  PORT_OR_CONNECTION_REFUSED,
+  TIMEOUT,
+  NETWORK_OR_PKG,
 }
 
 data class BundledVuzAsset(
@@ -628,6 +633,24 @@ object VuzScriptManager {
       )
     }
 
+    // 1.5. Missing Python 3 (must precede generic exitCode == 127 check)
+    if (lower.contains("python3: not found") ||
+      lower.contains("python3: command not found") ||
+      lower.contains("no such file or directory: '/data/data/com.termux/files/usr/bin/python3'") ||
+      lower.contains("no module named")
+    ) {
+      return VuzCliErrorDiagnosis(
+        kind = VuzCliFailureKind.MISSING_PYTHON,
+        failingToken = "python3",
+        titleVi = "Termux thiếu Python 3 hoặc gói phụ thuộc",
+        titleEn = "Python 3 is missing in Termux",
+        messageVi = "Mở Termux và chạy lệnh cài Python 3 (`pkg update -y && pkg install -y python`) rồi thử lại.",
+        messageEn = "Open Termux and install Python 3 (`pkg update -y && pkg install -y python`), then retry.",
+        fixLabelVi = "Cài Python 3 qua Termux",
+        fixLabelEn = "Install Python 3 in Termux",
+      )
+    }
+
     // 2. Missing `vuz` binary
     if (exitCode == 127 ||
       lower.contains("vuz: not found") ||
@@ -654,13 +677,134 @@ object VuzScriptManager {
         failingToken = "allow-external-apps",
         titleVi = "Termux chưa cho phép nhận lệnh từ app ngoài",
         titleEn = "Termux blocked external app command",
-        messageVi = "Cần bật allow-external-apps=true trong ~/.termux/termux.properties và cấp quyền RUN_COMMAND cho Vz Tool.",
-        messageEn = "Enable allow-external-apps=true in ~/.termux/termux.properties and grant RUN_COMMAND permission.",
+        messageVi = "Cần bật allow-external-apps=true trong ~/.termux/termux.properties và cấp quyền RUN_COMMAND cho Vz Tool. Hoặc sao chép lệnh sửa 1 dòng dán vào Termux.",
+        messageEn = "Enable allow-external-apps=true in ~/.termux/termux.properties and grant RUN_COMMAND permission, or paste the 1-line fix command in Termux.",
         fixLabelVi = "Mở Setup Center để sửa",
         fixLabelEn = "Open Setup Center to Fix",
       )
     }
 
+    // 5. CRLF bad interpreter / Permission denied
+    if (lower.contains("bad interpreter") ||
+      lower.contains("^m") ||
+      (lower.contains("permission denied") && (cmdLower.contains("vuz") || cmdLower.contains(".py")))
+    ) {
+      return VuzCliErrorDiagnosis(
+        kind = VuzCliFailureKind.CRLF_OR_PERMISSION_DENIED,
+        failingToken = "chmod/crlf",
+        titleVi = "Lỗi quyền chạy hoặc ký tự xuống dòng CRLF",
+        titleEn = "Executable permission or CRLF line-ending error",
+        messageVi = "File script bị mất quyền thực thi hoặc dính ký tự Windows (\\r\\n). Nhấn nút sửa để ghi đè bản chuẩn LF và chmod +x.",
+        messageEn = "The script lost execute permission or has CRLF endings. Tap Fix to reinstall clean LF bytes with chmod +x.",
+        fixLabelVi = "Sửa quyền & cài lại vuz",
+        fixLabelEn = "Repair & Reinstall vuz",
+      )
+    }
+
+    // 6. Local server / gateway connection refused
+    if (lower.contains("connection refused") || lower.contains("econnrefused") || lower.contains("failed to connect")) {
+      return VuzCliErrorDiagnosis(
+        kind = VuzCliFailureKind.PORT_OR_CONNECTION_REFUSED,
+        failingToken = "127.0.0.1",
+        titleVi = "Không kết nối được server cục bộ",
+        titleEn = "Local server connection refused",
+        messageVi = "Dịch vụ ở cổng mục tiêu chưa chạy. Bạn có thể bật ngay Local Server tích hợp sẵn trong app (không cần Termux!) hoặc khởi động VuzBot.",
+        messageEn = "Target loopback service is offline. You can start the built-in in-app Local Server (no Termux needed!) or launch VuzBot.",
+        fixLabelVi = "Mở Setup / Server",
+        fixLabelEn = "Open Setup / Server",
+      )
+    }
+
+    // 7. Command timeout / killed
+    if (exitCode == 124 || exitCode == 137 || lower.contains("timed out") || lower.contains("timeout")) {
+      return VuzCliErrorDiagnosis(
+        kind = VuzCliFailureKind.TIMEOUT,
+        failingToken = "timeout",
+        titleVi = "Lệnh Termux bị quá thời gian hoặc bị Android tắt",
+        titleEn = "Termux command timed out or was killed",
+        messageVi = "Tắt tối ưu pin (Battery Unrestricted) cho Termux & Vz Tool để Android không đóng tiến trình nền.",
+        messageEn = "Set Battery optimization to Unrestricted for Termux and Vz Tool so Android stops killing background jobs.",
+        fixLabelVi = "Mở Setup Center",
+        fixLabelEn = "Open Setup Center",
+      )
+    }
+
+    // 8. Network / apt / dpkg lock issues
+    if (lower.contains("could not resolve host") || lower.contains("dpkg was interrupted") || lower.contains("unable to lock")) {
+      return VuzCliErrorDiagnosis(
+        kind = VuzCliFailureKind.NETWORK_OR_PKG,
+        failingToken = "pkg/network",
+        titleVi = "Lỗi mạng hoặc khóa gói pkg/dpkg trong Termux",
+        titleEn = "Termux network or dpkg lock error",
+        messageVi = "Kiểm tra mạng Internet, hoặc sao chép lệnh sửa `dpkg --configure -a && pkg update -y` dán vào Termux.",
+        messageEn = "Check your internet connection, or paste `dpkg --configure -a && pkg update -y` into Termux.",
+        fixLabelVi = "Xem hướng dẫn sửa",
+        fixLabelEn = "View Repair Steps",
+      )
+    }
+
     return null
+  }
+
+  /**
+   * Copy-pasteable 1-line command for Termux that safely enables `allow-external-apps=true`
+   * without clobbering existing properties, reloads Termux settings, and ensures Python 3 exists.
+   */
+  fun oneLineTermuxBootstrapCommand(): String =
+    "mkdir -p ~/.termux ~/.vuztool/py_tools && (grep -qxF 'allow-external-apps=true' ~/.termux/termux.properties 2>/dev/null || echo 'allow-external-apps=true' >> ~/.termux/termux.properties) && termux-reload-settings && (command -v python3 >/dev/null 2>&1 || (pkg update -y && pkg install -y python)) && python3 --version && echo 'VUZ_TERMUX_READY'"
+
+  /**
+   * One-line copyable fix command tailored to a specific [VuzCliFailureKind].
+   */
+  fun copyableFixCommandFor(kind: VuzCliFailureKind): String = when (kind) {
+    VuzCliFailureKind.EXTERNAL_APPS_OR_PERMISSION -> oneLineTermuxBootstrapCommand()
+    VuzCliFailureKind.MISSING_PYTHON -> "pkg update -y && pkg install -y python && python3 --version"
+    VuzCliFailureKind.CRLF_OR_PERMISSION_DENIED -> "chmod +x /data/data/com.termux/files/usr/bin/vuz /data/data/com.termux/files/usr/bin/vuzbot 2>/dev/null; ls -l /data/data/com.termux/files/usr/bin/vuz"
+    VuzCliFailureKind.NETWORK_OR_PKG -> "dpkg --configure -a && pkg update -y"
+    VuzCliFailureKind.PORT_OR_CONNECTION_REFUSED -> "vuz --bot-status --json || echo 'Start built-in Local Server inside Vz Tool app'"
+    VuzCliFailureKind.TIMEOUT -> "termux-wake-lock && echo 'Wake lock enabled'"
+    else -> oneLineTermuxBootstrapCommand()
+  }
+
+  /**
+   * Safe one-shot JSON health check command inspecting python3, vuz, vuzbot, py_tools, and properties.
+   */
+  fun buildFullHealthCheckCommand(): String =
+    "python3 -c 'import json,os,shutil; p=os.path.expanduser(\"~/.termux/termux.properties\"); txt=open(p).read() if os.path.exists(p) else \"\"; d=os.path.expanduser(\"~/.vuztool/py_tools\"); print(json.dumps({\"ok\":True,\"python\":shutil.which(\"python3\") is not None,\"vuz\":shutil.which(\"vuz\") is not None,\"vuzbot\":shutil.which(\"vuzbot\") is not None,\"allow_external_apps\":\"allow-external-apps=true\" in txt,\"py_tools\":sorted(os.listdir(d)) if os.path.isdir(d) else []}))'"
+
+  /**
+   * Generates a Base64-safe Python 3 STDIN script that upserts a single exported variable inside
+   * `~/.vuztool/env.sh` with strict `0600` permissions — keeping raw secrets out of argv & shell history.
+   */
+  fun buildTermuxEnvExportStdin(envVarName: String, rawSecret: String): Result<String> {
+    val cleanName = envVarName.trim().uppercase()
+    if (!Regex("""^[A-Z][A-Z0-9_]{1,48}$""").matches(cleanName)) {
+      return Result.failure(IllegalArgumentException("Invalid env var name: $envVarName"))
+    }
+    if (rawSecret.isBlank()) {
+      return Result.failure(IllegalArgumentException("Secret value is empty"))
+    }
+    val valB64 = Base64.getEncoder().encodeToString(rawSecret.toByteArray(StandardCharsets.UTF_8))
+    val script = """
+      import base64, json, os, shlex
+      key = "$cleanName"
+      val = base64.b64decode("$valB64").decode("utf-8")
+      env_dir = os.path.expanduser("~/.vuztool")
+      os.makedirs(env_dir, mode=0o700, exist_ok=True)
+      env_path = os.path.join(env_dir, "env.sh")
+      lines = []
+      if os.path.exists(env_path):
+          with open(env_path, "r", encoding="utf-8") as f:
+              lines = [ln for ln in f.read().splitlines() if not ln.startswith(f"export {key}=")]
+      lines.append(f"export {key}={shlex.quote(val)}")
+      tmp = env_path + f".tmp.{os.getpid()}"
+      fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+      with os.fdopen(fd, "w", encoding="utf-8") as f:
+          f.write("\n".join(lines) + "\n")
+      os.chmod(tmp, 0o600)
+      os.replace(tmp, env_path)
+      print(json.dumps({"ok": True, "env_var": key, "path": env_path, "mode": "0600"}))
+    """.trimIndent() + "\n"
+    return Result.success(script)
   }
 }

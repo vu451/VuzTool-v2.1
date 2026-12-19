@@ -1201,6 +1201,65 @@ object PrivilegeAndTermuxBridge {
     )
   }
 
+  /**
+   * Safely exports an API key into Termux `~/.vuztool/env.sh` (`chmod 600`) via Base64 STDIN.
+   * Raw secret values are never logged or placed in command-line arguments.
+   */
+  fun dispatchVerifiedEnvKeySync(
+    context: Context,
+    envVarName: String,
+    rawSecret: String,
+    onAudit: (target: String, details: String, severity: String) -> Unit = { _, _, _ -> },
+  ): Pair<Boolean, String> {
+    if (!com.example.security.DistributionPolicy.allowTermuxBridge) {
+      return false to "Bản Store không hỗ trợ đồng bộ qua Termux RUN_COMMAND."
+    }
+    if (!isPackageInstalled(context.packageManager, "com.termux")) {
+      return false to "Termux (com.termux) chưa được cài đặt trên thiết bị."
+    }
+    val hasPermission = ContextCompat.checkSelfPermission(
+      context,
+      PERMISSION_TERMUX_RUN_COMMAND,
+    ) == PackageManager.PERMISSION_GRANTED
+    if (!hasPermission) {
+      return false to "Thiếu quyền com.termux.permission.RUN_COMMAND. Hãy cấp quyền trong Setup Center."
+    }
+    val stdinScript = VuzScriptManager.buildTermuxEnvExportStdin(envVarName, rawSecret).getOrElse { err ->
+      return false to "Không hợp lệ: ${err.message}"
+    }
+    val cleanName = envVarName.trim().uppercase()
+    return runCatching {
+      val nonceBytes = ByteArray(16).also { rng.nextBytes(it) }
+      val nonce = nonceBytes.joinToString("") { "%02x".format(it) }
+      pendingNonces.add(nonce)
+
+      val dummyAsset = BundledVuzAsset("env", "1.0.0", "0".repeat(64), "~/.vuztool/env.sh", ByteArray(0))
+      val intent = buildVerifiedVuzUpdateIntent(context, dummyAsset, stdinScript, nonce)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        try {
+          context.startForegroundService(intent)
+        } catch (_: Exception) {
+          context.startService(intent)
+        }
+      } else {
+        context.startService(intent)
+      }
+      val msg = "Đang lưu $cleanName vào Termux ~/.vuztool/env.sh (chmod 600)..."
+      _execState.value = TermuxExecState(
+        running = true,
+        channel = TermuxExecChannel.RUN_COMMAND_INTENT,
+        command = "sync-env $cleanName",
+        statusMessage = msg,
+        updatedAtMs = System.currentTimeMillis(),
+      )
+      onAudit("api_key_termux_sync", "Synced env var $cleanName (value redacted)", "INFO")
+      true to msg
+    }.getOrElse { err ->
+      onAudit("api_key_termux_sync", "Dispatch failed for $cleanName: ${err.message}", "WARN")
+      false to "Không gửi được sang Termux (hãy bật allow-external-apps=true): ${err.message}"
+    }
+  }
+
   private fun dispatchVerifiedStdinItems(
     context: Context,
     items: List<BundledVuzAsset>,

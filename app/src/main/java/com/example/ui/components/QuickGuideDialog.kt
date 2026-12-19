@@ -110,12 +110,12 @@ fun QuickGuideDialog(
               GuideStepCard(
                 stepNum = "2",
                 accent = MaterialTheme.colorScheme.secondary,
-                icon = Icons.Filled.Search,
-                title = VuzStrings.t(language, "Mở nhanh bằng Ctrl+K / Tìm kiếm", "Instant Search (Ctrl+K)"),
+                icon = Icons.Filled.Dns,
+                title = VuzStrings.t(language, "Local Server & Két API Key", "Local Server & API Key Vault"),
                 body = VuzStrings.t(
                   language,
-                  "Nhấn biểu tượng Kính lúp trên thanh tiêu đề để nhảy thẳng tới mọi công cụ, ghi chú hoặc workflow.",
-                  "Tap Search in the top bar to jump straight to any tool, note, or automation workflow.",
+                  "Vào Online → Server & Key để bật Local Server ngay trong app (không cần tải ZIP/Termux, không lộ Admin) và lưu API Key mã hóa AES-256-GCM.",
+                  "Open Online → Server & Key to launch the user-only in-app Local Server (no ZIP/Termux needed) and store encrypted API keys.",
                 ),
               )
               GuideStepCard(

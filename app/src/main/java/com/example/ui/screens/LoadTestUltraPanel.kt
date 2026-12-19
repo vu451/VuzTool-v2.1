@@ -148,6 +148,55 @@ fun LoadTestUltraPanel(
     )
     Spacer(Modifier.height(8.dp))
 
+    val localSrv by VuzEmbeddedLocalServer.state.collectAsStateWithLifecycle()
+    Surface(
+      color = ObsidianBg,
+      shape = RoundedCornerShape(10.dp),
+      border = BorderStroke(1.dp, if (localSrv.running) EmeraldSuccess.copy(alpha = 0.5f) else SurfaceBorder),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            if (localSrv.running) {
+              VuzStrings.t(language, "Local Server đang chạy (${localSrv.baseUrl})", "In-app Local Server LIVE (${localSrv.baseUrl})")
+            } else {
+              VuzStrings.t(language, "Không có Termux? Bật Local Server ngay trong app.", "No Termux? Start the built-in Local Server.")
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = if (localSrv.running) EmeraldSuccess else TextSecondary,
+          )
+        }
+        Spacer(Modifier.width(8.dp))
+        FilledTonalButton(
+          onClick = {
+            if (!localSrv.running) {
+              val started = VuzEmbeddedLocalServer.start(versionName = com.example.BuildConfig.VERSION_NAME).getOrNull()
+              if (started != null) {
+                applyPreset("${started.baseUrl}/api/health", UltraHttpMethod.GET, UltraLoadPattern.RAMP_UP, 4f, 10f)
+                ownerConfirmed = true
+              }
+            } else {
+              applyPreset("${localSrv.baseUrl}/api/health", UltraHttpMethod.GET, UltraLoadPattern.RAMP_UP, 4f, 10f)
+              ownerConfirmed = true
+            }
+          },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("loadtest_ultra_builtin_server_btn"),
+        ) {
+          Text(
+            if (localSrv.running) VuzStrings.t(language, "Dùng :${localSrv.port}", "Use :${localSrv.port}")
+            else VuzStrings.t(language, "Bật Server", "Start"),
+            maxLines = 1,
+          )
+        }
+      }
+    }
+    Spacer(Modifier.height(8.dp))
+
     // Quick preset chips
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
       AssistChip(

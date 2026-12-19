@@ -125,6 +125,17 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=int(os.environ.get("VUZ_PORT", "8787")))
     parser.add_argument("--data-dir", default=os.environ.get("VUZ_DATA_DIR", "data"))
     parser.add_argument(
+        "--mode",
+        choices=("all", "user", "admin"),
+        default=os.environ.get("VUZ_SERVER_MODE", "all"),
+        help="Run 'user' (hides all admin routes/assets), 'admin' (isolated admin only), or 'all'",
+    )
+    parser.add_argument(
+        "--admin-path",
+        default=os.environ.get("VUZ_ADMIN_PATH", "/admin"),
+        help="Custom private path prefix for Admin UI (e.g. /ops-private-9x)",
+    )
+    parser.add_argument(
         "--no-local-token",
         action="store_true",
         help="Disable per-session X-Vuz-Session-Token requirement (not recommended)",
@@ -133,11 +144,18 @@ def main() -> None:
 
     _validate_loopback_host(args.host)
     from vuz_backend import __version__
-    app = VuzBackendApp(Path(args.data_dir), require_local_token=not args.no_local_token)
+    app = VuzBackendApp(
+        Path(args.data_dir),
+        require_local_token=not args.no_local_token,
+        mode=args.mode,
+        admin_path=args.admin_path,
+    )
     server = ThreadingHTTPServer((args.host, args.port), make_handler(app))
-    print(f"Vuz Unified Backend v{__version__} listening on http://{args.host}:{args.port}")
-    print(f"Web User Portal : http://{args.host}:{args.port}/portal")
-    print(f"Web Admin Center: http://{args.host}:{args.port}/admin")
+    print(f"Vuz Backend v{__version__} [{app.server_mode}] listening on http://{args.host}:{args.port}")
+    if app.server_mode in ("user", "all"):
+        print(f"Web User Portal : http://{args.host}:{args.port}/portal")
+    if app.server_mode in ("admin", "all"):
+        print(f"Web Admin Center: http://{args.host}:{args.port}{app.admin_path}")
     print(f"Ed25519 PubKey  : {app.keyring.ed25519_public_hex}")
     if app.require_local_token:
         print(f"Session Token   : {app.local_session_token}")

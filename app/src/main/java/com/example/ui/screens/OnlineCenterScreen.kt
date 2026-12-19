@@ -60,6 +60,7 @@ import org.json.JSONObject
 
 private enum class OnlineSubTab(val labelVi: String, val labelEn: String) {
   NET_TOOLS("Mạng", "Net"),
+  SERVER_KEYS("Server & Key", "Server & Key"),
   LAN_SCANNER("LAN", "LAN"),
   BOT_WEBHOOK("Bot", "Bot"),
   LOADTEST_PY("Load & Py", "Load & Py"),
@@ -142,21 +143,25 @@ fun OnlineCenterScreen(
       .padding(horizontal = 16.dp),
   ) {
     Spacer(Modifier.height(8.dp))
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-      OnlineSubTab.entries.forEachIndexed { idx, tab ->
-        SegmentedButton(
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState()),
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      OnlineSubTab.entries.forEach { tab ->
+        FilterChip(
           selected = activeSubTab == tab,
           onClick = { activeSubTab = tab },
-          shape = SegmentedButtonDefaults.itemShape(index = idx, count = OnlineSubTab.entries.size),
           label = {
             Text(
               text = if (language == AppLanguage.VI) tab.labelVi else tab.labelEn,
-              style = MaterialTheme.typography.labelSmall,
+              style = MaterialTheme.typography.labelMedium,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
           },
-          modifier = Modifier.testTag("online_tab_${tab.name.lowercase()}"),
+          modifier = Modifier.heightIn(min = 48.dp).testTag("online_tab_${tab.name.lowercase()}"),
         )
       }
     }
@@ -1072,6 +1077,21 @@ fun OnlineCenterScreen(
                 Text(msg, style = MaterialTheme.typography.bodySmall, color = NeonCyan)
               }
             }
+          }
+        }
+
+        OnlineSubTab.SERVER_KEYS -> {
+          item {
+            LocalServerPanel(
+              language = language,
+              onUseForLoadTest = { activeSubTab = OnlineSubTab.LOADTEST_PY },
+            )
+          }
+          item {
+            ApiKeyVaultPanel(
+              language = language,
+              onAuditAction = onAuditBridge,
+            )
           }
         }
 

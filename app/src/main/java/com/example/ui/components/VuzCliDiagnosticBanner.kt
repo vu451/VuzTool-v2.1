@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -7,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -185,6 +188,26 @@ fun VuzCliVersionCard(
       ) {
         Text(stringResource(R.string.vuz_bundle_update_button), maxLines = 1)
       }
+      OutlinedButton(
+        onClick = {
+          val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+          cm.setPrimaryClip(ClipData.newPlainText("Termux 1-line Fix", VuzScriptManager.oneLineTermuxBootstrapCommand()))
+          onShowBanner(
+            VuzStrings.t(
+              language,
+              "Đã chép lệnh cài/sửa Termux 1 dòng. Mở Termux, dán & nhấn Enter!",
+              "Copied 1-line Termux setup command. Paste into Termux and press Enter!",
+            ),
+          )
+        },
+        modifier = Modifier.heightIn(min = 48.dp).testTag("setup_center_copy_bootstrap_btn"),
+      ) {
+        Icon(
+          Icons.Filled.ContentCopy,
+          contentDescription = VuzStrings.t(language, "Chép lệnh sửa 1 dòng", "Copy 1-Line Fix"),
+          modifier = Modifier.size(16.dp),
+        )
+      }
     }
   }
 
@@ -269,20 +292,43 @@ fun VuzCliDiagnosticBanner(
       }
     }
     Spacer(Modifier.height(8.dp))
-    Button(
-      onClick = {
-        if (diagnosis.kind == VuzCliFailureKind.EXTERNAL_APPS_OR_PERMISSION && onOpenSetupCenter != null) {
-          onOpenSetupCenter()
-        } else {
-          showUpdateConfirm = true
-        }
-      },
-      colors = ButtonDefaults.buttonColors(containerColor = AmberWarning, contentColor = ObsidianBg),
-      modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("vuz_cli_one_tap_fix_button"),
-    ) {
-      Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
-      Spacer(Modifier.width(6.dp))
-      Text(VuzStrings.t(language, diagnosis.fixLabelVi, diagnosis.fixLabelEn), fontWeight = FontWeight.SemiBold)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+      Button(
+        onClick = {
+          val needsSetupCenter = diagnosis.kind in setOf(
+            VuzCliFailureKind.EXTERNAL_APPS_OR_PERMISSION,
+            VuzCliFailureKind.PORT_OR_CONNECTION_REFUSED,
+            VuzCliFailureKind.TIMEOUT,
+            VuzCliFailureKind.NETWORK_OR_PKG,
+            VuzCliFailureKind.MISSING_PYTHON,
+          )
+          if (needsSetupCenter && onOpenSetupCenter != null) {
+            onOpenSetupCenter()
+          } else if (needsSetupCenter) {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Termux Fix", VuzScriptManager.copyableFixCommandFor(diagnosis.kind)))
+            onShowBanner(VuzStrings.t(language, "Đã chép lệnh sửa. Dán vào Termux để khắc phục.", "Copied fix command. Paste in Termux."))
+          } else {
+            showUpdateConfirm = true
+          }
+        },
+        colors = ButtonDefaults.buttonColors(containerColor = AmberWarning, contentColor = ObsidianBg),
+        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("vuz_cli_one_tap_fix_button"),
+      ) {
+        Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(VuzStrings.t(language, diagnosis.fixLabelVi, diagnosis.fixLabelEn), fontWeight = FontWeight.SemiBold, maxLines = 1)
+      }
+      OutlinedButton(
+        onClick = {
+          val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+          cm.setPrimaryClip(ClipData.newPlainText("Termux Fix", VuzScriptManager.copyableFixCommandFor(diagnosis.kind)))
+          onShowBanner(VuzStrings.t(language, "Đã chép lệnh sửa Termux vào Clipboard.", "Copied Termux fix command."))
+        },
+        modifier = Modifier.heightIn(min = 48.dp).testTag("vuz_cli_copy_fix_button"),
+      ) {
+        Icon(Icons.Filled.ContentCopy, contentDescription = VuzStrings.t(language, "Chép lệnh sửa", "Copy fix"), modifier = Modifier.size(16.dp))
+      }
     }
   }
 

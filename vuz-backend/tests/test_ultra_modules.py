@@ -606,6 +606,27 @@ class UltraModulesBackendTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_server_user_mode_hides_admin_and_custom_admin_path(self) -> None:
+        user_app = VuzBackendApp(self.data_dir / "user_only", require_local_token=False, mode="user")
+        for allowed in ("/", "/portal", "/api/health"):
+            st, _, _ = user_app.handle("GET", allowed, {}, b"", client_ip="127.0.0.1")
+            self.assertEqual(st, 200, f"expected 200 for {allowed}")
+        for blocked in ("/admin", "/admin/", "/static/admin/app.js", "/api/admin/overview"):
+            st, _, raw = user_app.handle("GET", blocked, {}, b"", client_ip="127.0.0.1")
+            self.assertEqual(st, 404, f"expected 404 for {blocked}")
+            self.assertNotIn(b"admin-root", raw)
+
+        custom_app = VuzBackendApp(
+            self.data_dir / "custom_admin",
+            require_local_token=False,
+            mode="all",
+            admin_path="/ops-secret-99",
+        )
+        st_custom, _, _ = custom_app.handle("GET", "/ops-secret-99", {}, b"", client_ip="127.0.0.1")
+        self.assertEqual(st_custom, 200)
+        st_default, _, _ = custom_app.handle("GET", "/admin", {}, b"", client_ip="127.0.0.1")
+        self.assertEqual(st_default, 404)
+
 
 if __name__ == "__main__":
     unittest.main()
