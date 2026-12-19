@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+bot.log
+bot.log.*
+bot.pid
+__pycache__/
+*.pyc

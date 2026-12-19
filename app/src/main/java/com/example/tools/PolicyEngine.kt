@@ -38,7 +38,7 @@ object PolicyEngine {
     "ls", "cat", "head", "tail", "grep", "egrep", "fgrep", "wc", "sort", "uniq",
     "pwd", "whoami", "id", "uname", "uptime", "date", "df", "free", "ps",
     "ping", "dig", "nslookup", "traceroute", "tracepath", "ip", "ss", "netstat",
-    "echo", "printf", "which", "vuz", "vuzbot", "getprop",
+    "echo", "printf", "which", "vuz", "vuzbot", "vzbot-status", "vzbot-logs", "getprop",
   )
 
   private val t1WorkspaceWriteAllowlist = setOf(
@@ -52,6 +52,7 @@ object PolicyEngine {
     "startlxqt", "vncserver", "code-server", "dbus-launch",
     "node", "npm", "clang",
     "9router", "vuz-kit", "vx", "claude", "opencode", "gemini", "qwen", "codex", "agy",
+    "vzbot-on", "vzbot-off", "vzbot-config",
   )
 
   private val t3ForbiddenCommands = setOf(

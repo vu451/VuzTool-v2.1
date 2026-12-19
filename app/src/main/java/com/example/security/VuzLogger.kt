@@ -11,10 +11,11 @@ import com.example.BuildConfig
 object VuzLogger {
   private val jwtRegex = Regex("""eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}""")
   private val googleKeyRegex = Regex("""AIza[0-9A-Za-z_-]{16,}""")
+  private val telegramTokenRegex = Regex("""\d{6,12}:[A-Za-z0-9_-]{30,}""")
   private val prefixedTokenRegex = Regex("""\b(?:sk-ant-|sk-|vuzrt-|vuz_|ghp_|gho_|xoxb-)[A-Za-z0-9_-]{8,}""")
   private val bearerRegex = Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{6,}""")
-  private val headerSecretRegex = Regex("""(?i)\b(x-goog-api-key|x-api-key|x-vuz-session-token|x-vuz-signature|authorization)\b(\s*[:=]\s*)("?)[^\s",;}{]+("?)""")
-  private val keyValueSecretRegex = Regex("""(?i)("|')?\b(password|passphrase|secret|apiKey|api_key|refresh_token|access_token|device_secret|session_token|pin|private_key)\b("|')?(\s*[:=]\s*)("|')?[^"',\s}{]+("|')?""")
+  private val headerSecretRegex = Regex("""(?i)\b(x-goog-api-key|x-api-key|x-vuz-session-token|x-vuz-signature|x-local-secret|authorization)\b(\s*[:=]\s*)("?)[^\s",;}{]+("?)""")
+  private val keyValueSecretRegex = Regex("""(?i)("|')?\b(password|passphrase|secret|apiKey|api_key|refresh_token|access_token|device_secret|session_token|local_api_secret|bot_token|pin|private_key)\b("|')?(\s*[:=]\s*)("|')?[^"',\s}{]+("|')?""")
   private val emailRegex = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
   private val userIdJsonRegex = Regex("""(?i)("|')?(userId|uid|user_id)("|')?(\s*[:=]\s*)("|')?[A-Za-z0-9_-]{8,}("|')?""")
 
@@ -23,6 +24,7 @@ object VuzLogger {
     var out = raw
     out = jwtRegex.replace(out, "[REDACTED_JWT]")
     out = googleKeyRegex.replace(out, "[REDACTED_API_KEY]")
+    out = telegramTokenRegex.replace(out, "[REDACTED_BOT_TOKEN]")
     out = prefixedTokenRegex.replace(out, "[REDACTED_TOKEN]")
     out = bearerRegex.replace(out, "Bearer [REDACTED]")
     out = headerSecretRegex.replace(out) { m -> "${m.groupValues[1]}${m.groupValues[2]}[REDACTED]" }
