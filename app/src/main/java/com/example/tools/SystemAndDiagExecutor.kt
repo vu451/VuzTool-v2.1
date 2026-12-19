@@ -53,7 +53,7 @@ class SystemAndDiagExecutor(
       ToolExecutionResult(toolId, false, "Error: ${e.message}")
     }
     if (!res.success && toolId.startsWith("diag_")) {
-      TelegramNotifier.notify(context, "⚠️ Vuz Tool Diag [$toolId]: ${res.summary.take(240)}")
+      NotificationRouter.notify(context, "⚠️ Vuz Tool Diag [$toolId]: ${res.summary.take(240)}")
     }
     return res.copy(durationMs = System.currentTimeMillis() - start)
   }

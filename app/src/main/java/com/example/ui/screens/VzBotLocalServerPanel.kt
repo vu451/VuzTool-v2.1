@@ -4,6 +4,11 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,10 +27,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.AppLanguage
+import com.example.tools.PrivilegeAndTermuxBridge
 import com.example.ui.components.CyberCard
 import com.example.ui.components.NeonBadge
 import com.example.ui.theme.*
@@ -46,6 +55,22 @@ fun VzBotLocalServerPanel(
     factory = object : ViewModelProvider.AndroidViewModelFactory(app) {},
   )
   val state by vm.state.collectAsStateWithLifecycle()
+
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner) {
+    val obs = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) vm.refreshPermissions()
+    }
+    lifecycleOwner.lifecycle.addObserver(obs)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+  }
+
+  val runCmdLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    onAuditAction("vzbot_local_perm_req", if (granted) "GRANTED" else "DENIED", if (granted) "INFO" else "WARN")
+    vm.onRunCommandPermissionResult(granted)
+  }
 
   var showToken by remember { mutableStateOf(false) }
   var showSecret by remember { mutableStateOf(false) }
@@ -89,7 +114,7 @@ fun VzBotLocalServerPanel(
       NeonBadge(badgeText, badgeColor)
     }
 
-    if (!state.termuxPermGranted) {
+    if (!state.termuxInstalled || !state.termuxPermGranted) {
       Spacer(Modifier.height(8.dp))
       Surface(
         color = AmberWarning.copy(alpha = 0.12f),
@@ -99,21 +124,51 @@ fun VzBotLocalServerPanel(
       ) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
           Text(
-            VuzStrings.t(
-              language,
-              "Chưa cấp quyền Termux RUN_COMMAND (hoặc chưa cài Termux). Hãy bật allow-external-apps=true trong ~/.termux/termux.properties.",
-              "Termux RUN_COMMAND permission not granted (or Termux missing). Enable allow-external-apps=true in ~/.termux/termux.properties.",
-            ),
+            if (!state.termuxInstalled) {
+              VuzStrings.t(
+                language,
+                "Chưa cài Termux trên máy. Bạn vẫn bấm 'Lấy ID' để kiểm tra Bot Token trước; để chạy server trên máy hãy cài Termux từ GitHub/F-Droid.",
+                "Termux is not installed. You can still tap 'Get ID' to verify your Bot Token; install Termux from GitHub/F-Droid to run the local server.",
+              )
+            } else {
+              VuzStrings.t(
+                language,
+                "Termux đã cài nhưng chưa cấp quyền RUN_COMMAND. Bấm 'Cấp quyền' bên dưới, rồi chép lệnh bật allow-external-apps=true dán vào Termux.",
+                "Termux is installed, but RUN_COMMAND is not granted. Tap 'Grant' below, then copy & run allow-external-apps=true in Termux.",
+              )
+            },
             style = MaterialTheme.typography.labelSmall,
             color = AmberWarning,
           )
+          if (state.termuxInstalled) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+              FilledTonalButton(
+                onClick = { runCmdLauncher.launch(PrivilegeAndTermuxBridge.PERMISSION_TERMUX_RUN_COMMAND) },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("vzbot_local_grant_perm_btn"),
+              ) {
+                Text(VuzStrings.t(language, "Cấp quyền", "Grant"), maxLines = 1)
+              }
+              OutlinedButton(
+                onClick = {
+                  val intent = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.packageName, null),
+                  )
+                  runCatching { context.startActivity(intent) }
+                },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("vzbot_local_app_settings_btn"),
+              ) {
+                Text(VuzStrings.t(language, "Cài đặt", "Settings"), maxLines = 1)
+              }
+            }
+          }
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
               onClick = {
                 val cmd = "mkdir -p ~/.termux && grep -qxF 'allow-external-apps=true' ~/.termux/termux.properties || echo 'allow-external-apps=true' >> ~/.termux/termux.properties && termux-reload-settings"
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("Termux External Apps", cmd))
-                localNote = VuzStrings.t(language, "Đã chép lệnh bật allow-external-apps=true.", "Copied allow-external-apps command.")
+                localNote = VuzStrings.t(language, "Đã chép lệnh bật allow-external-apps=true. Dán vào Termux để chạy.", "Copied allow-external-apps command. Paste into Termux.")
               },
               modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("vzbot_local_copy_ext_btn"),
             ) {
@@ -176,14 +231,26 @@ fun VzBotLocalServerPanel(
     )
 
     Spacer(Modifier.height(6.dp))
-    OutlinedTextField(
-      value = state.chatIdsInput,
-      onValueChange = vm::onChatIdsChange,
-      label = { Text(VuzStrings.t(language, "Allowed Chat ID (cách bởi dấu phẩy)", "Allowed Chat ID (comma-separated)")) },
-      placeholder = { Text("123456789") },
-      singleLine = true,
-      modifier = Modifier.fillMaxWidth().testTag("vzbot_local_chatids_input"),
-    )
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+      OutlinedTextField(
+        value = state.chatIdsInput,
+        onValueChange = vm::onChatIdsChange,
+        label = { Text(VuzStrings.t(language, "Allowed Chat ID (cách bởi dấu phẩy)", "Allowed Chat ID (comma-separated)")) },
+        placeholder = { Text("123456789") },
+        singleLine = true,
+        modifier = Modifier.weight(1f).testTag("vzbot_local_chatids_input"),
+      )
+      FilledTonalButton(
+        onClick = {
+          localNote = null
+          vm.fetchTelegramChatId(onAuditAction)
+        },
+        enabled = !state.busy,
+        modifier = Modifier.heightIn(min = 48.dp).testTag("vzbot_local_detect_chatid_btn"),
+      ) {
+        Text(VuzStrings.t(language, "Lấy ID", "Get ID"), maxLines = 1)
+      }
+    }
 
     Spacer(Modifier.height(6.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -421,16 +488,18 @@ fun VzBotLocalServerPanel(
           Text(
             VuzStrings.t(
               language,
-              "1. Cài Termux + Termux:API (từ GitHub/F-Droid).\n" +
-                "2. Trong Termux: pkg install python tmux && bash termux_server/install.sh\n" +
-                "3. Tạo bot tại @BotFather, dán BOT_TOKEN vào ô trên & bấm 'Tạo' Secret (nếu chưa đồng bộ).\n" +
-                "4. Nhắn /start cho bot để lấy Chat ID, dán vào Allowed Chat ID rồi bấm 'Đồng bộ'.\n" +
-                "5. Bấm 'Bật Server', 'Thử dry_run' rồi 'Gửi tin thử'.",
-              "1. Install Termux + Termux:API (GitHub/F-Droid).\n" +
-                "2. In Termux: pkg install python tmux && bash termux_server/install.sh\n" +
-                "3. Create bot with @BotFather, paste BOT_TOKEN above & tap 'Gen' Secret.\n" +
-                "4. Send /start to your bot to get your Chat ID, paste it & tap 'Sync'.\n" +
-                "5. Tap 'Start', 'Dry-run', then 'Test Send'.",
+              "1. Dán Bot Token (từ @BotFather) → mở Telegram nhắn /start cho bot → quay lại bấm 'Lấy ID' (tự kiểm tra token & điền Chat ID).\n" +
+                "2. Cài Termux (GitHub/F-Droid), bấm 'Cấp quyền' ở khung vàng (hoặc 'Cài đặt' → Quyền → chạy lệnh Termux).\n" +
+                "3. Bấm 'Chép lệnh quyền' → dán vào Termux chạy để bật allow-external-apps=true.\n" +
+                "4. Trong Termux, cài server: pkg install python tmux && bash termux_server/install.sh (nếu chưa có thư mục termux_server trên Termux, chép file vzbot_server.py + install.sh từ repo vào).\n" +
+                "5. Bấm 'Bật Server' → 'Đồng bộ' → 'Thử dry_run' → 'Gửi tin thử'.\n" +
+                "Mẹo: Chưa cài Termux? Bạn vẫn có thể cuộn xuống mục Telegram Bot phía dưới để kiểm tra/gửi tin trực tiếp.",
+              "1. Paste Bot Token (@BotFather) → send /start to your bot on Telegram → tap 'Get ID' here to verify & auto-fill Chat ID.\n" +
+                "2. Install Termux (GitHub/F-Droid), tap 'Grant' above (or App Settings → Permissions → Termux).\n" +
+                "3. Tap 'Copy Fix' → paste & run in Termux to enable allow-external-apps=true.\n" +
+                "4. In Termux: pkg install python tmux && bash termux_server/install.sh (copy termux_server/ from repo if not present).\n" +
+                "5. Tap 'Start' → 'Sync' → 'Dry-run' → 'Test Send'.\n" +
+                "Tip: No Termux yet? Scroll down to the direct Telegram Bot card below to test/send directly.",
             ),
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,

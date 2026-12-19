@@ -279,7 +279,7 @@ class OtaDownloadWorker(
           )
         }
 
-        TelegramNotifier.notify(context, "✅ Vuz Tool OTA: Tải & xác thực xong v$versionTag")
+        NotificationRouter.notify(context, "✅ Vuz Tool OTA: Tải & xác thực xong v$versionTag")
         Result.success(
           workDataOf(
             KEY_FILE_PATH to finalFile.absolutePath,
@@ -288,7 +288,7 @@ class OtaDownloadWorker(
           ),
         )
       } catch (t: Throwable) {
-        TelegramNotifier.notify(context, "⚠️ Vuz Tool OTA lỗi v$versionTag: ${t.javaClass.simpleName}")
+        NotificationRouter.notify(context, "⚠️ Vuz Tool OTA lỗi v$versionTag: ${t.javaClass.simpleName}")
         failResult(ERR_NETWORK, "[VZ-3006] Lỗi kết nối khi tải OTA: ${t.message ?: "Mất mạng"}")
       }
     }

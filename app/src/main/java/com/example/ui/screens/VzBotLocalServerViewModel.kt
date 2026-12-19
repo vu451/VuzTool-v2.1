@@ -8,6 +8,7 @@ import com.example.core.security.LocalBotConfigStore
 import com.example.core.security.LocalBotConfigSummary
 import com.example.data.remote.BotErrorKind
 import com.example.data.remote.BotResult
+import com.example.data.remote.BotWebhookClient
 import com.example.data.remote.LocalBotClient
 import com.example.data.remote.LocalBotHealth
 import com.example.data.remote.LocalBotStatus
@@ -50,6 +51,7 @@ class VzBotLocalServerViewModel(
 ) : AndroidViewModel(application) {
   private val store = LocalBotConfigStore(application)
   private val client = LocalBotClient()
+  private val telegramClient = BotWebhookClient()
   private val _state = MutableStateFlow(VzBotLocalUiState())
   val state: StateFlow<VzBotLocalUiState> = _state.asStateFlow()
 
@@ -87,6 +89,65 @@ class VzBotLocalServerViewModel(
         termuxPermGranted = perm.runCommandGranted,
         badge = nextBadge,
       )
+    }
+  }
+
+  fun onRunCommandPermissionResult(granted: Boolean) {
+    refreshPermissions()
+    postMsg(
+      if (granted) {
+        "Đã cấp quyền Termux RUN_COMMAND. Đảm bảo đã bật allow-external-apps=true trong Termux."
+      } else {
+        "Chưa được cấp quyền RUN_COMMAND. Bấm 'Cài đặt' → Quyền → bật chạy lệnh Termux."
+      },
+      !granted,
+    )
+  }
+
+  fun fetchTelegramChatId(onAudit: (String, String, String) -> Unit = { _, _, _ -> }) {
+    if (_state.value.busy) return
+    viewModelScope.launch {
+      _state.update { it.copy(busy = true) }
+      val cfg = resolvedConfig()
+      if (cfg.botToken.isBlank()) {
+        _state.update {
+          it.copy(
+            busy = false,
+            message = "Hãy dán Telegram Bot Token (từ @BotFather) trước rồi bấm 'Lấy ID'.",
+            messageIsError = true,
+          )
+        }
+        return@launch
+      }
+      // Save token encrypted right away so the user doesn't lose it
+      store.saveConfig(botToken = cfg.botToken)
+      val res = telegramClient.detectTelegramChatId(cfg.botToken)
+      onAudit(
+        "vzbot_local_detect_chatid",
+        "ok=${res.success} found=${res.chatIds.size}",
+        if (res.success) "INFO" else "WARN",
+      )
+      val mergedChatIds = if (res.chatIds.isNotEmpty()) {
+        val current = _state.value.chatIdsInput
+          .split(Regex("[,\\s;]+"))
+          .map { it.trim() }
+          .filter { it.isNotBlank() }
+        (current + res.chatIds).distinct().joinToString(",")
+      } else {
+        _state.value.chatIdsInput
+      }
+      if (res.chatIds.isNotEmpty()) {
+        store.saveConfig(allowedChatIds = mergedChatIds)
+      }
+      _state.update {
+        it.copy(
+          busy = false,
+          summary = store.getSummary(),
+          chatIdsInput = mergedChatIds,
+          message = res.message,
+          messageIsError = !res.success,
+        )
+      }
     }
   }
 
@@ -213,11 +274,14 @@ class VzBotLocalServerViewModel(
         null
       }
       val (termuxOk, termuxMsg) = VzBotTermuxController.stopServer(getApplication())
+      val perm = VzBotTermuxController.inspectPermission(getApplication())
       onAudit("vzbot_local_stop", "httpOk=${shutdownRes is BotResult.Success} termuxOk=$termuxOk", "INFO")
       _state.update {
         it.copy(
           busy = false,
-          badge = LocalBotBadgeState.OFFLINE,
+          termuxInstalled = perm.termuxInstalled,
+          termuxPermGranted = perm.runCommandGranted,
+          badge = if (!perm.ready) LocalBotBadgeState.NO_TERMUX_PERM else LocalBotBadgeState.OFFLINE,
           health = null,
           status = null,
           message = when {

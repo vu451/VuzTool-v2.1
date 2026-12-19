@@ -20,6 +20,13 @@ data class BotActionResult(
   val detail: String = "",
 )
 
+data class TelegramChatIdResult(
+  val success: Boolean,
+  val botUsername: String = "",
+  val chatIds: List<String> = emptyList(),
+  val message: String = "",
+)
+
 data class VuzBotMetricsSnapshot(
   val ok: Boolean = false,
   val version: String = "",
@@ -97,6 +104,76 @@ class BotWebhookClient(
       }
     }.getOrElse { e ->
       BotActionResult(false, "Lỗi kết nối Telegram: ${sanitizeSecret(e.message ?: "IOException", token)}")
+    }
+  }
+
+  /**
+   * Verifies [rawToken] via `getMe` and fetches recent unique `chat.id` values via `getUpdates`
+   * so the user can auto-fill `Allowed Chat ID` right after sending `/start` to their bot.
+   */
+  suspend fun detectTelegramChatId(rawToken: String): TelegramChatIdResult = withContext(Dispatchers.IO) {
+    val token = rawToken.trim()
+    if (token.isBlank()) {
+      return@withContext TelegramChatIdResult(false, message = "Hãy dán Telegram Bot Token (từ @BotFather) trước.")
+    }
+    val base = telegramApiBase.trimEnd('/')
+    val meRes = verifyTelegramBot(token)
+    if (!meRes.success) {
+      return@withContext TelegramChatIdResult(false, message = meRes.message)
+    }
+    val botUsername = Regex("""@([A-Za-z0-9_]+)""").find(meRes.message)?.groupValues?.getOrNull(1).orEmpty()
+
+    val req = Request.Builder()
+      .url("$base/bot$token/getUpdates?limit=20&timeout=0")
+      .header("Accept", "application/json")
+      .get()
+      .build()
+
+    runCatching {
+      httpClient.newCall(req).execute().use { resp ->
+        val body = resp.body?.string().orEmpty()
+        val json = runCatching { JSONObject(body) }.getOrNull()
+        if (!resp.isSuccessful || json?.optBoolean("ok", false) != true) {
+          val desc = json?.optString("description").orEmpty().ifBlank { "HTTP ${resp.code}" }
+          return@use TelegramChatIdResult(
+            success = false,
+            botUsername = botUsername,
+            message = "Token hợp lệ (@${botUsername.ifBlank { "bot" }}), nhưng không đọc được getUpdates: ${sanitizeSecret(desc, token)}",
+          )
+        }
+        val updates = json.optJSONArray("result") ?: JSONArray()
+        val found = linkedSetOf<String>()
+        for (i in updates.length() - 1 downTo 0) {
+          val item = updates.optJSONObject(i) ?: continue
+          val chatObj = item.optJSONObject("message")?.optJSONObject("chat")
+            ?: item.optJSONObject("edited_message")?.optJSONObject("chat")
+            ?: item.optJSONObject("my_chat_member")?.optJSONObject("chat")
+            ?: item.optJSONObject("channel_post")?.optJSONObject("chat")
+          val id = chatObj?.optLong("id")?.takeIf { it != 0L }?.toString()
+          if (!id.isNullOrBlank()) found.add(id)
+        }
+        if (found.isEmpty()) {
+          TelegramChatIdResult(
+            success = true,
+            botUsername = botUsername,
+            chatIds = emptyList(),
+            message = "Token OK (@${botUsername.ifBlank { "bot" }}) nhưng chưa có tin nhắn nào. Mở Telegram → nhắn /start cho bot rồi bấm 'Lấy ID' lại.",
+          )
+        } else {
+          TelegramChatIdResult(
+            success = true,
+            botUsername = botUsername,
+            chatIds = found.toList(),
+            message = "OK (@${botUsername.ifBlank { "bot" }}) — đã tìm thấy Chat ID: ${found.joinToString(", ")}.",
+          )
+        }
+      }
+    }.getOrElse { e ->
+      TelegramChatIdResult(
+        success = false,
+        botUsername = botUsername,
+        message = "Lỗi kết nối Telegram: ${sanitizeSecret(e.message ?: "IOException", token)}",
+      )
     }
   }
 

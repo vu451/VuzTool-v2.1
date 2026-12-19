@@ -546,6 +546,12 @@ fun OnlineCenterScreen(
 
         OnlineSubTab.BOT_WEBHOOK -> {
           item {
+            CloudBotPanel(
+              language = language,
+              onAuditAction = onAuditBridge,
+            )
+          }
+          item {
             VzBotLocalServerPanel(
               language = language,
               onAuditAction = onAuditBridge,

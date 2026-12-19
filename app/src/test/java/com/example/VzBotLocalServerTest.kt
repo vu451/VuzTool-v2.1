@@ -6,6 +6,7 @@ import com.example.core.security.LocalBotConfig
 import com.example.core.security.LocalBotConfigStore
 import com.example.data.remote.BotErrorKind
 import com.example.data.remote.BotResult
+import com.example.data.remote.BotWebhookClient
 import com.example.data.remote.LocalBotClient
 import com.example.security.VuzLogger
 import com.example.tools.PolicyEngine
@@ -361,5 +362,47 @@ class VzBotLocalServerTest {
       assertEquals("$cmd tier", PolicyTier.T2_APPROVAL_REQUIRED, d.tier)
       assertTrue("$cmd requires approval", d.requiresApproval)
     }
+  }
+
+  @Test
+  fun detectTelegramChatId_extractsIdsAndHandlesEmptyOrInvalidToken() = runBlocking {
+    val tgClient = BotWebhookClient(telegramApiBase = server.url("/").toString().trimEnd('/'))
+    val token = "12345678:ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+    // 1. Success with deduplicated chat IDs (newest first)
+    server.enqueue(
+      MockResponse().setResponseCode(200).setBody(
+        """{"ok":true,"result":{"id":999,"username":"my_vuz_bot","first_name":"Vuz"}}""",
+      ),
+    )
+    server.enqueue(
+      MockResponse().setResponseCode(200).setBody(
+        """{"ok":true,"result":[{"message":{"chat":{"id":111222333}}},{"message":{"chat":{"id":444555666}}},{"edited_message":{"chat":{"id":111222333}}}]}""",
+      ),
+    )
+    val okRes = tgClient.detectTelegramChatId(token)
+    assertTrue(okRes.success)
+    assertEquals("my_vuz_bot", okRes.botUsername)
+    assertEquals(listOf("111222333", "444555666"), okRes.chatIds)
+
+    // 2. Empty updates asks user to send /start
+    server.enqueue(
+      MockResponse().setResponseCode(200).setBody(
+        """{"ok":true,"result":{"id":999,"username":"my_vuz_bot","first_name":"Vuz"}}""",
+      ),
+    )
+    server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"result":[]}"""))
+    val emptyRes = tgClient.detectTelegramChatId(token)
+    assertTrue(emptyRes.success)
+    assertTrue(emptyRes.chatIds.isEmpty())
+    assertTrue(emptyRes.message.contains("/start"))
+
+    // 3. Invalid token sanitizes secret in error message
+    server.enqueue(
+      MockResponse().setResponseCode(401).setBody("""{"ok":false,"description":"Unauthorized $token"}"""),
+    )
+    val badRes = tgClient.detectTelegramChatId(token)
+    assertFalse(badRes.success)
+    assertFalse(badRes.message.contains(token))
   }
 }
