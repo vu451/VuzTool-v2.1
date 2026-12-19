@@ -310,6 +310,8 @@ fun VuzToolApp(
   var pendingToolWebWatch by rememberSaveable { mutableStateOf(false) }
   var pendingToolUltraLab by rememberSaveable { mutableStateOf(false) }
   var pendingToolUltraSection by rememberSaveable { mutableStateOf(UltraSection.CATALOG_200) }
+  var requestedOnlineTab by rememberSaveable { mutableStateOf(OnlineSubTab.NET_TOOLS) }
+  var onlineTabNonce by rememberSaveable { mutableIntStateOf(0) }
   var pendingAiPrompt by rememberSaveable { mutableStateOf<String?>(null) }
   var pendingStudioTab by rememberSaveable { mutableStateOf<StudioTab?>(null) }
   var pendingStudioCode by rememberSaveable { mutableStateOf<String?>(null) }
@@ -708,6 +710,11 @@ fun VuzToolApp(
                     currentDest = MainDestination.PERSONAL
                   },
                   onOpenOnlineCenter = { currentDest = MainDestination.ONLINE },
+                  onOpenVuzBot = {
+                    requestedOnlineTab = OnlineSubTab.BOT_WEBHOOK
+                    onlineTabNonce += 1
+                    currentDest = MainDestination.ONLINE
+                  },
                   onSyncNow = { syncVm.triggerSync(silent = false) },
                   onNavigateTools = { currentDest = MainDestination.TOOLS },
                   onNavigateAi = { prompt ->
@@ -1009,6 +1016,8 @@ fun VuzToolApp(
                   botBusy = botBusy,
                   vuzBotMetrics = vuzBotMetrics,
                   botChatMessages = botChatMessages,
+                  initialSubTab = requestedOnlineTab,
+                  openTabRequestNonce = onlineTabNonce,
                   onLoadBotSummary = vm::loadBotSummary,
                   onSaveBotConfig = vm::saveBotConfig,
                   onClearTelegramToken = vm::clearTelegramToken,

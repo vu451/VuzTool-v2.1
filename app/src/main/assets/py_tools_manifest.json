@@ -6,10 +6,10 @@
       "name": "LoadTest Ultra",
       "filename": "lt_ultra.py",
       "version": "4.0.0",
-      "sha256": "3824007f76aa062760b36a311dea5627bf772b911e090a88c23f99caab93ddab",
+      "sha256": "68b3b4175280e43f3a5354571c93eba25f4f9a491710e3ca33e7648bb60d545e",
       "target_path": "$HOME/.vuztool/py_tools/lt_ultra.py",
-      "summary_vi": "Load test HTTP 6 chế độ (Constant, Ramp, Step, Spike, Wave, Burst), Circuit Breaker & báo cáo JSON/CSV/HTML",
-      "summary_en": "6-pattern HTTP load tester with Circuit Breaker, Pre-Flight DNS/SSL & JSON/CSV/HTML reports",
+      "summary_vi": "LoadTest Ultra v4.0: 6 chế độ tải, cảnh báo Webhook HMAC (nối VuzBot), Status API (/status) & chế độ Monitor không tạo tải",
+      "summary_en": "LoadTest Ultra v4.0: 6 load patterns, HMAC webhook alerts (VuzBot-compatible), Status API (/status) & no-load Monitor mode",
       "sample_args": "--url https://httpbin.org/get -w 5 -d 10 --headless --json"
     },
     {

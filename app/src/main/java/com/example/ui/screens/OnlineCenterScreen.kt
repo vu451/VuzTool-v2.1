@@ -58,11 +58,11 @@ import com.example.ui.theme.*
 import org.json.JSONArray
 import org.json.JSONObject
 
-private enum class OnlineSubTab(val labelVi: String, val labelEn: String) {
+enum class OnlineSubTab(val labelVi: String, val labelEn: String) {
   NET_TOOLS("Mạng", "Net"),
   SERVER_KEYS("Server & Key", "Server & Key"),
   LAN_SCANNER("LAN", "LAN"),
-  BOT_WEBHOOK("Bot", "Bot"),
+  BOT_WEBHOOK("🤖 Bot", "🤖 Bot"),
   LOADTEST_PY("Load & Py", "Load & Py"),
   ULTRA_LAB("Ultra", "Ultra"),
 }
@@ -80,6 +80,8 @@ fun OnlineCenterScreen(
   botBusy: Boolean = false,
   vuzBotMetrics: VuzBotMetricsSnapshot? = null,
   botChatMessages: List<BotChatTurn> = emptyList(),
+  initialSubTab: OnlineSubTab = OnlineSubTab.NET_TOOLS,
+  openTabRequestNonce: Int = 0,
   onLoadBotSummary: () -> Unit = {},
   onSaveBotConfig: (telegramToken: String?, chatId: String, webhookUrl: String?) -> Unit = { _, _, _ -> },
   onClearTelegramToken: () -> Unit = {},
@@ -100,7 +102,10 @@ fun OnlineCenterScreen(
   val netScope = rememberCoroutineScope()
   var netDoctorRunning by remember { mutableStateOf(false) }
   var netDoctorReport by remember { mutableStateOf<NetworkDoctorReport?>(null) }
-  var activeSubTab by rememberSaveable { mutableStateOf(OnlineSubTab.NET_TOOLS) }
+  var activeSubTab by rememberSaveable { mutableStateOf(initialSubTab) }
+  LaunchedEffect(openTabRequestNonce) {
+    if (openTabRequestNonce > 0) activeSubTab = initialSubTab
+  }
   var hostInput by rememberSaveable { mutableStateOf("cloudflare.com") }
   var urlInput by rememberSaveable { mutableStateOf("https://example.com/?utm_source=social&fbclid=demo123") }
   val cleanedUrl = remember(urlInput) { OnlineSpeedAndWebTools.sanitizeTrackingUrl(urlInput) }
@@ -540,6 +545,13 @@ fun OnlineCenterScreen(
         }
 
         OnlineSubTab.BOT_WEBHOOK -> {
+          item {
+            VuzBotWebTaskPanel(
+              language = language,
+              onAuditAction = onAuditBridge,
+              onSendResultToBot = { summary -> onSendVuzBotNotify(summary, null, null) },
+            )
+          }
           item {
             CyberCard(accentColor = ElectricPurple) {
               Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

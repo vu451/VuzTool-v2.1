@@ -75,6 +75,20 @@ fun LoadTestUltraPanel(
   var activeStopSignal by remember { mutableStateOf<AtomicBoolean?>(null) }
   var exportMessage by remember { mutableStateOf<String?>(null) }
 
+  var monitorRunning by remember { mutableStateOf(false) }
+  var monitorWarnMsInput by rememberSaveable { mutableStateOf("1500") }
+  var monitorIntervalInput by rememberSaveable { mutableStateOf("5") }
+  var monitorStateLabel by remember { mutableStateOf("OK") }
+  var monitorLog by remember { mutableStateOf<List<String>>(emptyList()) }
+  var monitorJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+  DisposableEffect(Unit) {
+    onDispose {
+      monitorJob?.cancel()
+      activeStopSignal?.set(true)
+    }
+  }
+
   fun applyPreset(url: String, method: UltraHttpMethod, pattern: UltraLoadPattern, workers: Float, dur: Float) {
     urlInput = url
     val host = runCatching { URI(url).host.orEmpty() }.getOrDefault("")
@@ -397,6 +411,101 @@ fun LoadTestUltraPanel(
       }
     }
 
+    // Standalone Monitor Mode (v4.0 — no load generated, pushes state transitions to VuzBot)
+    Spacer(Modifier.height(8.dp))
+    Surface(
+      color = ObsidianBg,
+      shape = RoundedCornerShape(10.dp),
+      border = BorderStroke(1.dp, (if (monitorRunning) EmeraldSuccess else SurfaceBorder).copy(alpha = 0.7f)),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            VuzStrings.t(language, "Chế độ Giám sát (v4.0 • không tạo tải)", "Monitor Mode (v4.0 • no load)"),
+            style = MaterialTheme.typography.labelLarge,
+            color = if (monitorRunning) EmeraldSuccess else NeonCyan,
+          )
+          NeonBadge(
+            text = if (monitorRunning) monitorStateLabel else "OFF",
+            color = when {
+              !monitorRunning -> TextMuted
+              monitorStateLabel == "OK" -> EmeraldSuccess
+              monitorStateLabel == "LAGGING" -> AmberWarning
+              else -> RoseDanger
+            },
+          )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = monitorIntervalInput,
+            onValueChange = { monitorIntervalInput = it.filter { ch -> ch.isDigit() }.take(3) },
+            label = { Text(VuzStrings.t(language, "Chu kỳ (giây)", "Interval (s)")) },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+          )
+          OutlinedTextField(
+            value = monitorWarnMsInput,
+            onValueChange = { monitorWarnMsInput = it.filter { ch -> ch.isDigit() }.take(5) },
+            label = { Text(VuzStrings.t(language, "Cảnh báo (ms)", "Alert (ms)")) },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+          )
+        }
+        FilledTonalButton(
+          onClick = {
+            if (monitorRunning) {
+              monitorJob?.cancel()
+              monitorJob = null
+              monitorRunning = false
+            } else {
+              val target = urlInput.trim()
+              val intervalSec = (monitorIntervalInput.toLongOrNull() ?: 5L).coerceIn(2L, 120L)
+              val warnMs = (monitorWarnMsInput.toLongOrNull() ?: 1500L).coerceAtLeast(0L)
+              monitorRunning = true
+              monitorStateLabel = "OK"
+              monitorLog = listOf("Bắt đầu giám sát $target (mỗi ${intervalSec}s)...")
+              monitorJob = scope.launch {
+                var fails = 0
+                var prevState = "OK"
+                while (true) {
+                  val beat = engine.runMonitorOnce(target)
+                  fails = if (beat.ok) 0 else fails + 1
+                  val st = LoadTestUltraEngine.evaluateMonitorState(beat.ok, beat.latencyMs, fails, warnMs)
+                  monitorStateLabel = st
+                  val ts = java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(java.util.Date(beat.timestampMs))
+                  val icon = when (st) { "OK" -> "✓"; "LAGGING" -> "⚠"; else -> "✗" }
+                  val line = "[$ts] $icon ${beat.latencyMs}ms HTTP ${beat.statusCode} ${beat.error}".trim()
+                  monitorLog = (listOf(line) + monitorLog).take(6)
+                  if (st != prevState) {
+                    val alertMsg = LoadTestUltraEngine.formatMonitorAlert(target, st, beat.latencyMs, beat.statusCode, fails)
+                    onPushToVuzBot?.invoke(alertMsg)
+                    prevState = st
+                  }
+                  kotlinx.coroutines.delay(intervalSec * 1000L)
+                }
+              }
+            }
+          },
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("loadtest_ultra_monitor_btn"),
+        ) {
+          Icon(if (monitorRunning) Icons.Filled.Stop else Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text(
+            if (monitorRunning) VuzStrings.t(language, "Dừng giám sát", "Stop Monitor")
+            else VuzStrings.t(language, "Bật giám sát uptime", "Start Uptime Monitor"),
+          )
+        }
+        if (monitorLog.isNotEmpty()) {
+          Text(
+            monitorLog.joinToString("\n"),
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = TextSecondary,
+          )
+        }
+      }
+    }
+
     // Pre-Flight Results
     preflightReport?.let { pf ->
       Spacer(Modifier.height(10.dp))
@@ -433,13 +542,50 @@ fun LoadTestUltraPanel(
     if (snapshot.phase != UltraTestPhase.IDLE) {
       Spacer(Modifier.height(10.dp))
       snapshot.validationError?.let { err ->
+        val blockedHost = remember(err, urlInput) {
+          if (err.contains("Allowlist", ignoreCase = true)) {
+            runCatching { URI(urlInput.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
+          } else ""
+        }
         Surface(
           color = RoseDanger.copy(alpha = 0.12f),
           shape = RoundedCornerShape(10.dp),
           border = BorderStroke(1.dp, RoseDanger.copy(alpha = 0.5f)),
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().testTag("loadtest_ultra_validation_error"),
         ) {
-          Text(err, style = MaterialTheme.typography.bodySmall, color = RoseDanger, modifier = Modifier.padding(10.dp))
+          Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(err, style = MaterialTheme.typography.bodySmall, color = RoseDanger)
+            if (blockedHost.isNotBlank()) {
+              Text(
+                VuzStrings.t(
+                  language,
+                  "Bảo vệ an toàn: app chỉ gửi tải tới tên miền bạn tự cho phép. Chỉ thêm nếu bạn là chủ sở hữu hoặc được ủy quyền.",
+                  "Safety guard: only hosts you explicitly allow can be tested. Add it only if you own or have permission.",
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+              )
+              FilledTonalButton(
+                onClick = {
+                  val current = allowlistInput.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                  if (current.none { it.equals(blockedHost, true) }) {
+                    allowlistInput = (current + blockedHost).joinToString(", ")
+                  }
+                  ownerConfirmed = true
+                  exportMessage = VuzStrings.t(
+                    language,
+                    "Đã thêm '$blockedHost' vào Authorized Host Allowlist. Nhấn Chạy Ultra để thử lại.",
+                    "Added '$blockedHost' to Authorized Host Allowlist. Tap Run Ultra to retry.",
+                  )
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("loadtest_ultra_add_allowlist_btn"),
+              ) {
+                Icon(Icons.Filled.AddModerator, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(VuzStrings.t(language, "Thêm '$blockedHost' vào Allowlist", "Add '$blockedHost' to Allowlist"), maxLines = 1)
+              }
+            }
+          }
         }
       }
       if (snapshot.validationError == null) {

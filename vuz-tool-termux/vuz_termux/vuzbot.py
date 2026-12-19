@@ -427,6 +427,15 @@ class Core:
             return self._confirm(platform, user, arg)
         if cmd == "/audit":
             return self._audit_tail()
+        if cmd == "/webtask":
+            parts = arg.split(None, 1)
+            if not parts:
+                return "Dùng: /webtask <url> [mô tả công việc, vd: điền sbd 01023456 lấy điểm]"
+            url_t = parts[0]
+            desc_t = parts[1] if len(parts) > 1 else ""
+            res = _webtask_run_lookup(url_t, desc_t)
+            audit(platform, user, "webtask", not res.startswith(("⛔", "⚠️")), url_t[:80])
+            return res
         return "❓ Lệnh không có. Gõ /help để xem danh sách."
 
     def _ask(self, platform, user, text) -> str:
@@ -517,8 +526,134 @@ HELP_TEXT = (
     "• /status · /stats · /whoami · /ping\n"
     "• /alert <nội dung> – phát sóng thông báo tới mọi kênh\n"
     "• /tools – danh sách tool   • /run <tên> – chạy tool   • /confirm <mã>\n"
+    "• /webtask <url> <mô tả> – vào web điền form & lấy kết quả\n"
     "• /audit – nhật ký hành động   • /id – xem ID của bạn"
 )
+
+
+
+# --------------------------------------------------------------------------- web task (an toàn, chỉ đọc/truy vấn)
+def _is_safe_webtask_url(url: str) -> tuple[bool, str]:
+    import ipaddress, socket
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+    except Exception:
+        return False, "URL không hợp lệ"
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False, "Chỉ hỗ trợ http:// hoặc https://"
+    host = parsed.hostname.lower()
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return True, url.strip()
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+                return False, f"Đã chặn địa chỉ nội bộ ({host})"
+    except Exception:
+        pass
+    return True, url.strip()
+
+
+def _webtask_strip_html(raw: str) -> list[str]:
+    import html as _html
+    s = re.sub(r"(?is)<(script|style|noscript|svg|iframe)[^>]*>.*?</\1>", " ", raw)
+    s = re.sub(r"(?s)<!--.*?-->", " ", s)
+    s = re.sub(r"(?i)</?(p|div|br|li|tr|h[1-6]|section|article|pre)[^>]*>", "\n", s)
+    s = re.sub(r"(?is)<[^>]+>", " ", s)
+    s = _html.unescape(s)
+    out = []
+    for ln in s.splitlines():
+        clean = re.sub(r"[ \t\r\f]+", " ", ln).strip()
+        if len(clean) >= 2 and clean not in out:
+            out.append(clean)
+    return out
+
+
+def _webtask_run_lookup(url: str, desc: str) -> str:
+    ok, clean_url = _is_safe_webtask_url(url)
+    if not ok:
+        return f"⛔ {clean_url}"
+    # Trích tham số key=val hoặc sbd/mssv từ mô tả công việc
+    pairs = {}
+    for m in re.finditer(r"([a-zA-Z0-9_]+)\s*[:=]\s*([^\s,;]+)", desc):
+        k, v = m.group(1).lower(), m.group(2).strip("\"'")
+        if k not in ("http", "https"):
+            pairs[k] = v
+    if "sbd" not in pairs:
+        m = re.search(r"(?:sbd|số báo danh|so bao danh|roll)\s*(?:là|=|:|\s)\s*([A-Za-z0-9\-_]{3,24})", desc, re.I)
+        if m:
+            pairs["sbd"] = m.group(1)
+    if "mssv" not in pairs:
+        m = re.search(r"(?:mssv|mã học sinh|ma hoc sinh|mã sinh viên)\s*(?:là|=|:|\s)\s*([A-Za-z0-9\-_]{3,24})", desc, re.I)
+        if m:
+            pairs["mssv"] = m.group(1)
+
+    req_headers = {"User-Agent": "Mozilla/5.0 (Linux; Android 14) VuzBot/1.2"}
+    import http.cookiejar
+    cj = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+    try:
+        req = urllib.request.Request(clean_url, headers=req_headers)
+        with opener.open(req, timeout=12) as resp:
+            page = resp.read(262144).decode("utf-8", errors="replace")
+            final_url = resp.geturl()
+    except Exception as e:
+        return f"⚠️ Không tải được trang: {e}"
+
+    if "captcha" in page.lower() or "recaptcha" in page.lower():
+        return "⚠️ Trang có CAPTCHA — hãy mở trực tiếp trên trình duyệt để xác minh thủ công."
+
+    # Nếu có form và có dữ liệu điền thì tự gửi biểu mẫu GET/POST (giữ nguyên hidden CSRF token)
+    fm = re.search(r"(?is)<form\b([^>]*)>(.*?)</form>", page)
+    if fm and pairs:
+        f_attrs, f_body = fm.group(1), fm.group(2)
+        m_act = re.search(r'action\s*=\s*["\']([^"\']*)["\']', f_attrs, re.I)
+        m_meth = re.search(r'method\s*=\s*["\']([^"\']*)["\']', f_attrs, re.I)
+        action = urllib.parse.urljoin(final_url, m_act.group(1) if m_act else final_url)
+        method = (m_meth.group(1) if m_meth else "GET").upper()
+        ok_a, clean_action = _is_safe_webtask_url(action)
+        if not ok_a:
+            return f"⛔ Form action bị chặn: {clean_action}"
+        fields = {}
+        first_text = None
+        for im in re.finditer(r"(?is)<input\b([^>]*)/?>", f_body):
+            ia = im.group(1)
+            nm = re.search(r'name\s*=\s*["\']([^"\']+)["\']', ia, re.I)
+            if not nm:
+                continue
+            fname = nm.group(1)
+            tm = re.search(r'type\s*=\s*["\']([^"\']+)["\']', ia, re.I)
+            ftype = (tm.group(1) if tm else "text").lower()
+            vm = re.search(r'value\s*=\s*["\']([^"\']*)["\']', ia, re.I)
+            fval = vm.group(1) if vm else ""
+            if ftype == "hidden":
+                fields[fname] = fval
+            elif ftype in ("text", "search", "number", "tel") and first_text is None:
+                first_text = fname
+            for k, v in pairs.items():
+                if k in fname.lower() or fname.lower() in k:
+                    fields[fname] = v
+        if not any(v in fields.values() for v in pairs.values()) and first_text:
+            fields[first_text] = next(iter(pairs.values()))
+        try:
+            if method == "POST":
+                data = urllib.parse.urlencode(fields).encode("utf-8")
+                req2 = urllib.request.Request(clean_action, data=data, headers=req_headers, method="POST")
+            else:
+                sep = "&" if "?" in clean_action else "?"
+                req2 = urllib.request.Request(clean_action + sep + urllib.parse.urlencode(fields), headers=req_headers)
+            with opener.open(req2, timeout=15) as resp2:
+                page = resp2.read(262144).decode("utf-8", errors="replace")
+        except Exception as e:
+            return f"⚠️ Gửi biểu mẫu thất bại: {e}"
+
+    lines = _webtask_strip_html(page)
+    kws = ["điểm", "tổng", "toán", "văn", "anh", "kết quả", "sbd", "score", "result", "total"]
+    kws += [v.lower() for v in pairs.values() if len(v) >= 3]
+    matched = [ln for ln in lines if any(k in ln.lower() for k in kws)]
+    chosen = (matched or lines)[:12]
+    return "🌐 Kết quả Web Task:\n" + "\n".join(f"• {ln}" for ln in chosen)
 
 
 # --------------------------------------------------------------------------- kênh: Telegram

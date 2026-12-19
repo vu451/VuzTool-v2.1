@@ -346,6 +346,69 @@ class LoadTestUltraEngine(
         "Req=${snap.totalRequests} OK=${snap.successRequests} Fail=${snap.failedRequests} (${"%.1f".format(snap.errorRatePct)}%)\n" +
         "RPS=${"%.1f".format(snap.overallRps)} (Peak ${"%.1f".format(snap.peakRps)}) | Avg=${"%.0f".format(snap.avgLatencyMs)}ms P95=${snap.p95LatencyMs}ms"
     }
+
+    fun evaluateMonitorState(
+      ok: Boolean,
+      latencyMs: Long,
+      consecutiveFails: Int,
+      latencyWarnMs: Long,
+    ): String = when {
+      consecutiveFails >= 3 -> "DOWN"
+      !ok || (latencyWarnMs > 0L && latencyMs >= latencyWarnMs) -> "LAGGING"
+      else -> "OK"
+    }
+
+    fun formatMonitorAlert(url: String, newState: String, latencyMs: Long, statusCode: Int, consecutiveFails: Int): String =
+      when (newState) {
+        "DOWN" -> "🔴 $url KHÔNG PHẢN HỒI ($consecutiveFails lần liên tiếp, HTTP $statusCode)."
+        "LAGGING" -> "🟠 $url đang chậm/lỗi — ${latencyMs}ms (HTTP $statusCode)."
+        else -> "✅ $url đã ổn định trở lại (${latencyMs}ms, HTTP $statusCode)."
+      }
+  }
+
+  data class MonitorBeat(
+    val timestampMs: Long,
+    val ok: Boolean,
+    val statusCode: Int,
+    val latencyMs: Long,
+    val error: String = "",
+  )
+
+  suspend fun runMonitorOnce(targetUrl: String, timeoutSec: Int = 10): MonitorBeat = withContext(Dispatchers.IO) {
+    val clean = targetUrl.trim()
+    val (pubOk, pubErr) = runCatching {
+      val uri = URI(clean)
+      val host = uri.host?.lowercase().orEmpty()
+      if (host == "127.0.0.1" || host == "localhost") {
+        (uri.scheme?.lowercase() in setOf("http", "https")) to null
+      } else {
+        WebWatchManager.validatePublicWebUrl(clean, allowLoopbackForTest = false)
+      }
+    }.getOrElse { false to "URL không hợp lệ" }
+    if (!pubOk) {
+      return@withContext MonitorBeat(System.currentTimeMillis(), ok = false, statusCode = 0, latencyMs = 0L, error = pubErr ?: "Blocked URL")
+    }
+
+    val client = OkHttpClient.Builder()
+      .connectTimeout(timeoutSec.coerceIn(2, 30).toLong(), TimeUnit.SECONDS)
+      .readTimeout(timeoutSec.coerceIn(2, 30).toLong(), TimeUnit.SECONDS)
+      .followRedirects(true)
+      .build()
+    val t0 = System.nanoTime()
+    runCatching {
+      val req = Request.Builder()
+        .url(clean)
+        .header("User-Agent", "LoadTestUltra-Monitor/4.0 VuzTool/${BuildConfig.VERSION_NAME}")
+        .get()
+        .build()
+      client.newCall(req).execute().use { resp ->
+        val dt = max(1L, (System.nanoTime() - t0) / 1_000_000L)
+        MonitorBeat(System.currentTimeMillis(), ok = resp.code < 500, statusCode = resp.code, latencyMs = dt)
+      }
+    }.getOrElse { ex ->
+      val dt = max(1L, (System.nanoTime() - t0) / 1_000_000L)
+      MonitorBeat(System.currentTimeMillis(), ok = false, statusCode = 0, latencyMs = dt, error = ex.message?.take(80) ?: "Network error")
+    }
   }
 
   suspend fun runPreflightChecks(config: UltraLoadConfig): PreflightDiagnosticsReport = withContext(Dispatchers.IO) {

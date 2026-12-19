@@ -93,6 +93,7 @@ fun DashboardScreen(
   webWatchesCount: Int = 0,
   webWatchAlertsCount: Int = 0,
   onOpenWebWatch: () -> Unit = {},
+  onOpenVuzBot: () -> Unit = onOpenOnlineCenter,
 ) {
   val context = LocalContext.current
   val vuzColors = LocalVuzColors.current
@@ -381,6 +382,55 @@ fun DashboardScreen(
               color = secondary,
               maxLines = 1,
             )
+          }
+        }
+      }
+    }
+
+    // 2b. Prominent VuzBot & Web Task Quick Entry (visible in Developer/Pro mode)
+    if (appMode == AppMode.DEVELOPER) {
+      item {
+        CyberCard(
+          accentColor = ElectricPurple.copy(alpha = 0.75f),
+          modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onOpenVuzBot() }
+            .testTag("dashboard_vuzbot_card"),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(
+              modifier = Modifier.weight(1f),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Icon(Icons.Filled.SmartToy, contentDescription = null, tint = ElectricPurple, modifier = Modifier.size(22.dp))
+              Column {
+                Text(
+                  text = VuzStrings.t(language, "VuzBot & Web Task (Tự động điền form)", "VuzBot & Web Task Automation"),
+                  style = MaterialTheme.typography.labelLarge,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  fontWeight = FontWeight.Bold,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = VuzStrings.t(
+                    language,
+                    "Đưa link + mô tả việc (vd: tra điểm SBD) • Điều khiển Bot & Server local",
+                    "Give a link + task prompt (e.g. score lookup) • Control Bot & local server",
+                  ),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, tint = ElectricPurple, modifier = Modifier.size(18.dp))
           }
         }
       }

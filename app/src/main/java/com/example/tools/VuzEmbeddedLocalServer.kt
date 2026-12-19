@@ -361,6 +361,12 @@ object VuzEmbeddedLocalServer {
           statusCode = 200
           writeJson(output, 200, json, sendBody)
         }
+        method in setOf("GET", "HEAD") && (path == "/tracuu" || path == "/tracuu/") -> {
+          val sbd = parseQueryParam(queryStr, "sbd").trim().take(24)
+          val html = buildDemoLookupHtml(sbd)
+          statusCode = 200
+          writeBytes(output, 200, "text/html; charset=utf-8", html.toByteArray(StandardCharsets.UTF_8), sendBody, isStatic = false)
+        }
         method == "GET" && path == "/api/local/status" -> {
           val provided = extractToken(headers)
           if (!isTokenValid(provided)) {
@@ -443,6 +449,65 @@ object VuzEmbeddedLocalServer {
   private fun isAllowedLoopbackOrigin(origin: String, port: Int): Boolean {
     val clean = origin.trim().lowercase().trimEnd('/')
     return clean == "http://127.0.0.1:$port" || clean == "http://localhost:$port"
+  }
+
+  private fun escapeHtml(raw: String): String = raw
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")
+    .replace("\"", "&quot;")
+    .replace("'", "&#39;")
+
+  private fun buildDemoLookupHtml(sbdRaw: String): String {
+    val safeSbd = escapeHtml(sbdRaw)
+    val resultSection = if (safeSbd.isBlank()) {
+      "<p class=\"hint\">Nhập SBD bất kỳ (ví dụ: <strong>01023456</strong>) để xem kết quả mẫu cho VuzBot Web Task.</p>"
+    } else {
+      val seed = (sbdRaw.hashCode() and 0x7fffffff)
+      val toan = 6.5 + ((seed % 35) / 10.0)
+      val van = 6.0 + (((seed / 7) % 35) / 10.0)
+      val anh = 6.2 + (((seed / 13) % 36) / 10.0)
+      val total = ((toan + van + anh) * 100).toInt() / 100.0
+      val rank = when {
+        total >= 25.0 -> "Giỏi"
+        total >= 21.0 -> "Khá"
+        else -> "Đạt"
+      }
+      """
+      <h2>Kết quả tra cứu — SBD: $safeSbd</h2>
+      <table>
+        <tr><th>Môn thi</th><th>Điểm</th></tr>
+        <tr><td>Toán</td><td>${"%.1f".format(java.util.Locale.US, toan)}</td></tr>
+        <tr><td>Ngữ văn</td><td>${"%.1f".format(java.util.Locale.US, van)}</td></tr>
+        <tr><td>Tiếng Anh</td><td>${"%.1f".format(java.util.Locale.US, anh)}</td></tr>
+        <tr><th>Tổng điểm</th><th>${"%.2f".format(java.util.Locale.US, total)}</th></tr>
+        <tr><td>Xếp loại</td><td>$rank (Dữ liệu mẫu cục bộ)</td></tr>
+      </table>
+      """.trimIndent()
+    }
+    return """<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tra cứu điểm mẫu — Vz Tool Local</title>
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <main class="shell">
+    <section class="card">
+      <div class="badge">TRANG MẪU KIỂM THỬ VUZBOT</div>
+      <h1>Tra cứu điểm thi (Demo Local)</h1>
+      <form id="lookup-form" method="GET" action="/tracuu">
+        <label for="sbd-input">Số báo danh (SBD)</label><br />
+        <input id="sbd-input" name="sbd" type="text" placeholder="Ví dụ: 01023456" value="$safeSbd" required />
+        <button type="submit">Tra cứu điểm</button>
+      </form>
+    </section>
+    <section class="card">$resultSection</section>
+  </main>
+</body>
+</html>"""
   }
 
   private fun parseQueryParam(query: String, key: String): String {
@@ -569,6 +634,8 @@ button{min-height:48px;padding:0 16px;border:none;border-radius:12px;font-weight
 button.secondary{background:#233252;color:#e6eefc}
 .out{margin:0;padding:12px;border-radius:10px;background:#050811;color:#8ff7d1;overflow-x:auto;font-size:12px;line-height:1.45;border:1px solid #172440}
 .guide ol{margin:0;padding-left:20px;color:#c7d5f0;line-height:1.6}code{color:#00e5ff}
+input{width:100%;min-height:48px;margin:8px 0 10px;padding:0 12px;border-radius:10px;border:1px solid #2b4170;background:#050811;color:#e6eefc;font-size:16px}
+table{width:100%;border-collapse:collapse;margin-top:8px}th,td{padding:10px;border-bottom:1px solid #1f2e4f;text-align:left}th{color:#00e5ff}.hint{color:#9eb2d4}
 @media(min-width:600px){.grid{grid-template-columns:repeat(4,1fr)}}"""
 
   private const val USER_PORTAL_JS = """(function(){

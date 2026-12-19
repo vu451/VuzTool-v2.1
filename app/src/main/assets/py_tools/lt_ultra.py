@@ -20,6 +20,12 @@
     - Retry with Exponential Backoff + Jitter
     - Connection Pooling + Keep-Alive
     - Graceful Shutdown (Ctrl+C / q key)
+    - Webhook Alerts on lag / high error rate / circuit-breaker trip
+      (HMAC-signed, wire-compatible with vuzbot.py's /notify endpoint)
+    - Pull Status API (GET /status) for external tools to poll live stats
+    - Standalone Monitor Mode: lightweight heartbeat watch (no load
+      generated) to catch lag/outage from any cause, including a DDoS
+      that isn't coming from this tool
 
     INSTALL:
         pkg update && pkg install python ncurses
@@ -48,6 +54,8 @@ try:
     import curses
 except ImportError:
     curses = None  # type: ignore
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -66,6 +74,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum, auto
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, urlencode
 
@@ -89,7 +98,7 @@ except ImportError as e:
 APP_NAME = "LOADTEST ULTRA"
 APP_VERSION = "4.0.0"
 APP_CODENAME = "NEON STORM"
-APP_TAGLINE = "Ultimate HTTP Load Testing - Termux Ready"
+APP_TAGLINE = "Cong cu kiem tra chiu tai HTTP - san sang cho Termux"
 
 # Timing defaults
 DEFAULT_TIMEOUT = 20            # seconds per request (increased for slow sites)
@@ -126,6 +135,15 @@ BROWSER_HEADERS = {
     "Connection": "keep-alive",
     "Upgrade-Insecure-Requests": "1",
 }
+
+
+def resolve_secret_env(value: str) -> str:
+    """Resolve a secret: '@env:NAME' reads from an environment variable so
+    the real value never has to sit in a config file or shell history;
+    anything else is used as-is. Same convention as vuzbot.py."""
+    if value and value.startswith("@env:"):
+        return os.environ.get(value[5:], "")
+    return value or ""
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -295,6 +313,22 @@ class TestConfig:
     run_ssl_check: bool = True
     run_connectivity_check: bool = True
 
+    # --- Alerting (push a webhook notification when the target lags,
+    #     errors heavily, or the circuit breaker trips) ---
+    alert_webhook_url: str = ""
+    alert_webhook_secret: str = ""        # supports "@env:NAME"
+    alert_latency_ms: float = 0.0         # 0 = disabled; fires when P95 >= this
+    alert_error_rate_pct: float = 50.0    # fires when error rate (%) >= this
+    alert_cooldown_seconds: int = 60      # kept for future repeat-alert use
+    alert_on_complete: bool = False       # send a summary alert when test ends
+
+    # --- Status API (pull): lets another tool (e.g. a notification bot)
+    #     poll GET /status for live numbers at any time ---
+    status_api_enabled: bool = False
+    status_api_host: str = "127.0.0.1"
+    status_api_port: int = 8795
+    status_api_token: str = ""            # optional bearer token, "@env:NAME"
+
     # --- Output ---
     output_dir: str = "./lt_ultra_results"
     save_json: bool = True
@@ -312,14 +346,14 @@ class TestConfig:
             errors.append("URL phai bat dau bang http:// hoac https://")
 
         if self.workers < 1:
-            errors.append("Workers phai >= 1.")
+            errors.append("So luong worker phai >= 1.")
         elif self.workers > MAX_WORKERS_HARD:
-            errors.append(f"Workers toi da {MAX_WORKERS_HARD}.")
+            errors.append(f"So luong worker toi da la {MAX_WORKERS_HARD}.")
 
         if self.duration_seconds < 1:
-            errors.append("Duration phai >= 1 giay.")
+            errors.append("Thoi luong test phai >= 1 giay.")
         elif self.duration_seconds > MAX_DURATION_HARD:
-            errors.append(f"Duration toi da {MAX_DURATION_HARD} giay.")
+            errors.append(f"Thoi luong test toi da {MAX_DURATION_HARD} giay.")
 
         if self.timeout < 1:
             errors.append("Timeout phai >= 1 giay.")
@@ -327,15 +361,15 @@ class TestConfig:
             errors.append(f"Timeout toi da {MAX_TIMEOUT_HARD} giay.")
 
         if self.think_time_min < 0 or self.think_time_max < 0:
-            errors.append("Think time khong duoc am.")
+            errors.append("Think time (thoi gian nghi) khong duoc am.")
         elif self.think_time_min > self.think_time_max:
-            errors.append("think_time_min phai <= think_time_max.")
+            errors.append("think_time_min phai nho hon hoac bang think_time_max.")
 
         if self.pattern == LoadPattern.STEP and not self.steps:
-            errors.append("Pattern STEP can it nhat 1 step.")
+            errors.append("Mau tai STEP can it nhat 1 buoc (step).")
 
         if self.pattern == LoadPattern.RAMP_UP and self.ramp_seconds < 1:
-            errors.append("Ramp-up can >= 1 giay.")
+            errors.append("Thoi gian ramp-up can >= 1 giay.")
 
         if self.pattern == LoadPattern.WAVE:
             if self.wave_min < 1:
@@ -343,19 +377,28 @@ class TestConfig:
             if self.wave_max < self.wave_min:
                 errors.append("Wave max phai >= wave min.")
             if self.wave_period < 2:
-                errors.append("Wave period phai >= 2 giay.")
+                errors.append("Chu ky wave (wave_period) phai >= 2 giay.")
 
         if self.pattern == LoadPattern.BURST:
             if self.burst_size < 1:
                 errors.append("Burst size phai >= 1.")
             if self.burst_interval < 1:
-                errors.append("Burst interval phai >= 1 giay.")
+                errors.append("Khoang cach giua cac burst phai >= 1 giay.")
 
         if self.rate_limit_rps < 0:
-            errors.append("Rate limit khong duoc am.")
+            errors.append("Rate limit (gioi han toc do) khong duoc am.")
 
         if self.retry.max_retries < 0:
-            errors.append("Max retries khong duoc am.")
+            errors.append("So lan thu lai toi da khong duoc am.")
+
+        if self.alert_latency_ms < 0:
+            errors.append("alert_latency_ms khong duoc am.")
+        if not (0 <= self.alert_error_rate_pct <= 100):
+            errors.append("alert_error_rate_pct phai trong khoang 0-100.")
+        if self.alert_cooldown_seconds < 1:
+            errors.append("alert_cooldown_seconds phai >= 1.")
+        if not (1 <= self.status_api_port <= 65535):
+            errors.append("status_api_port phai trong khoang 1-65535.")
 
         return errors
 
@@ -407,6 +450,16 @@ class TestConfig:
             "auto_throttle": self.auto_throttle,
             "circuit_breaker": self.circuit_breaker_enabled,
             "output_dir": self.output_dir,
+            "alert_webhook_url": self.alert_webhook_url,
+            "alert_webhook_secret": self.alert_webhook_secret,
+            "alert_latency_ms": self.alert_latency_ms,
+            "alert_error_rate_pct": self.alert_error_rate_pct,
+            "alert_cooldown_seconds": self.alert_cooldown_seconds,
+            "alert_on_complete": self.alert_on_complete,
+            "status_api_enabled": self.status_api_enabled,
+            "status_api_host": self.status_api_host,
+            "status_api_port": self.status_api_port,
+            "status_api_token": self.status_api_token,
         }
 
     @classmethod
@@ -451,6 +504,16 @@ class TestConfig:
         cfg.auto_throttle = d.get("auto_throttle", False)
         cfg.circuit_breaker_enabled = d.get("circuit_breaker", False)
         cfg.output_dir = d.get("output_dir", "./lt_ultra_results")
+        cfg.alert_webhook_url = d.get("alert_webhook_url", "")
+        cfg.alert_webhook_secret = d.get("alert_webhook_secret", "")
+        cfg.alert_latency_ms = d.get("alert_latency_ms", 0.0)
+        cfg.alert_error_rate_pct = d.get("alert_error_rate_pct", 50.0)
+        cfg.alert_cooldown_seconds = d.get("alert_cooldown_seconds", 60)
+        cfg.alert_on_complete = d.get("alert_on_complete", False)
+        cfg.status_api_enabled = d.get("status_api_enabled", False)
+        cfg.status_api_host = d.get("status_api_host", "127.0.0.1")
+        cfg.status_api_port = d.get("status_api_port", 8795)
+        cfg.status_api_token = d.get("status_api_token", "")
         return cfg
 
 # ═══════════════════════════════════════════════════════════════
@@ -924,6 +987,199 @@ class StatsCollector:
             return ConnectionState.HEALTHY
 
 # ═══════════════════════════════════════════════════════════════
+#  SECTION 9B: ALERTING (PUSH) - webhook notifications on lag / outage
+#  Wire format matches vuzbot.py's /notify endpoint: POST JSON
+#  {"text": "...", "ts": <unix seconds>} with header
+#  X-Signature: hex(HMAC_SHA256(secret, raw_body)). Point
+#  --alert-webhook at e.g. http://127.0.0.1:8790/notify (vuzbot) or any
+#  endpoint you control that checks the same signature.
+# ═══════════════════════════════════════════════════════════════
+
+class AlertManager:
+    """
+    Sends webhook alerts when the target looks degraded: lagging
+    (high P95 latency), erroring heavily, or the circuit breaker trips.
+    Alerts fire on STATE TRANSITIONS only (edge-triggered) so a healthy
+    site never gets spammed, and a recovered site gets one "back to
+    normal" message. Network failures here are swallowed - an alert must
+    never be allowed to interrupt or crash the load test itself.
+    """
+
+    def __init__(self, config: "TestConfig"):
+        self.url = (config.alert_webhook_url or "").strip()
+        self.secret = resolve_secret_env(config.alert_webhook_secret)
+        self.cooldown = max(1, int(config.alert_cooldown_seconds))
+        self.latency_threshold_ms = float(config.alert_latency_ms)
+        self.error_rate_threshold = float(config.alert_error_rate_pct)
+        self.enabled = bool(self.url)
+        self._current_state = "ok"  # ok | degraded | critical
+        self._last_sent: Dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def _cooldown_ok(self, kind: str) -> bool:
+        now = time.time()
+        with self._lock:
+            last = self._last_sent.get(kind, 0.0)
+            if now - last < self.cooldown:
+                return False
+            self._last_sent[kind] = now
+            return True
+
+    def send(self, kind: str, text: str, force: bool = False) -> bool:
+        """Send one alert. 'kind' buckets the cooldown (e.g. per state).
+        Returns True only if the HTTP POST actually went through."""
+        if not self.enabled:
+            return False
+        if not force and not self._cooldown_ok(kind):
+            return False
+        body = json.dumps(
+            {"text": text, "ts": int(time.time())}, ensure_ascii=False
+        ).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if self.secret:
+            sig = hmac.new(self.secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+            headers["X-Signature"] = sig
+        try:
+            requests.post(self.url, data=body, headers=headers, timeout=10)
+            return True
+        except Exception:
+            return False
+
+    def check(self, stats: "StatsCollector",
+              circuit_breaker: Optional["CircuitBreaker"], url: str) -> None:
+        """Evaluate current health; fire an alert only when the health
+        label actually changes (edge-triggered, no spam)."""
+        if not self.enabled:
+            return
+        totals = stats.snapshot_totals()
+        if totals["total"] < 10:
+            return  # too few samples yet to judge fairly
+
+        lat = stats.snapshot_latency()
+        new_state, reason = "ok", ""
+
+        if circuit_breaker is not None and circuit_breaker.state == CircuitState.OPEN:
+            new_state = "critical"
+            reason = "circuit breaker đã mở (mục tiêu liên tục lỗi)"
+        elif totals["error_rate"] >= self.error_rate_threshold:
+            new_state = "critical"
+            reason = (f"tỉ lệ lỗi {totals['error_rate']:.1f}% "
+                      f"(ngưỡng {self.error_rate_threshold:.0f}%)")
+        elif self.latency_threshold_ms > 0 and lat["p95"] >= self.latency_threshold_ms:
+            new_state = "degraded"
+            reason = (f"độ trễ P95 {lat['p95']:.0f}ms "
+                      f"(ngưỡng {self.latency_threshold_ms:.0f}ms)")
+
+        if new_state == self._current_state:
+            return
+
+        if new_state == "ok":
+            text = f"✅ {url} đã ỔN ĐỊNH trở lại."
+        elif new_state == "degraded":
+            text = f"🟠 {url} có dấu hiệu LAG: {reason}."
+        else:
+            text = (f"🔴 {url} ĐANG GẶP SỰ CỐ NẶNG "
+                    f"(có thể quá tải hoặc đang bị DDoS): {reason}.")
+        self.send(f"state:{new_state}", text, force=True)
+        self._current_state = new_state
+
+    def send_summary(self, stats: "StatsCollector", url: str) -> None:
+        """Optional end-of-test summary alert (config.alert_on_complete)."""
+        if not self.enabled:
+            return
+        t = stats.snapshot_totals()
+        lat = stats.snapshot_latency()
+        text = (
+            f"✅ Test hoàn tất: {url}\n"
+            f"Tổng: {t['total']} · Lỗi: {t['error_rate']:.1f}% · "
+            f"RPS: {t['rps']:.1f} · P95: {lat['p95']:.0f}ms"
+        )
+        self.send("test_complete", text, force=True)
+
+
+# ═══════════════════════════════════════════════════════════════
+#  SECTION 9C: STATUS API (PULL) - lets another tool poll live stats
+#  Read-only, binds to 127.0.0.1 by default. Only expose it beyond
+#  localhost if you put it behind your own tunnel/firewall and set a
+#  status_api_token.
+# ═══════════════════════════════════════════════════════════════
+
+class StatusAPI:
+    """Tiny HTTP server exposing live test stats as JSON (GET /status),
+    so an external tool - a dashboard, a notification bot such as
+    vuzbot.py - can poll current health at any time instead of relying
+    only on pushed alerts."""
+
+    def __init__(self, config: "TestConfig", stats: "StatsCollector",
+                 get_health_label):
+        self.config = config
+        self.stats = stats
+        self.get_health_label = get_health_label  # callable -> str
+        self.token = resolve_secret_env(config.status_api_token)
+        self._httpd: Optional[ThreadingHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> None:
+        if not self.config.status_api_enabled:
+            return
+        stats, token, get_label = self.stats, self.token, self.get_health_label
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass  # keep console output clean
+
+            def do_GET(self):
+                if self.path.rstrip("/") not in ("", "/status"):
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                if token:
+                    got = (self.headers.get("Authorization") or "").replace("Bearer ", "")
+                    if not hmac.compare_digest(got, token):
+                        self.send_response(401)
+                        self.end_headers()
+                        return
+                totals = stats.snapshot_totals()
+                lat = stats.snapshot_latency()
+                payload = {
+                    "ok": True,
+                    "health": get_label(),
+                    "totals": totals,
+                    "latency_ms": lat,
+                    "is_throttled": stats.is_throttled,
+                    "generated_at": time.time(),
+                }
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        try:
+            self._httpd = ThreadingHTTPServer(
+                (self.config.status_api_host, self.config.status_api_port), Handler)
+        except OSError as e:
+            print(f"  ⚠ Không mở được Status API "
+                  f"({self.config.status_api_host}:{self.config.status_api_port}): {e}")
+            self._httpd = None
+            return
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+        print(f"  🔌 Status API: http://{self.config.status_api_host}:"
+              f"{self.config.status_api_port}/status")
+
+    def stop(self) -> None:
+        if self._httpd:
+            try:
+                self._httpd.shutdown()
+                self._httpd.server_close()
+            except Exception:
+                pass
+            self._httpd = None
+
+
+# ═══════════════════════════════════════════════════════════════
 #  SECTION 10: DNS & SSL DIAGNOSTICS
 #  Pre-flight checks to verify connectivity before load test.
 # ═══════════════════════════════════════════════════════════════
@@ -1086,9 +1342,9 @@ def run_preflight_checks(config: TestConfig) -> List[str]:
     results = []
     results.append("")
     results.append("  ┌─────────────────────────────────────────────┐")
-    results.append("  │         PRE-FLIGHT DIAGNOSTICS              │")
+    results.append("  │        KIỂM TRA TRƯỚC KHI CHẠY (PRE-FLIGHT) │")
     results.append("  └─────────────────────────────────────────────┘")
-    results.append(f"  Target: {config.url}")
+    results.append(f"  Mục tiêu: {config.url}")
     results.append("")
 
     # 1. DNS Resolution
@@ -1097,8 +1353,8 @@ def run_preflight_checks(config: TestConfig) -> List[str]:
         icon = "✓" if status == "OK" else "✗"
         results.append(f"  [{icon}] DNS: {ip} ({dns_ms:.1f}ms)")
         if status != "OK":
-            results.append(f"      WARNING: DNS resolution failed!")
-            results.append(f"      Check URL spelling or network connection.")
+            results.append(f"      CẢNH BÁO: Phân giải DNS thất bại!")
+            results.append(f"      Kiểm tra lại URL hoặc kết nối mạng.")
     results.append("")
 
     # 2. SSL/TLS Check
@@ -1106,23 +1362,23 @@ def run_preflight_checks(config: TestConfig) -> List[str]:
         ssl_ms, proto, cert_info = check_ssl_certificate(config.url)
         if "error" in cert_info:
             results.append(f"  [✗] SSL: {proto} ({ssl_ms:.1f}ms)")
-            results.append(f"      Error: {cert_info['error']}")
+            results.append(f"      Lỗi: {cert_info['error']}")
             if not config.verify_ssl:
-                results.append(f"      (verify_ssl=False, will proceed anyway)")
+                results.append(f"      (verify_ssl=False, vẫn sẽ tiếp tục)")
         else:
             results.append(f"  [✓] SSL: {proto} ({ssl_ms:.1f}ms)")
             if cert_info.get("subject"):
-                results.append(f"      Cert: {cert_info['subject']}")
+                results.append(f"      Chứng chỉ: {cert_info['subject']}")
             if cert_info.get("issuer"):
-                results.append(f"      Issuer: {cert_info['issuer']}")
+                results.append(f"      Đơn vị cấp: {cert_info['issuer']}")
             days = cert_info.get("days_until_expiry", -1)
             if days >= 0:
                 if days < 7:
-                    results.append(f"      ⚠ Expires in {days} days!")
+                    results.append(f"      ⚠ Sắp hết hạn sau {days} ngày!")
                 else:
-                    results.append(f"      Expires in {days} days")
+                    results.append(f"      Còn hạn {days} ngày")
     elif not config.url.startswith("https"):
-        results.append("  [-] SSL: Skipped (HTTP target)")
+        results.append("  [-] SSL: Bỏ qua (mục tiêu là HTTP)")
     results.append("")
 
     # 3. Connectivity Check
@@ -1132,23 +1388,23 @@ def run_preflight_checks(config: TestConfig) -> List[str]:
         )
         if status_code > 0:
             icon = "✓" if status_code < 400 else "⚠"
-            results.append(f"  [{icon}] HTTP: Status {status_code} ({conn_ms:.1f}ms)")
+            results.append(f"  [{icon}] HTTP: Mã trạng thái {status_code} ({conn_ms:.1f}ms)")
             results.append(f"      Server: {info.get('server', '?')}")
             if info.get("redirects", 0) > 0:
-                results.append(f"      Redirects: {info['redirects']}")
-                results.append(f"      Final URL: {info.get('final_url', '?')}")
+                results.append(f"      Số lần chuyển hướng: {info['redirects']}")
+                results.append(f"      URL cuối cùng: {info.get('final_url', '?')}")
             sec_hdrs = info.get("security_headers", [])
             if sec_hdrs:
-                results.append(f"      Security headers: {len(sec_hdrs)} found")
+                results.append(f"      Security header: tìm thấy {len(sec_hdrs)}")
         else:
-            results.append(f"  [✗] HTTP: FAILED ({conn_ms:.1f}ms)")
-            results.append(f"      Error: {info.get('error', 'Unknown')}")
+            results.append(f"  [✗] HTTP: THẤT BẠI ({conn_ms:.1f}ms)")
+            results.append(f"      Lỗi: {info.get('error', 'Không rõ')}")
             results.append("")
-            results.append("  TROUBLESHOOTING:")
-            results.append("  - Check if URL is correct")
-            results.append("  - Try: --no-verify-ssl")
-            results.append("  - Check network/firewall")
-            results.append("  - Site may block non-browser requests")
+            results.append("  GỢI Ý XỬ LÝ:")
+            results.append("  - Kiểm tra lại URL có đúng không")
+            results.append("  - Thử thêm: --no-verify-ssl")
+            results.append("  - Kiểm tra mạng/tường lửa (firewall)")
+            results.append("  - Trang có thể chặn request không phải từ trình duyệt")
 
     results.append("")
     results.append("  ─────────────────────────────────────────────────")
@@ -1171,14 +1427,14 @@ class HttpEngine:
     """
 
     def __init__(self, config: TestConfig):
-        if requests is None:
-            raise RuntimeError(f"Missing library: {_REQUESTS_IMPORT_ERROR}. Run: pip install requests urllib3")
         self.config = config
         self._session = self._build_session()
         self._request_count = 0
 
-    def _build_session(self) -> "requests.Session":
+    def _build_session(self) -> requests.Session:
         """Create and configure the HTTP session."""
+        if requests is None:
+            raise RuntimeError(f"Thiếu thư viện requests/urllib3: {_REQUESTS_IMPORT_ERROR}")
         session = requests.Session()
 
         # Connection pooling tuned for load testing
@@ -1233,16 +1489,16 @@ class HttpEngine:
             elapsed_ms = (time.perf_counter() - start) * 1000
             return RequestResult(
                 timestamp=ts, status_code=0, elapsed_ms=elapsed_ms,
-                success=False, error_message="Timeout",
+                success=False, error_message="Hết thời gian chờ (Timeout)",
             )
         except requests.exceptions.ConnectionError as e:
             elapsed_ms = (time.perf_counter() - start) * 1000
             err_msg = str(e)[:120]
             # Provide helpful hints
             if "SSL" in err_msg or "CERTIFICATE" in err_msg:
-                err_msg = f"SSL Error (try --no-verify-ssl): {err_msg[:60]}"
+                err_msg = f"Lỗi SSL (thử thêm --no-verify-ssl): {err_msg[:60]}"
             elif "NameResolutionError" in err_msg:
-                err_msg = f"DNS Failed: {err_msg[:60]}"
+                err_msg = f"Lỗi phân giải DNS: {err_msg[:60]}"
             return RequestResult(
                 timestamp=ts, status_code=0, elapsed_ms=elapsed_ms,
                 success=False, error_message=err_msg,
@@ -1251,7 +1507,7 @@ class HttpEngine:
             elapsed_ms = (time.perf_counter() - start) * 1000
             return RequestResult(
                 timestamp=ts, status_code=0, elapsed_ms=elapsed_ms,
-                success=False, error_message="TooManyRedirects",
+                success=False, error_message="Chuyển hướng quá nhiều lần (TooManyRedirects)",
             )
         except requests.exceptions.RequestException as e:
             elapsed_ms = (time.perf_counter() - start) * 1000
@@ -1263,10 +1519,10 @@ class HttpEngine:
             elapsed_ms = (time.perf_counter() - start) * 1000
             return RequestResult(
                 timestamp=ts, status_code=0, elapsed_ms=elapsed_ms,
-                success=False, error_message=f"Unexpected: {str(e)[:80]}",
+                success=False, error_message=f"Lỗi không xác định: {str(e)[:80]}",
             )
 
-    def _execute(self) -> "requests.Response":
+    def _execute(self) -> requests.Response:
         """Execute the actual HTTP request based on config."""
         cfg = self.config
         url = cfg.get_effective_url()
@@ -1666,11 +1922,17 @@ class WorkerEngine:
 #  Displays: progress, RPS, latency, status codes, sparkline, log
 # ═══════════════════════════════════════════════════════════════
 
+def _fmt_mmss(seconds: float) -> str:
+    """Format seconds as M:SS for compact display."""
+    seconds = max(0, int(seconds))
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
 class NeonDashboard:
     """
-    Curses-based neon TUI.
+    Curses-based neon TUI (da duoc Viet hoa).
     Refreshes at 5 FPS. Shows all real-time metrics.
-    Keys: q=stop, r=clear log
+    Keys: q=dung, r=xoa log
     """
 
     def __init__(self, config: TestConfig, stats: StatsCollector,
@@ -1714,7 +1976,7 @@ class NeonDashboard:
                     self._stop_event.set()
                 elif key == ord('r') or key == ord('R'):
                     self._log_lines.clear()
-                    self.add_log("Log cleared")
+                    self.add_log("Đã xóa log")
             except curses.error:
                 pass
 
@@ -1759,9 +2021,9 @@ class NeonDashboard:
         # Minimum terminal size check
         if h < 16 or w < 50:
             self._safe_addstr(scr, 0, 0,
-                "Terminal too small! Need at least 50x16.")
+                "Cửa sổ terminal quá nhỏ! Cần tối thiểu 50x16.")
             self._safe_addstr(scr, 1, 0,
-                "Resize terminal or rotate phone to landscape.")
+                "Phóng to terminal hoặc xoay ngang màn hình điện thoại.")
             scr.refresh()
             return
 
@@ -1782,9 +2044,9 @@ class NeonDashboard:
         if len(url_display) > max_url_len:
             url_display = url_display[:max_url_len - 3] + "..."
         method_str = self.config.method.value
-        self._safe_addstr(scr, row, 1, "TARGET",
+        self._safe_addstr(scr, row, 1, "MỤC TIÊU",
                           curses.color_pair(CLR_CYAN) | curses.A_BOLD)
-        self._safe_addstr(scr, row, 9, f"[{method_str}] {url_display}",
+        self._safe_addstr(scr, row, 11, f"[{method_str}] {url_display}",
                           curses.color_pair(CLR_WHITE))
         row += 1
 
@@ -1792,19 +2054,18 @@ class NeonDashboard:
         pattern_desc = self.worker_engine.scheduler.get_pattern_description()
         total_dur = self.worker_engine.scheduler.get_total_duration()
 
-        status_parts = [f"Pattern: {self.config.pattern.name}"]
-        status_parts.append(f"Workers: {self.config.workers}")
-        status_parts.append(f"Duration: {int(total_dur)}s")
+        status_parts = [f"Mẫu tải: {pattern_desc}"]
+        status_parts.append(f"Thời lượng: {_fmt_mmss(total_dur)}")
 
         # Circuit breaker state
         if self.circuit_breaker:
             cb_state = self.circuit_breaker.state.name
             cb_icon = "●" if cb_state == "CLOSED" else "○"
-            status_parts.append(f"CB:{cb_icon}{cb_state}")
+            status_parts.append(f"Circuit breaker:{cb_icon}{cb_state}")
 
         # Throttle indicator
         if self.stats.is_throttled:
-            status_parts.append("**THROTTLED**")
+            status_parts.append("**ĐANG GIẢM TẢI**")
 
         status_line = "  ".join(status_parts)
         status_color = CLR_RED if self.stats.is_throttled else CLR_YELLOW
@@ -1830,12 +2091,12 @@ class NeonDashboard:
         self._safe_addstr(scr, row, 2, bar_str[:bar_width],
                           curses.color_pair(CLR_BAR_FILL) | curses.A_BOLD)
         self._safe_addstr(scr, row, 2 + bar_width,
-                          f"] {pct:3d}% {elapsed:.0f}/{int(total_dur)}s",
+                          f"] {pct:3d}% {_fmt_mmss(elapsed)}/{_fmt_mmss(total_dur)}",
                           curses.color_pair(CLR_CYAN))
         row += 2
 
         # ═══ REQUESTS SECTION ═══
-        self._safe_addstr(scr, row, 1, " REQUESTS ",
+        self._safe_addstr(scr, row, 1, " SỐ LƯỢNG REQUEST ",
                           curses.color_pair(CLR_HEADER_REV) | curses.A_BOLD)
         row += 1
 
@@ -1843,10 +2104,10 @@ class NeonDashboard:
         active_workers = self.worker_engine.active_worker_count
 
         line1 = (
-            f"Total: {totals['total']}   "
-            f"OK: {totals['success']}   "
-            f"Fail: {totals['fail']}   "
-            f"Active: {active_workers}"
+            f"Tổng: {totals['total']}   "
+            f"Thành công: {totals['success']}   "
+            f"Lỗi: {totals['fail']}   "
+            f"Đang chạy: {active_workers}"
         )
         self._safe_addstr(scr, row, 3, line1[:w - 4],
                           curses.color_pair(CLR_WHITE))
@@ -1856,25 +2117,25 @@ class NeonDashboard:
         err_color = CLR_RED if err_rate > 5 else CLR_YELLOW if err_rate > 1 else CLR_GREEN
         mb_recv = totals["bytes_received"] / (1024 * 1024)
         line2 = (
-            f"RPS(avg): {totals['rps']:.1f}   "
-            f"RPS(5s): {rolling_rps:.1f}   "
-            f"Err: {err_rate:.2f}%   "
-            f"Recv: {mb_recv:.2f}MB   "
-            f"Retries: {totals['total_retries']}"
+            f"RPS(TB): {totals['rps']:.1f}   "
+            f"RPS(5s gần nhất): {rolling_rps:.1f}   "
+            f"Tỉ lệ lỗi: {err_rate:.2f}%   "
+            f"Đã nhận: {mb_recv:.2f}MB   "
+            f"Thử lại: {totals['total_retries']}"
         )
         self._safe_addstr(scr, row, 3, line2[:w - 4],
                           curses.color_pair(CLR_CYAN))
         row += 2
 
         # ═══ LATENCY SECTION ═══
-        self._safe_addstr(scr, row, 1, " LATENCY (ms) ",
+        self._safe_addstr(scr, row, 1, " ĐỘ TRỄ (ms) ",
                           curses.color_pair(CLR_HEADER_REV) | curses.A_BOLD)
         row += 1
 
         lat = self.stats.snapshot_latency()
         lat_line = (
-            f"Avg:{lat['avg']:.0f}  Min:{lat['min']:.0f}  "
-            f"Max:{lat['max']:.0f}  Med:{lat['median']:.0f}  "
+            f"TB:{lat['avg']:.0f}  Min:{lat['min']:.0f}  "
+            f"Max:{lat['max']:.0f}  Trung vị:{lat['median']:.0f}  "
             f"P90:{lat['p90']:.0f}  P95:{lat['p95']:.0f}  "
             f"P99:{lat['p99']:.0f}"
         )
@@ -1900,7 +2161,7 @@ class NeonDashboard:
         row += 1
 
         # ═══ STATUS CODES ═══
-        self._safe_addstr(scr, row, 1, " STATUS CODES ",
+        self._safe_addstr(scr, row, 1, " MÃ TRẠNG THÁI (HTTP STATUS) ",
                           curses.color_pair(CLR_HEADER_REV) | curses.A_BOLD)
         row += 1
 
@@ -1924,7 +2185,7 @@ class NeonDashboard:
         row += 2
 
         # ═══ RPS SPARKLINE ═══
-        self._safe_addstr(scr, row, 1, " RPS GRAPH (recent) ",
+        self._safe_addstr(scr, row, 1, " BIỂU ĐỒ RPS (gần nhất) ",
                           curses.color_pair(CLR_HEADER_REV) | curses.A_BOLD)
         row += 1
 
@@ -1947,7 +2208,7 @@ class NeonDashboard:
             self._safe_addstr(scr, row, 3, spark_line[:w - 4],
                               curses.color_pair(CLR_GREEN) | curses.A_BOLD)
         else:
-            self._safe_addstr(scr, row, 3, "(waiting for data...)",
+            self._safe_addstr(scr, row, 3, "(đang chờ dữ liệu...)",
                               curses.color_pair(CLR_DIM))
         row += 2
 
@@ -1955,7 +2216,7 @@ class NeonDashboard:
         log_space = h - row - 2
         if log_space > 3:
             self._safe_addstr(scr, row, 1,
-                              " LOG (q=STOP  r=CLEAR) ",
+                              " NHẬT KÝ (q=DỪNG  r=XÓA) ",
                               curses.color_pair(CLR_HEADER_REV) | curses.A_BOLD)
             row += 1
             log_items = list(self._log_lines)[-log_space:]
@@ -1965,7 +2226,7 @@ class NeonDashboard:
                 row += 1
 
         # ═══ FOOTER ═══
-        footer = f" q:STOP | r:CLEAR | {APP_NAME} v{APP_VERSION} "
+        footer = f" q:DỪNG | r:XÓA LOG | {APP_NAME} v{APP_VERSION} "
         self._safe_addstr(scr, h - 1, 0, footer.center(w)[:w - 1],
                           curses.color_pair(CLR_DIM))
 
@@ -1993,39 +2254,39 @@ class ReportGenerator:
 
         print()
         print("╔" + "═" * (W - 2) + "╗")
-        print("║" + f"  {APP_NAME} v{APP_VERSION} - TEST RESULTS".center(W - 2) + "║")
+        print("║" + f"  {APP_NAME} v{APP_VERSION} - KẾT QUẢ TEST".center(W - 2) + "║")
         print("╚" + "═" * (W - 2) + "╝")
         print()
-        print(f"  Target:         {self.config.url}")
-        print(f"  Method:         {self.config.method.value}")
-        print(f"  Pattern:        {self.config.pattern.name}")
-        print(f"  Duration:       {t['elapsed_seconds']:.1f}s")
-        print(f"  Target Workers: {self.config.workers}")
-        print(f"  Platform:       {platform.system()} {platform.release()}")
+        print(f"  Mục tiêu:       {self.config.url}")
+        print(f"  Phương thức:    {self.config.method.value}")
+        print(f"  Mẫu tải:        {self.config.pattern.name}")
+        print(f"  Thời lượng:     {t['elapsed_seconds']:.1f}s")
+        print(f"  Số worker đặt:  {self.config.workers}")
+        print(f"  Nền tảng:       {platform.system()} {platform.release()}")
         print()
         print("─" * W)
-        print("  SUMMARY")
+        print("  TỔNG QUAN")
         print("─" * W)
-        print(f"  Total requests:  {t['total']}")
-        print(f"  Successful:      {t['success']}")
-        print(f"  Failed:          {t['fail']}")
-        print(f"  Error rate:      {t['error_rate']:.2f}%")
-        print(f"  Throughput:      {t['rps']:.2f} req/s")
-        print(f"  Data received:   {t['bytes_received'] / 1024:.1f} KB")
-        print(f"  Total retries:   {t['total_retries']}")
-        print(f"  Retry successes: {t['retry_successes']}")
+        print(f"  Tổng số request: {t['total']}")
+        print(f"  Thành công:      {t['success']}")
+        print(f"  Thất bại:        {t['fail']}")
+        print(f"  Tỉ lệ lỗi:       {t['error_rate']:.2f}%")
+        print(f"  Thông lượng:     {t['rps']:.2f} req/s")
+        print(f"  Dữ liệu nhận:    {t['bytes_received'] / 1024:.1f} KB")
+        print(f"  Tổng lần thử lại:{t['total_retries']:>7}")
+        print(f"  Thử lại thành công: {t['retry_successes']}")
         print()
         print("─" * W)
-        print("  LATENCY (milliseconds)")
+        print("  ĐỘ TRỄ (mili giây)")
         print("─" * W)
-        print(f"  Average:   {lat['avg']:.1f}")
-        print(f"  Minimum:   {lat['min']:.1f}")
-        print(f"  Maximum:   {lat['max']:.1f}")
-        print(f"  Median:    {lat['median']:.1f}")
-        print(f"  P90:       {lat['p90']:.1f}")
-        print(f"  P95:       {lat['p95']:.1f}")
-        print(f"  P99:       {lat['p99']:.1f}")
-        print(f"  Std Dev:   {lat['stdev']:.1f}")
+        print(f"  Trung bình: {lat['avg']:.1f}")
+        print(f"  Nhỏ nhất:   {lat['min']:.1f}")
+        print(f"  Lớn nhất:   {lat['max']:.1f}")
+        print(f"  Trung vị:   {lat['median']:.1f}")
+        print(f"  P90:        {lat['p90']:.1f}")
+        print(f"  P95:        {lat['p95']:.1f}")
+        print(f"  P99:        {lat['p99']:.1f}")
+        print(f"  Độ lệch chuẩn: {lat['stdev']:.1f}")
         print()
 
         # Diagnostics
@@ -2034,18 +2295,18 @@ class ReportGenerator:
         ttfb_avg = self.stats.ttfb_avg_ms()
         if dns_avg > 0 or ssl_avg > 0 or ttfb_avg > 0:
             print("─" * W)
-            print("  DIAGNOSTICS")
+            print("  CHẨN ĐOÁN")
             print("─" * W)
             if dns_avg > 0:
-                print(f"  DNS avg:    {dns_avg:.1f} ms")
+                print(f"  DNS trung bình:  {dns_avg:.1f} ms")
             if ssl_avg > 0:
-                print(f"  SSL avg:    {ssl_avg:.1f} ms")
+                print(f"  SSL trung bình:  {ssl_avg:.1f} ms")
             if ttfb_avg > 0:
-                print(f"  TTFB avg:   {ttfb_avg:.1f} ms")
+                print(f"  TTFB trung bình: {ttfb_avg:.1f} ms")
             print()
 
         print("─" * W)
-        print("  STATUS CODES")
+        print("  MÃ TRẠNG THÁI (HTTP STATUS)")
         print("─" * W)
         for code in sorted(codes.keys()):
             label = "ERR" if code == 0 else str(code)
@@ -2058,7 +2319,7 @@ class ReportGenerator:
 
         if errors:
             print("─" * W)
-            print("  ERROR BREAKDOWN (top 10)")
+            print("  THỐNG KÊ LỖI (top 10)")
             print("─" * W)
             for err, cnt in sorted(errors.items(), key=lambda x: -x[1])[:10]:
                 print(f"  [{cnt:>4}x] {err}")
@@ -2068,7 +2329,7 @@ class ReportGenerator:
         hist = self.stats.get_histogram(HISTOGRAM_BINS)
         if hist:
             print("─" * W)
-            print("  LATENCY HISTOGRAM")
+            print("  BIỂU ĐỒ PHÂN BỐ ĐỘ TRỄ")
             print("─" * W)
             max_cnt = max(x[1] for x in hist) if hist else 1
             bar_width = 35
@@ -2081,16 +2342,16 @@ class ReportGenerator:
         # Connection health assessment
         health = self.stats.get_connection_health()
         print("─" * W)
-        print("  ASSESSMENT")
+        print("  ĐÁNH GIÁ")
         print("─" * W)
         if health == ConnectionState.HEALTHY:
-            print("  ✓ Connection HEALTHY - target handled load well")
+            print("  ✓ TỐT - mục tiêu chịu tải ổn")
         elif health == ConnectionState.DEGRADED:
-            print("  ⚠ Connection DEGRADED - some errors under load")
+            print("  ⚠ SUY GIẢM - có một số lỗi khi chịu tải")
         elif health == ConnectionState.FAILING:
-            print("  ✗ Connection FAILING - target struggling")
+            print("  ✗ ĐANG GẶP SỰ CỐ - mục tiêu đang gặp khó khăn")
         elif health == ConnectionState.DEAD:
-            print("  ✗ Connection DEAD - target mostly unresponsive")
+            print("  ✗ KHÔNG PHẢN HỒI - mục tiêu gần như không đáp ứng")
         print()
         print("═" * W)
 
@@ -2190,21 +2451,21 @@ class ReportGenerator:
 </head>
 <body>
     <h1>{APP_NAME} v{APP_VERSION}</h1>
-    <p>Generated: {datetime.now().isoformat()}</p>
-    <p>Target: {self.config.url}</p>
-    <h2>Summary</h2>
+    <p>Thời điểm tạo: {datetime.now().isoformat()}</p>
+    <p>Mục tiêu: {self.config.url}</p>
+    <h2>Tổng quan</h2>
     <table>
-        <tr><th>Metric</th><th>Value</th></tr>
-        <tr><td>Total Requests</td><td>{t['total']}</td></tr>
-        <tr><td class="ok">Success</td><td class="ok">{t['success']}</td></tr>
-        <tr><td class="err">Failed</td><td class="err">{t['fail']}</td></tr>
-        <tr><td>Error Rate</td><td>{t['error_rate']:.2f}%</td></tr>
+        <tr><th>Chỉ số</th><th>Giá trị</th></tr>
+        <tr><td>Tổng số request</td><td>{t['total']}</td></tr>
+        <tr><td class="ok">Thành công</td><td class="ok">{t['success']}</td></tr>
+        <tr><td class="err">Thất bại</td><td class="err">{t['fail']}</td></tr>
+        <tr><td>Tỉ lệ lỗi</td><td>{t['error_rate']:.2f}%</td></tr>
         <tr><td>RPS</td><td>{t['rps']:.2f}</td></tr>
-        <tr><td>Duration</td><td>{t['elapsed_seconds']:.1f}s</td></tr>
+        <tr><td>Thời lượng</td><td>{t['elapsed_seconds']:.1f}s</td></tr>
     </table>
-    <h2>Latency (ms)</h2>
+    <h2>Độ trễ (ms)</h2>
     <table>
-        <tr><th>Avg</th><th>Min</th><th>Max</th><th>Med</th>
+        <tr><th>TB</th><th>Min</th><th>Max</th><th>Trung vị</th>
             <th>P90</th><th>P95</th><th>P99</th></tr>
         <tr>
             <td>{lat['avg']:.0f}</td><td>{lat['min']:.0f}</td>
@@ -2213,9 +2474,9 @@ class ReportGenerator:
             <td>{lat['p99']:.0f}</td>
         </tr>
     </table>
-    <h2>Status Codes</h2>
+    <h2>Mã trạng thái</h2>
     <table>
-        <tr><th>Code</th><th>Count</th></tr>
+        <tr><th>Mã</th><th>Số lượng</th></tr>
 """
         for code in sorted(codes.keys()):
             label = "ERR" if code == 0 else str(code)
@@ -2237,23 +2498,26 @@ class ReportGenerator:
 
 def print_banner() -> None:
     """Print the startup banner."""
-    banner = f"""
-╔══════════════════════════════════════════════════════════════╗
-║                                                            ║
-║   ██╗      ██████╗ ██████╗ ███████╗███████╗███████╗████████╗║
-║   ██║     ██╔═══██╗██╔══██╗██╔════╝██╔════╝██╔════╝╚══██╔══╝║
-║   ██║     ██║   ██║██║  ██║█████╗  ███████╗███████╗   ██║   ║
-║   ██║     ██║   ██║██║  ██║██╔══╝  ╚════██║╚════██║   ██║   ║
-║   ███████╗╚██████╔╝██████╔╝███████╗███████║███████║   ██║   ║
-║   ╚══════╝ ╚═════╝ ╚═════╝ ╚══════╝╚══════╝╚══════╝   ╚═╝   ║
-║                                                            ║
-║   {APP_NAME} v{APP_VERSION} [{APP_CODENAME}]                    ║
-║   {APP_TAGLINE:<50} ║
-║   Platform: Termux / Linux / macOS                         ║
-║                                                            ║
-╚══════════════════════════════════════════════════════════════╝
-"""
-    print(banner)
+    W = 64  # inner width between the two border columns
+    lines = [
+        "",
+        " ██╗      ██████╗ ██████╗ ███████╗███████╗███████╗████████╗",
+        " ██║     ██╔═══██╗██╔══██╗██╔════╝██╔════╝██╔════╝╚══██╔══╝",
+        " ██║     ██║   ██║██║  ██║█████╗  ███████╗███████╗   ██║   ",
+        " ██║     ██║   ██║██║  ██║██╔══╝  ╚════██║╚════██║   ██║   ",
+        " ███████╗╚██████╔╝██████╔╝███████╗███████║███████║   ██║   ",
+        " ╚══════╝ ╚═════╝ ╚═════╝ ╚══════╝╚══════╝╚══════╝   ╚═╝   ",
+        "",
+        f" {APP_NAME} v{APP_VERSION} [{APP_CODENAME}]",
+        f" {APP_TAGLINE}",
+        " Nền tảng: Termux / Linux / macOS",
+        "",
+    ]
+    out = ["╔" + "═" * W + "╗"]
+    for ln in lines:
+        out.append("║" + ln.ljust(W)[:W] + "║")
+    out.append("╚" + "═" * W + "╝")
+    print("\n" + "\n".join(out) + "\n")
 
 
 def ask_str(prompt: str, default: str) -> str:
@@ -2297,28 +2561,28 @@ def ask_yesno(prompt: str, default: bool = False) -> bool:
 
 def interactive_configure(cfg: TestConfig) -> TestConfig:
     """Interactive step-by-step configuration."""
-    print("\n── CONFIGURATION ──────────────────────────────────────────────\n")
+    print("\n── CẤU HÌNH ──────────────────────────────────────────────\n")
 
     # URL
-    print("  Enter the URL you want to load test.")
-    print("  Examples:")
+    print("  Nhập URL bạn muốn kiểm tra chịu tải.")
+    print("  Ví dụ:")
     print("    https://example.com")
     print("    https://script.google.com/macros/s/XXXX/exec")
     print("    http://127.0.0.1:8080")
     print()
-    cfg.url = ask_str("Target URL", cfg.url)
+    cfg.url = ask_str("URL mục tiêu", cfg.url)
 
     # Method
     print()
-    print("  HTTP Method:")
-    print("    1 = GET     (load page, no data sent)")
-    print("    2 = POST    (submit form/data)")
-    print("    3 = PUT     (update resource)")
-    print("    4 = PATCH   (partial update)")
-    print("    5 = DELETE  (delete resource)")
-    print("    6 = HEAD    (headers only)")
-    print("    7 = OPTIONS (check allowed methods)")
-    m = ask_str("Select (1-7)", "1")
+    print("  Phương thức HTTP:")
+    print("    1 = GET     (tải trang, không gửi dữ liệu)")
+    print("    2 = POST    (gửi form/dữ liệu)")
+    print("    3 = PUT     (cập nhật tài nguyên)")
+    print("    4 = PATCH   (cập nhật một phần)")
+    print("    5 = DELETE  (xóa tài nguyên)")
+    print("    6 = HEAD    (chỉ lấy header)")
+    print("    7 = OPTIONS (kiểm tra phương thức được phép)")
+    m = ask_str("Chọn (1-7)", "1")
     method_map = {
         "1": HttpMethod.GET, "2": HttpMethod.POST,
         "3": HttpMethod.PUT, "4": HttpMethod.PATCH,
@@ -2330,15 +2594,15 @@ def interactive_configure(cfg: TestConfig) -> TestConfig:
     # Body for POST/PUT/PATCH
     if cfg.method in (HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH):
         print()
-        print("  Request body type:")
-        print("    1 = Form data (key=value pairs)")
+        print("  Kiểu nội dung request (body):")
+        print("    1 = Form data (dạng key=value)")
         print("    2 = JSON")
-        print("    3 = Raw text")
-        print("    4 = No body")
-        bt = ask_str("Select (1-4)", "1")
+        print("    3 = Văn bản thô (raw text)")
+        print("    4 = Không có nội dung")
+        bt = ask_str("Chọn (1-4)", "1")
 
         if bt == "1":
-            print("  Enter form fields as key=value (blank line = done):")
+            print("  Nhập các trường form dạng key=value (dòng trống = xong):")
             form = {}
             while True:
                 try:
@@ -2351,12 +2615,12 @@ def interactive_configure(cfg: TestConfig) -> TestConfig:
                     k, v = line.split("=", 1)
                     form[k.strip()] = v.strip()
                 else:
-                    print("    (format: key=value)")
+                    print("    (đúng định dạng: key=value)")
             if form:
                 cfg.form_data = form
 
         elif bt == "2":
-            print("  Enter JSON (type END when done):")
+            print("  Nhập JSON (gõ END khi xong):")
             json_lines = []
             while True:
                 try:
@@ -2370,22 +2634,22 @@ def interactive_configure(cfg: TestConfig) -> TestConfig:
                 cfg.json_data = json.loads("\n".join(json_lines))
                 cfg.headers["Content-Type"] = "application/json"
             except json.JSONDecodeError:
-                print("  ⚠ Invalid JSON. Using empty body.")
+                print("  ⚠ JSON không hợp lệ. Sẽ dùng nội dung rỗng.")
 
         elif bt == "3":
-            cfg.raw_body = ask_str("Raw body", "")
+            cfg.raw_body = ask_str("Nội dung thô", "")
             cfg.content_type = ask_str("Content-Type", "text/plain")
 
     # Load pattern
     print()
-    print("  Load pattern (how workers change over time):")
-    print("    1 = CONSTANT  - fixed N workers")
-    print("    2 = RAMP-UP   - gradually increase 1 -> N")
-    print("    3 = STEP      - increase in discrete steps")
-    print("    4 = SPIKE     - normal, then sudden spike")
-    print("    5 = WAVE      - sinusoidal oscillation")
-    print("    6 = BURST     - periodic bursts")
-    p = ask_str("Select (1-6)", "1")
+    print("  Mẫu tải (số worker thay đổi thế nào theo thời gian):")
+    print("    1 = CONSTANT  - cố định N worker")
+    print("    2 = RAMP-UP   - tăng dần từ 1 -> N")
+    print("    3 = STEP      - tăng theo từng bậc rời rạc")
+    print("    4 = SPIKE     - bình thường rồi tăng vọt đột ngột")
+    print("    5 = WAVE      - dao động hình sin")
+    print("    6 = BURST     - bùng nổ theo chu kỳ")
+    p = ask_str("Chọn (1-6)", "1")
     pattern_map = {
         "1": LoadPattern.CONSTANT, "2": LoadPattern.RAMP_UP,
         "3": LoadPattern.STEP, "4": LoadPattern.SPIKE,
@@ -2395,17 +2659,17 @@ def interactive_configure(cfg: TestConfig) -> TestConfig:
 
     # Common parameters
     print()
-    cfg.workers = ask_int("Max concurrent workers", cfg.workers)
-    cfg.duration_seconds = ask_int("Test duration (seconds)", cfg.duration_seconds)
-    cfg.timeout = ask_int("Timeout per request (seconds)", cfg.timeout)
+    cfg.workers = ask_int("Số worker đồng thời tối đa", cfg.workers)
+    cfg.duration_seconds = ask_int("Thời lượng test (giây)", cfg.duration_seconds)
+    cfg.timeout = ask_int("Timeout mỗi request (giây)", cfg.timeout)
 
     # Pattern-specific parameters
     if cfg.pattern == LoadPattern.RAMP_UP:
-        cfg.ramp_seconds = ask_int("Ramp-up time (seconds)", cfg.ramp_seconds)
+        cfg.ramp_seconds = ask_int("Thời gian ramp-up (giây)", cfg.ramp_seconds)
 
     elif cfg.pattern == LoadPattern.STEP:
-        print("  Enter steps: <workers> <seconds> (blank line = done)")
-        print("  Example: 5 20  (5 workers for 20 seconds)")
+        print("  Nhập từng bước: <worker> <giây> (dòng trống = xong)")
+        print("  Ví dụ: 5 20  (5 worker trong 20 giây)")
         steps = []
         while True:
             try:
@@ -2419,56 +2683,56 @@ def interactive_configure(cfg: TestConfig) -> TestConfig:
                 try:
                     steps.append(StepConfig(int(parts[0]), int(parts[1])))
                 except ValueError:
-                    print("    Invalid. Format: <workers> <seconds>")
+                    print("    Không hợp lệ. Định dạng: <worker> <giây>")
             else:
-                print("    Invalid. Format: <workers> <seconds>")
+                print("    Không hợp lệ. Định dạng: <worker> <giây>")
         if steps:
             cfg.steps = steps
 
     elif cfg.pattern == LoadPattern.SPIKE:
-        cfg.spike_normal = ask_int("Normal workers", cfg.spike_normal)
-        cfg.spike_peak = ask_int("Peak workers during spike", cfg.spike_peak)
-        cfg.spike_at_second = ask_int("Spike starts at second", cfg.spike_at_second)
-        cfg.spike_duration = ask_int("Spike duration (seconds)", cfg.spike_duration)
+        cfg.spike_normal = ask_int("Số worker bình thường", cfg.spike_normal)
+        cfg.spike_peak = ask_int("Số worker lúc tăng vọt (peak)", cfg.spike_peak)
+        cfg.spike_at_second = ask_int("Tăng vọt bắt đầu ở giây thứ", cfg.spike_at_second)
+        cfg.spike_duration = ask_int("Thời lượng tăng vọt (giây)", cfg.spike_duration)
 
     elif cfg.pattern == LoadPattern.WAVE:
-        cfg.wave_min = ask_int("Wave minimum workers", cfg.wave_min)
-        cfg.wave_max = ask_int("Wave maximum workers", cfg.wave_max)
-        cfg.wave_period = ask_int("Wave period (seconds)", cfg.wave_period)
+        cfg.wave_min = ask_int("Số worker thấp nhất (wave)", cfg.wave_min)
+        cfg.wave_max = ask_int("Số worker cao nhất (wave)", cfg.wave_max)
+        cfg.wave_period = ask_int("Chu kỳ wave (giây)", cfg.wave_period)
 
     elif cfg.pattern == LoadPattern.BURST:
-        cfg.burst_size = ask_int("Burst workers", cfg.burst_size)
-        cfg.burst_interval = ask_int("Burst interval (seconds)", cfg.burst_interval)
-        cfg.burst_duration = ask_int("Burst duration (seconds)", cfg.burst_duration)
+        cfg.burst_size = ask_int("Số worker mỗi đợt burst", cfg.burst_size)
+        cfg.burst_interval = ask_int("Khoảng cách giữa các đợt burst (giây)", cfg.burst_interval)
+        cfg.burst_duration = ask_int("Thời lượng mỗi đợt burst (giây)", cfg.burst_duration)
 
     # Rate limiting
     print()
     cfg.rate_limit_rps = ask_float(
-        "Rate limit (req/s, 0=unlimited)", cfg.rate_limit_rps)
+        "Giới hạn tốc độ (req/s, 0=không giới hạn)", cfg.rate_limit_rps)
 
     # Think time
-    cfg.think_time_min = ask_float("Think time min (s, 0=off)", 0.0)
+    cfg.think_time_min = ask_float("Think time tối thiểu (giây, 0=tắt)", 0.0)
     if cfg.think_time_min > 0:
-        cfg.think_time_max = ask_float("Think time max (s)", cfg.think_time_min * 2)
+        cfg.think_time_max = ask_float("Think time tối đa (giây)", cfg.think_time_min * 2)
 
     # Retry
-    cfg.retry.max_retries = ask_int("Max retries per request", 2)
+    cfg.retry.max_retries = ask_int("Số lần thử lại tối đa mỗi request", 2)
 
     # Advanced features
     print()
-    print("  ── ADVANCED FEATURES ──")
-    cfg.warmup_seconds = ask_int("Warmup (seconds, 0=skip)", 0)
-    cfg.cooldown_seconds = ask_int("Cooldown (seconds, 0=skip)", 0)
-    cfg.auto_throttle = ask_yesno("Enable auto-throttle?", False)
-    cfg.circuit_breaker_enabled = ask_yesno("Enable circuit breaker?", False)
+    print("  ── TÍNH NĂNG NÂNG CAO ──")
+    cfg.warmup_seconds = ask_int("Khởi động (warmup, giây, 0=bỏ qua)", 0)
+    cfg.cooldown_seconds = ask_int("Hạ nhiệt (cooldown, giây, 0=bỏ qua)", 0)
+    cfg.auto_throttle = ask_yesno("Bật tự động giảm tải (auto-throttle)?", False)
+    cfg.circuit_breaker_enabled = ask_yesno("Bật circuit breaker?", False)
 
     # Diagnostics
     print()
-    cfg.run_dns_check = ask_yesno("Run DNS check before test?", True)
-    cfg.run_ssl_check = ask_yesno("Run SSL check before test?", True)
+    cfg.run_dns_check = ask_yesno("Kiểm tra DNS trước khi test?", True)
+    cfg.run_ssl_check = ask_yesno("Kiểm tra SSL trước khi test?", True)
 
     # SSL verification
-    cfg.verify_ssl = ask_yesno("Verify SSL certificates?", True)
+    cfg.verify_ssl = ask_yesno("Xác thực chứng chỉ SSL?", True)
 
     return cfg
 
@@ -2477,7 +2741,7 @@ def confirm_and_show(cfg: TestConfig) -> bool:
     """Show summary and ask for confirmation."""
     errors = cfg.validate()
     if errors:
-        print("\n  ✗ CONFIG ERRORS:")
+        print("\n  ✗ CẤU HÌNH BỊ LỖI:")
         for e in errors:
             print(f"    - {e}")
         return False
@@ -2485,27 +2749,27 @@ def confirm_and_show(cfg: TestConfig) -> bool:
     dur = LoadScheduler(cfg).get_total_duration()
     print()
     print("  ┌──────────────────────────────────────────┐")
-    print("  │            TEST SUMMARY                  │")
+    print("  │            TÓM TẮT TEST                  │")
     print("  └──────────────────────────────────────────┘")
-    print(f"  URL:          {cfg.url}")
-    print(f"  Method:       {cfg.method.value}")
-    print(f"  Pattern:      {cfg.pattern.name}")
-    print(f"  Workers:      {cfg.workers}")
-    print(f"  Duration:     {int(dur)}s")
-    print(f"  Timeout:      {cfg.timeout}s")
-    rl = "Unlimited" if cfg.rate_limit_rps == 0 else f"{cfg.rate_limit_rps} req/s"
-    print(f"  Rate limit:   {rl}")
-    print(f"  Retries:      {cfg.retry.max_retries}")
-    print(f"  Warmup:       {cfg.warmup_seconds}s")
-    print(f"  Cooldown:     {cfg.cooldown_seconds}s")
-    print(f"  Throttle:     {'ON' if cfg.auto_throttle else 'OFF'}")
-    print(f"  Circuit:      {'ON' if cfg.circuit_breaker_enabled else 'OFF'}")
-    print(f"  Verify SSL:   {cfg.verify_ssl}")
-    print(f"  Redirects:    {cfg.follow_redirects}")
+    print(f"  URL:            {cfg.url}")
+    print(f"  Phương thức:    {cfg.method.value}")
+    print(f"  Mẫu tải:        {cfg.pattern.name}")
+    print(f"  Số worker:      {cfg.workers}")
+    print(f"  Thời lượng:     {int(dur)}s")
+    print(f"  Timeout:        {cfg.timeout}s")
+    rl = "Không giới hạn" if cfg.rate_limit_rps == 0 else f"{cfg.rate_limit_rps} req/s"
+    print(f"  Giới hạn tốc độ: {rl}")
+    print(f"  Thử lại:        {cfg.retry.max_retries}")
+    print(f"  Warmup:         {cfg.warmup_seconds}s")
+    print(f"  Cooldown:       {cfg.cooldown_seconds}s")
+    print(f"  Auto-throttle:  {'BẬT' if cfg.auto_throttle else 'TẮT'}")
+    print(f"  Circuit breaker:{'BẬT' if cfg.circuit_breaker_enabled else 'TẮT'}")
+    print(f"  Xác thực SSL:   {cfg.verify_ssl}")
+    print(f"  Theo redirect:  {cfg.follow_redirects}")
     print("  ──────────────────────────────────────────────")
     print()
 
-    ans = ask_str("START TEST? (y/n)", "y")
+    ans = ask_str("BẮT ĐẦU TEST? (y/n)", "y")
     return ans.lower() in ("y", "yes", "1")
 
 # ═══════════════════════════════════════════════════════════════
@@ -2543,8 +2807,45 @@ class LoadTestOrchestrator:
         )
         self.reporter = ReportGenerator(config, self.stats)
 
+        # Alerting (push) + Status API (pull) - both best-effort, never
+        # allowed to interrupt the test itself.
+        self.alert_mgr = AlertManager(config)
+        self.status_api = StatusAPI(
+            config, self.stats, lambda: self.stats.get_connection_health().name
+        )
+        self._alert_stop_event = threading.Event()
+        self._alert_thread: Optional[threading.Thread] = None
+
+    def _start_background_services(self) -> None:
+        """Start the Status API and the alert-check loop, if configured."""
+        self.status_api.start()
+        if self.alert_mgr.enabled:
+            self._alert_thread = threading.Thread(
+                target=self._alert_loop, daemon=True
+            )
+            self._alert_thread.start()
+
+    def _alert_loop(self) -> None:
+        """Background thread: re-evaluate health once a second."""
+        while not self._alert_stop_event.is_set():
+            try:
+                self.alert_mgr.check(self.stats, self.circuit_breaker, self.config.url)
+            except Exception:
+                pass
+            self._alert_stop_event.wait(1.0)
+
+    def _stop_background_services(self) -> None:
+        """Stop Status API + alert loop, and send the summary alert if asked."""
+        self._alert_stop_event.set()
+        if self._alert_thread:
+            self._alert_thread.join(timeout=3)
+        self.status_api.stop()
+        if self.config.alert_on_complete:
+            self.alert_mgr.send_summary(self.stats, self.config.url)
+
     def run_with_tui(self) -> None:
         """Run the full test with TUI dashboard."""
+        self._start_background_services()
 
         # ── Phase 1: Pre-flight diagnostics ──
         if (self.config.run_dns_check or self.config.run_ssl_check
@@ -2561,19 +2862,19 @@ class LoadTestOrchestrator:
             )
             if status_code == 0 and "error" in info:
                 print()
-                print("  ⚠ WARNING: Could not connect to target.")
-                print("  The test will still run but expect many failures.")
+                print("  ⚠ CẢNH BÁO: Không kết nối được tới mục tiêu.")
+                print("  Test vẫn sẽ chạy nhưng có thể gặp nhiều lỗi.")
                 print()
-                ans = ask_str("Continue anyway? (y/n)", "y")
+                ans = ask_str("Vẫn tiếp tục? (y/n)", "y")
                 if ans.lower() not in ("y", "yes", "1"):
-                    print("  Test cancelled.")
+                    print("  Đã hủy test.")
                     return
 
         # ── Phase 2: Warmup ──
         if self.config.warmup_seconds > 0:
             self.stats.set_phase(TestPhase.WARMUP)
             warmup_workers = self.config.warmup_workers
-            print(f"\n  WARMUP: {self.config.warmup_seconds}s "
+            print(f"\n  KHỞI ĐỘNG (WARMUP): {self.config.warmup_seconds}s "
                   f"({warmup_workers} worker)")
             self.dashboard.add_log(
                 f"Warmup: {self.config.warmup_seconds}s"
@@ -2594,7 +2895,7 @@ class LoadTestOrchestrator:
                         (time.monotonic() - warmup_start)
                     )
                     t = self.stats.snapshot_totals()
-                    print(f"    Warmup... {remaining}s remaining  "
+                    print(f"    Đang khởi động... còn {remaining}s  "
                           f"(Req: {t['total']})")
             except KeyboardInterrupt:
                 pass
@@ -2613,31 +2914,41 @@ class LoadTestOrchestrator:
             self.dashboard.worker_engine = self.worker_engine
             self.reporter = ReportGenerator(self.config, self.stats)
 
-            print("  Warmup complete. Starting main test...\n")
-            self.dashboard.add_log("Warmup complete")
+            print("  Khởi động xong. Bắt đầu test chính...\n")
+            self.dashboard.add_log("Khởi động xong (warmup complete)")
 
         # ── Phase 3: Main test ──
         self.stats.set_phase(TestPhase.RUNNING)
-        self.dashboard.add_log("═══ TEST STARTED ═══")
-        self.dashboard.add_log(f"Target: {self.config.url}")
+        self.dashboard.add_log("═══ BẮT ĐẦU TEST ═══")
+        self.dashboard.add_log(f"Mục tiêu: {self.config.url}")
         self.dashboard.add_log(
-            f"Pattern: {self.config.pattern.name}  "
-            f"Workers: {self.config.workers}"
+            f"Mẫu tải: {self.config.pattern.name}  "
+            f"Worker: {self.config.workers}"
         )
 
         self.worker_engine.start()
 
+        if curses is None:
+            print("  ncurses chưa được cài — chuyển sang chế độ console đơn giản...")
+            self._fallback_headless()
+            self.dashboard.stop()
+            self.worker_engine.cleanup()
+            self.stats.set_phase(TestPhase.DONE)
+            self._stop_background_services()
+            self.reporter.print_console_report()
+            self._save_reports()
+            return
         try:
             curses.wrapper(self.dashboard.run)
         except KeyboardInterrupt:
             self.worker_engine.stop()
-            print("\n  Stopped by user (Ctrl+C)")
+            print("\n  Đã dừng bởi người dùng (Ctrl+C)")
         except curses.error as e:
-            print(f"\n  TUI Error: {e}")
-            print("  Falling back to headless output...")
+            print(f"\n  Lỗi giao diện TUI: {e}")
+            print("  Chuyển sang chế độ hiển thị console đơn giản...")
             self._fallback_headless()
         except Exception as e:
-            print(f"\n  Unexpected TUI error: {e}")
+            print(f"\n  Lỗi TUI không mong muốn: {e}")
             self.worker_engine.stop()
             self._fallback_headless()
 
@@ -2647,15 +2958,16 @@ class LoadTestOrchestrator:
         # ── Phase 4: Cooldown ──
         if self.config.cooldown_seconds > 0:
             self.stats.set_phase(TestPhase.COOLDOWN)
-            print(f"\n  COOLDOWN: {self.config.cooldown_seconds}s...")
+            print(f"\n  HẠ NHIỆT (COOLDOWN): {self.config.cooldown_seconds}s...")
             try:
                 time.sleep(self.config.cooldown_seconds)
             except KeyboardInterrupt:
                 pass
-            print("  Cooldown complete.")
+            print("  Hạ nhiệt xong.")
 
         # ── Phase 5: Report ──
         self.stats.set_phase(TestPhase.DONE)
+        self._stop_background_services()
         self.reporter.print_console_report()
         self._save_reports()
 
@@ -2670,14 +2982,14 @@ class LoadTestOrchestrator:
                 t = self.stats.snapshot_totals()
                 lat = self.stats.snapshot_latency()
                 elapsed = int(time.monotonic() - start)
-                thr = " [THROTTLED]" if self.stats.is_throttled else ""
+                thr = " [ĐANG GIẢM TẢI]" if self.stats.is_throttled else ""
                 print(
                     f"  [{elapsed:3d}s] "
                     f"Req:{t['total']:6d}  "
                     f"OK:{t['success']:6d}  "
-                    f"Fail:{t['fail']:5d}  "
+                    f"Lỗi:{t['fail']:5d}  "
                     f"RPS:{t['rps']:7.1f}  "
-                    f"Avg:{lat['avg']:6.0f}ms  "
+                    f"TB:{lat['avg']:6.0f}ms  "
                     f"P95:{lat['p95']:6.0f}ms"
                     f"{thr}"
                 )
@@ -2686,6 +2998,7 @@ class LoadTestOrchestrator:
 
     def run_headless(self) -> None:
         """Run without TUI (for CI/CD, scripts, or broken terminal)."""
+        self._start_background_services()
 
         # Pre-flight
         if (self.config.run_dns_check or self.config.run_ssl_check
@@ -2696,7 +3009,7 @@ class LoadTestOrchestrator:
 
         # Warmup
         if self.config.warmup_seconds > 0:
-            print(f"\n  WARMUP: {self.config.warmup_seconds}s")
+            print(f"\n  KHỞI ĐỘNG (WARMUP): {self.config.warmup_seconds}s")
             original_workers = self.config.workers
             self.config.workers = self.config.warmup_workers
             self.worker_engine.start()
@@ -2710,11 +3023,11 @@ class LoadTestOrchestrator:
                 self.circuit_breaker
             )
             self.reporter = ReportGenerator(self.config, self.stats)
-            print("  Warmup done.\n")
+            print("  Khởi động xong.\n")
 
         # Main test
         total_dur = LoadScheduler(self.config).get_total_duration()
-        print(f"  HEADLESS TEST ({int(total_dur)}s)")
+        print(f"  TEST CHẾ ĐỘ HEADLESS ({int(total_dur)}s)")
         print(f"  {'─' * 55}")
 
         self.worker_engine.start()
@@ -2728,7 +3041,7 @@ class LoadTestOrchestrator:
                 t = self.stats.snapshot_totals()
                 lat = self.stats.snapshot_latency()
                 elapsed = int(time.monotonic() - start)
-                thr = " [THROTTLED]" if self.stats.is_throttled else ""
+                thr = " [ĐANG GIẢM TẢI]" if self.stats.is_throttled else ""
                 cb_str = ""
                 if self.circuit_breaker:
                     cb_str = f" CB:{self.circuit_breaker.state.name}"
@@ -2736,39 +3049,26 @@ class LoadTestOrchestrator:
                     f"  [{elapsed:3d}s] "
                     f"Req:{t['total']:6d}  "
                     f"OK:{t['success']:6d}  "
-                    f"Fail:{t['fail']:5d}  "
+                    f"Lỗi:{t['fail']:5d}  "
                     f"RPS:{t['rps']:7.1f}  "
-                    f"Avg:{lat['avg']:6.0f}ms  "
+                    f"TB:{lat['avg']:6.0f}ms  "
                     f"P95:{lat['p95']:6.0f}ms"
                     f"{thr}{cb_str}"
                 )
         except KeyboardInterrupt:
-            print("\n  Stopping...")
+            print("\n  Đang dừng...")
             self.worker_engine.stop()
 
         self.worker_engine.cleanup()
 
         # Cooldown
         if self.config.cooldown_seconds > 0:
-            print(f"\n  COOLDOWN: {self.config.cooldown_seconds}s...")
+            print(f"\n  HẠ NHIỆT (COOLDOWN): {self.config.cooldown_seconds}s...")
             time.sleep(self.config.cooldown_seconds)
 
         # Report
-        if getattr(self.config, "output_json_stdout", False):
-            summary = {
-                "ok": True,
-                "tool": "lt_ultra",
-                "version": APP_VERSION,
-                "url": self.config.url,
-                "pattern": self.config.pattern.name,
-                "totals": self.stats.snapshot_totals(),
-                "latency_ms": self.stats.snapshot_latency(),
-                "status_codes": self.stats.snapshot_status_codes(),
-                "errors": self.stats.snapshot_errors(),
-            }
-            print(json.dumps(summary, indent=2, ensure_ascii=False))
-        else:
-            self.reporter.print_console_report()
+        self._stop_background_services()
+        self.reporter.print_console_report()
         self._save_reports()
 
     def _save_reports(self) -> None:
@@ -2777,25 +3077,108 @@ class LoadTestOrchestrator:
         if self.config.save_json:
             try:
                 path = self.reporter.save_json_report()
-                print(f"  📄 JSON: {path}")
+                print(f"  📄 Đã lưu JSON: {path}")
             except Exception as e:
-                print(f"  ⚠ JSON save failed: {e}")
+                print(f"  ⚠ Lưu JSON thất bại: {e}")
 
         if self.config.save_csv:
             try:
                 path = self.reporter.save_csv_report()
-                print(f"  📊 CSV:  {path}")
+                print(f"  📊 Đã lưu CSV:  {path}")
             except Exception as e:
-                print(f"  ⚠ CSV save failed: {e}")
+                print(f"  ⚠ Lưu CSV thất bại: {e}")
 
         if self.config.save_html:
             try:
                 path = self.reporter.save_html_report()
-                print(f"  🌐 HTML: {path}")
+                print(f"  🌐 Đã lưu HTML: {path}")
             except Exception as e:
-                print(f"  ⚠ HTML save failed: {e}")
+                print(f"  ⚠ Lưu HTML thất bại: {e}")
 
         print()
+
+
+# ═══════════════════════════════════════════════════════════════
+#  SECTION 17B: MONITOR MODE (standalone heartbeat watch)
+#  NOT a load test: sends ONE request at a time, at a fixed interval,
+#  to catch lag or an outage from ANY cause - including a DDoS that
+#  isn't coming from this tool. Pairs with AlertManager / StatusAPI.
+# ═══════════════════════════════════════════════════════════════
+
+def run_monitor_mode(config: "TestConfig", alert_mgr: "AlertManager",
+                      duration_seconds: int, interval: float,
+                      status_api: Optional["StatusAPI"] = None) -> None:
+    """Lightweight heartbeat monitor for an already-deployed site.
+    Watches for lag / outage and fires webhook alerts on state changes.
+    Ctrl+C or --monitor-duration stops it. duration_seconds<=0 means
+    run until interrupted."""
+    print(f"\n  👁  CHẾ ĐỘ GIÁM SÁT (không tạo tải) — kiểm tra mỗi {interval:g}s")
+    print(f"  Mục tiêu: {config.url}")
+    if alert_mgr.enabled:
+        print(f"  Cảnh báo tới: {alert_mgr.url}")
+    print("  Nhấn Ctrl+C để dừng.\n")
+
+    if status_api is not None:
+        status_api.start()
+
+    if requests is None:
+        print(f"  ✗ Thiếu thư viện requests/urllib3: {_REQUESTS_IMPORT_ERROR}")
+        print("  Cách khắc phục: pip install requests urllib3")
+        return
+    session = requests.Session()
+    headers = dict(config.headers) if config.headers else dict(BROWSER_HEADERS)
+    state = "ok"
+    consecutive_fail = 0
+    t_start = time.time()
+    try:
+        while duration_seconds <= 0 or (time.time() - t_start) < duration_seconds:
+            t0 = time.perf_counter()
+            ok, status_code, err = True, 0, ""
+            try:
+                r = session.get(
+                    config.url, headers=headers, timeout=config.timeout,
+                    verify=config.verify_ssl, allow_redirects=config.follow_redirects,
+                )
+                status_code = r.status_code
+                ok = r.status_code < 500
+            except Exception as e:
+                ok = False
+                err = str(e)[:100]
+            elapsed_ms = (time.perf_counter() - t0) * 1000
+
+            consecutive_fail = 0 if ok else consecutive_fail + 1
+
+            if consecutive_fail >= 3:
+                new_state = "down"
+            elif not ok or (config.alert_latency_ms > 0
+                             and elapsed_ms >= config.alert_latency_ms):
+                new_state = "lagging"
+            else:
+                new_state = "ok"
+
+            ts_str = datetime.now().strftime("%H:%M:%S")
+            icon = {"ok": "✓", "lagging": "⚠", "down": "✗"}[new_state]
+            extra = f"  {err}" if err else ""
+            print(f"  [{ts_str}] {icon} {elapsed_ms:7.0f}ms  HTTP {status_code or '-'}{extra}")
+
+            if new_state != state:
+                msgs = {
+                    "down": (f"🔴 {config.url} KHÔNG PHẢN HỒI "
+                             f"({consecutive_fail} lần liên tiếp). "
+                             f"Có thể đang bị DDoS hoặc server đã sập."),
+                    "lagging": f"🟠 {config.url} đang LAG — {elapsed_ms:.0f}ms cho 1 request.",
+                    "ok": f"✅ {config.url} đã ỔN ĐỊNH trở lại.",
+                }
+                alert_mgr.send(f"monitor:{new_state}", msgs[new_state], force=True)
+                state = new_state
+
+            time.sleep(max(0.5, interval))
+    except KeyboardInterrupt:
+        print("\n  Đã dừng giám sát.\n")
+    finally:
+        if status_api is not None:
+            status_api.stop()
+
 
 # ═══════════════════════════════════════════════════════════════
 #  SECTION 18: CLI ARGUMENT PARSER
@@ -2812,180 +3195,260 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-EXAMPLES:
-  # Interactive mode (asks questions)
+VÍ DỤ:
+  # Chế độ tương tác (hỏi từng bước)
   python lt_ultra.py
 
-  # Quick GET test
+  # Test GET nhanh
   python lt_ultra.py -u https://example.com -w 10 -d 60
 
-  # POST with form data
+  # POST kèm form data
   python lt_ultra.py -u URL -X POST --form name=Bot --form email=a@b.com
 
-  # Ramp-up with DNS/SSL check
+  # Ramp-up kèm kiểm tra DNS/SSL
   python lt_ultra.py -u URL --pattern ramp --ramp 15 -w 30 -d 90
 
-  # Wave pattern, headless
+  # Mẫu wave, chạy headless (không TUI)
   python lt_ultra.py -u URL --pattern wave -w 20 -d 120 --headless
 
-  # With rate limit and circuit breaker
+  # Kèm giới hạn tốc độ và circuit breaker
   python lt_ultra.py -u URL -w 20 -d 60 --rate-limit 50 --circuit-breaker
 
-  # Skip SSL verification (for self-signed certs)
+  # Bỏ qua xác thực SSL (cho chứng chỉ tự ký)
   python lt_ultra.py -u https://192.168.1.1:8443 --no-verify-ssl
 
-  # Load from config file
+  # Nạp cấu hình từ file
   python lt_ultra.py --config my_test.json
+
+  # Test kèm cảnh báo webhook khi web lag/lỗi nhiều (vd. báo qua vuzbot)
+  python lt_ultra.py -u URL -w 20 -d 60 \\
+      --alert-webhook http://127.0.0.1:8790/notify --alert-secret s3cret \\
+      --alert-latency-ms 2000 --alert-error-rate 30 --alert-on-complete
+
+  # Kiểm tra nhanh webhook cảnh báo có hoạt động không (không chạy test)
+  python lt_ultra.py --alert-webhook URL --alert-secret s3cret \\
+      --send-test-alert "Test cảnh báo từ lt_ultra"
+
+  # Chế độ GIÁM SÁT liên tục (không tạo tải) để bắt lag/DDoS bất cứ lúc nào
+  python lt_ultra.py -u URL --monitor --monitor-interval 10 \\
+      --alert-webhook http://127.0.0.1:8790/notify --alert-secret s3cret \\
+      --alert-latency-ms 1500
 """,
     )
 
     # Target
     parser.add_argument(
         "--url", "-u", type=str, default=None,
-        help="Target URL to test"
+        help="URL mục tiêu cần test"
     )
     parser.add_argument(
         "--method", "-X", type=str, default="GET",
         choices=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
-        help="HTTP method (default: GET)"
+        help="Phương thức HTTP (mặc định: GET)"
     )
 
     # Timing
     parser.add_argument(
         "--duration", "-d", type=int, default=DEFAULT_DURATION,
-        help=f"Test duration in seconds (default: {DEFAULT_DURATION})"
+        help=f"Thời lượng test tính bằng giây (mặc định: {DEFAULT_DURATION})"
     )
     parser.add_argument(
         "--workers", "-w", type=int, default=DEFAULT_WORKERS,
-        help=f"Concurrent workers (default: {DEFAULT_WORKERS})"
+        help=f"Số worker đồng thời (mặc định: {DEFAULT_WORKERS})"
     )
     parser.add_argument(
         "--timeout", type=int, default=DEFAULT_TIMEOUT,
-        help=f"Request timeout in seconds (default: {DEFAULT_TIMEOUT})"
+        help=f"Timeout mỗi request tính bằng giây (mặc định: {DEFAULT_TIMEOUT})"
     )
 
     # Load pattern
     parser.add_argument(
         "--pattern", type=str, default="constant",
         choices=["constant", "ramp", "step", "spike", "wave", "burst"],
-        help="Load pattern (default: constant)"
+        help="Mẫu tải (mặc định: constant)"
     )
     parser.add_argument(
         "--ramp", type=int, default=10,
-        help="Ramp-up duration in seconds"
+        help="Thời gian ramp-up tính bằng giây"
     )
 
     # Rate limiting
     parser.add_argument(
         "--rate-limit", type=float, default=0,
-        help="Max requests per second (0=unlimited)"
+        help="Số request tối đa mỗi giây (0=không giới hạn)"
     )
 
     # Body data
     parser.add_argument(
         "--form", type=str, action="append",
-        help="Form field key=value (repeatable)"
+        help="Trường form dạng key=value (có thể lặp lại)"
     )
     parser.add_argument(
         "--json-body", type=str,
-        help="JSON body string"
+        help="Chuỗi JSON làm nội dung request"
     )
     parser.add_argument(
         "--raw-body", type=str,
-        help="Raw body string"
+        help="Nội dung request dạng văn bản thô"
     )
     parser.add_argument(
         "--content-type", type=str,
         default="application/x-www-form-urlencoded",
-        help="Content-Type header"
+        help="Header Content-Type"
     )
 
     # Headers
     parser.add_argument(
         "--header", type=str, action="append",
-        help="Custom header Key:Value (repeatable)"
+        help="Header tùy chỉnh Key:Value (có thể lặp lại)"
     )
     parser.add_argument(
         "--browser-headers", action="store_true", default=True,
-        help="Use browser-like headers (default: True)"
+        help="Dùng header giống trình duyệt thật (mặc định: True)"
     )
 
     # Retry
     parser.add_argument(
         "--retries", type=int, default=2,
-        help="Max retries per request (default: 2)"
+        help="Số lần thử lại tối đa mỗi request (mặc định: 2)"
     )
 
     # SSL / Redirects
     parser.add_argument(
         "--no-verify-ssl", action="store_true",
-        help="Disable SSL certificate verification"
+        help="Tắt xác thực chứng chỉ SSL"
     )
     parser.add_argument(
         "--no-follow-redirects", action="store_true",
-        help="Don't follow redirects"
+        help="Không tự động theo redirect"
     )
 
     # Advanced
     parser.add_argument(
         "--warmup", type=int, default=0,
-        help="Warmup duration in seconds"
+        help="Thời lượng khởi động (warmup) tính bằng giây"
     )
     parser.add_argument(
         "--cooldown", type=int, default=0,
-        help="Cooldown duration in seconds"
+        help="Thời lượng hạ nhiệt (cooldown) tính bằng giây"
     )
     parser.add_argument(
         "--auto-throttle", action="store_true",
-        help="Enable auto-throttle on high error rate"
+        help="Bật tự động giảm tải khi tỉ lệ lỗi cao"
     )
     parser.add_argument(
         "--circuit-breaker", action="store_true",
-        help="Enable circuit breaker"
+        help="Bật circuit breaker"
     )
     parser.add_argument(
         "--think-time", type=str,
-        help="Think time range: min,max (seconds)"
+        help="Khoảng think time: min,max (giây)"
     )
 
     # Diagnostics
     parser.add_argument(
         "--skip-dns", action="store_true",
-        help="Skip DNS pre-flight check"
+        help="Bỏ qua kiểm tra DNS trước khi test"
     )
     parser.add_argument(
         "--skip-ssl", action="store_true",
-        help="Skip SSL pre-flight check"
+        help="Bỏ qua kiểm tra SSL trước khi test"
     )
 
     # Output
     parser.add_argument(
         "--headless", action="store_true",
-        help="Run without TUI (plain console output)"
+        help="Chạy không TUI (chỉ in ra console)"
     )
     parser.add_argument(
         "--config", type=str,
-        help="Load config from JSON file"
+        help="Nạp cấu hình từ file JSON"
     )
     parser.add_argument(
         "--output-dir", type=str, default="./lt_ultra_results",
-        help="Output directory for reports"
+        help="Thư mục lưu báo cáo kết quả"
     )
     parser.add_argument(
         "--save-html", action="store_true",
-        help="Also save HTML report"
+        help="Lưu thêm báo cáo dạng HTML"
     )
     parser.add_argument(
         "--verbose", action="store_true",
-        help="Verbose logging"
+        help="Ghi log chi tiết"
     )
     parser.add_argument(
         "--json", action="store_true",
-        help="Output machine-readable JSON summary in headless mode"
+        help="Xuất thông tin dạng JSON (dùng cho app Vz Tool / tự động hóa)"
     )
     parser.add_argument(
         "--version", action="store_true",
-        help="Print LoadTest Ultra version"
+        help="In phiên bản và thoát"
+    )
+
+    # Alerting (webhook push) - notifies you when the target lags,
+    # errors heavily, or the circuit breaker trips.
+    parser.add_argument(
+        "--alert-webhook", type=str, default="",
+        help="URL webhook nhận cảnh báo khi web lag/lỗi nhiều "
+             "(tương thích endpoint /notify của vuzbot.py)"
+    )
+    parser.add_argument(
+        "--alert-secret", type=str, default="",
+        help="Khóa HMAC cho webhook cảnh báo (hỗ trợ @env:TEN_BIEN)"
+    )
+    parser.add_argument(
+        "--alert-latency-ms", type=float, default=0.0,
+        help="Cảnh báo khi độ trễ P95 vượt mức này (ms), 0=tắt"
+    )
+    parser.add_argument(
+        "--alert-error-rate", type=float, default=50.0,
+        help="Cảnh báo khi tỉ lệ lỗi vượt mức này (%%, mặc định 50)"
+    )
+    parser.add_argument(
+        "--alert-cooldown", type=int, default=60,
+        help="Giãn cách tối thiểu giữa các lần đổi trạng thái cảnh báo (giây)"
+    )
+    parser.add_argument(
+        "--alert-on-complete", action="store_true",
+        help="Gửi thêm 1 cảnh báo tóm tắt khi test kết thúc"
+    )
+    parser.add_argument(
+        "--send-test-alert", type=str, default="",
+        help="Chỉ gửi 1 tin nhắn thử tới --alert-webhook rồi thoát "
+             "(để kiểm tra cấu hình, không chạy test)"
+    )
+
+    # Status API (pull) - cho công cụ khác (vd. bot Telegram/Zalo) theo dõi
+    parser.add_argument(
+        "--status-api", action="store_true",
+        help="Bật Status API (GET /status) để công cụ khác theo dõi trực tiếp"
+    )
+    parser.add_argument(
+        "--status-api-host", type=str, default="127.0.0.1",
+        help="Địa chỉ lắng nghe Status API (mặc định: 127.0.0.1, chỉ máy này)"
+    )
+    parser.add_argument(
+        "--status-api-port", type=int, default=8795,
+        help="Cổng cho Status API (mặc định: 8795)"
+    )
+    parser.add_argument(
+        "--status-api-token", type=str, default="",
+        help="Bearer token bảo vệ Status API (hỗ trợ @env:TEN_BIEN)"
+    )
+
+    # Monitor mode: chỉ theo dõi (không tạo tải), để bắt lag/DDoS bất cứ lúc nào
+    parser.add_argument(
+        "--monitor", action="store_true",
+        help="Chạy chế độ GIÁM SÁT (không tạo tải): gửi 1 request/khoảng thời "
+             "gian để phát hiện lag/outage và gửi cảnh báo, cần kèm -u"
+    )
+    parser.add_argument(
+        "--monitor-interval", type=float, default=5.0,
+        help="Khoảng cách giữa 2 lần kiểm tra ở chế độ giám sát (giây, mặc định 5)"
+    )
+    parser.add_argument(
+        "--monitor-duration", type=int, default=0,
+        help="Thời lượng giám sát (giây, 0=chạy tới khi Ctrl+C)"
     )
 
     return parser
@@ -3001,13 +3464,13 @@ def config_from_args(args) -> TestConfig:
                 data = json.load(f)
             return TestConfig.from_dict(data)
         except FileNotFoundError:
-            print(f"  ERROR: Config file not found: {args.config}")
+            print(f"  LỖI: Không tìm thấy file cấu hình: {args.config}")
             sys.exit(1)
         except json.JSONDecodeError as e:
-            print(f"  ERROR: Invalid JSON in config: {e}")
+            print(f"  LỖI: JSON trong file cấu hình không hợp lệ: {e}")
             sys.exit(1)
         except Exception as e:
-            print(f"  ERROR: {e}")
+            print(f"  LỖI: {e}")
             sys.exit(1)
 
     cfg = TestConfig()
@@ -3051,7 +3514,7 @@ def config_from_args(args) -> TestConfig:
             cfg.json_data = json.loads(args.json_body)
             cfg.headers["Content-Type"] = "application/json"
         except json.JSONDecodeError:
-            print("  WARNING: Invalid --json-body, ignoring.")
+            print("  CẢNH BÁO: --json-body không hợp lệ, sẽ bỏ qua.")
 
     if args.raw_body:
         cfg.raw_body = args.raw_body
@@ -3087,7 +3550,7 @@ def config_from_args(args) -> TestConfig:
                 cfg.think_time_min = float(parts[0])
                 cfg.think_time_max = float(parts[1])
             except ValueError:
-                print("  WARNING: Invalid --think-time format.")
+                print("  CẢNH BÁO: Định dạng --think-time không hợp lệ.")
 
     # Diagnostics
     if args.skip_dns:
@@ -3099,7 +3562,18 @@ def config_from_args(args) -> TestConfig:
     cfg.output_dir = args.output_dir
     cfg.save_html = args.save_html
     cfg.verbose_log = args.verbose
-    cfg.output_json_stdout = bool(getattr(args, "json", False))
+
+    # Alerting / Status API
+    cfg.alert_webhook_url = args.alert_webhook
+    cfg.alert_webhook_secret = args.alert_secret
+    cfg.alert_latency_ms = args.alert_latency_ms
+    cfg.alert_error_rate_pct = args.alert_error_rate
+    cfg.alert_cooldown_seconds = args.alert_cooldown
+    cfg.alert_on_complete = args.alert_on_complete
+    cfg.status_api_enabled = args.status_api
+    cfg.status_api_host = args.status_api_host
+    cfg.status_api_port = args.status_api_port
+    cfg.status_api_token = args.status_api_token
 
     return cfg
 
@@ -3113,7 +3587,7 @@ def signal_handler(signum, frame):
     """Handle Ctrl+C gracefully."""
     global _shutdown_requested
     _shutdown_requested = True
-    print("\n\n  ⏹ Shutdown requested. Stopping gracefully...")
+    print("\n\n  ⏹ Đã nhận yêu cầu dừng. Đang dừng an toàn...")
     # Don't exit immediately, let threads clean up
 
 
@@ -3130,8 +3604,8 @@ def check_environment() -> List[str]:
     py_ver = sys.version_info
     if py_ver < (3, 8):
         warnings.append(
-            f"Python {py_ver.major}.{py_ver.minor} is old. "
-            f"Recommend 3.8+. Run: pkg install python"
+            f"Python {py_ver.major}.{py_ver.minor} đã cũ. "
+            f"Khuyến nghị dùng 3.8+. Chạy: pkg install python"
         )
 
     # Check if running on Termux
@@ -3143,8 +3617,8 @@ def check_environment() -> List[str]:
         except Exception:
             pass
         warnings.append(
-            "Tip: Run 'termux-wake-lock' before long tests "
-            "to prevent Android from killing Termux."
+            "Mẹo: Chạy 'termux-wake-lock' trước khi test lâu "
+            "để tránh Android tắt Termux giữa chừng."
         )
 
     # Check requests version
@@ -3153,8 +3627,8 @@ def check_environment() -> List[str]:
         major = int(req_ver.split(".")[0])
         if major < 2:
             warnings.append(
-                f"requests {req_ver} is old. "
-                f"Run: pip install --upgrade requests"
+                f"Thư viện requests {req_ver} đã cũ. "
+                f"Chạy: pip install --upgrade requests"
             )
     except Exception:
         pass
@@ -3164,9 +3638,9 @@ def check_environment() -> List[str]:
         cols, rows = os.get_terminal_size()
         if cols < 50 or rows < 16:
             warnings.append(
-                f"Terminal is {cols}x{rows}. "
-                f"TUI needs at least 50x16. "
-                f"Consider landscape mode."
+                f"Terminal hiện tại {cols}x{rows}. "
+                f"TUI cần tối thiểu 50x16. "
+                f"Hãy thử xoay ngang màn hình."
             )
     except (OSError, ValueError):
         pass  # Not a terminal (piped output)
@@ -3185,18 +3659,19 @@ def main():
 
     if "--version" in sys.argv[1:]:
         if "--json" in sys.argv[1:]:
-            print(json.dumps({"ok": True, "tool": "lt_ultra", "version": APP_VERSION}))
+            print(json.dumps({"ok": True, "tool": "lt_ultra", "version": APP_VERSION, "features": ["alert_webhook", "status_api", "monitor_mode"]}))
         else:
             print(f"{APP_NAME} {APP_VERSION}")
         sys.exit(0)
 
+    # Print banner
     if "--json" not in sys.argv[1:]:
         print_banner()
 
     # Environment check
     env_warnings = check_environment()
     if env_warnings:
-        print("  ENVIRONMENT NOTES:")
+        print("  GHI CHÚ MÔI TRƯỜNG:")
         for w in env_warnings:
             print(f"    • {w}")
         print()
@@ -3204,6 +3679,37 @@ def main():
     # Parse arguments
     parser = build_arg_parser()
     args = parser.parse_args()
+
+    # ── Quick utility: test the alert webhook without running a test ──
+    if args.send_test_alert:
+        tmp_cfg = TestConfig()
+        tmp_cfg.alert_webhook_url = args.alert_webhook
+        tmp_cfg.alert_webhook_secret = args.alert_secret
+        tmp_cfg.alert_cooldown_seconds = 1
+        mgr = AlertManager(tmp_cfg)
+        if not mgr.enabled:
+            print("  ✗ Cần có --alert-webhook để gửi cảnh báo thử.")
+            sys.exit(1)
+        ok = mgr.send("manual_test", args.send_test_alert, force=True)
+        print("  ✓ Đã gửi cảnh báo thử." if ok else
+              "  ✗ Gửi thất bại (kiểm tra lại URL/secret/kết nối mạng).")
+        sys.exit(0 if ok else 1)
+
+    # ── Monitor mode: chỉ theo dõi, không tạo tải ──
+    if args.monitor:
+        if not args.url:
+            print("  ✗ Chế độ --monitor cần có --url (hoặc -u).")
+            sys.exit(1)
+        mon_cfg = config_from_args(args)
+        mon_mgr = AlertManager(mon_cfg)
+        mon_api = StatusAPI(
+            mon_cfg, StatsCollector(), lambda: "MONITOR"
+        ) if mon_cfg.status_api_enabled else None
+        run_monitor_mode(
+            mon_cfg, mon_mgr, args.monitor_duration, args.monitor_interval,
+            status_api=mon_api,
+        )
+        sys.exit(0)
 
     # Determine mode
     has_cli_args = args.url is not None or args.config is not None
@@ -3216,12 +3722,12 @@ def main():
         # Validate
         errors = config.validate()
         if errors:
-            print("  ✗ CONFIG ERRORS:")
+            print("  ✗ CẤU HÌNH BỊ LỖI:")
             for e in errors:
                 print(f"    - {e}")
             print()
-            print("  Fix the errors above and try again.")
-            print("  Run with --help for usage info.")
+            print("  Hãy sửa các lỗi trên rồi thử lại.")
+            print("  Chạy với --help để xem hướng dẫn sử dụng.")
             sys.exit(1)
 
         # Create orchestrator and run
@@ -3237,7 +3743,7 @@ def main():
         config = interactive_configure(config)
 
         if not confirm_and_show(config):
-            print("\n  Test cancelled.\n")
+            print("\n  Đã hủy test.\n")
             sys.exit(0)
 
         orchestrator = LoadTestOrchestrator(config)
@@ -3252,20 +3758,20 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("\n\n  ⏹ Stopped by user.\n")
+        print("\n\n  ⏹ Đã dừng bởi người dùng.\n")
         sys.exit(0)
     except BrokenPipeError:
         # Output was piped to head/less and closed
         sys.exit(0)
     except Exception as e:
-        print(f"\n  ═══ FATAL ERROR ═══")
+        print(f"\n  ═══ LỖI NGHIÊM TRỌNG ═══")
         print(f"  {e}")
         print()
         traceback.print_exc()
         print()
-        print("  If this keeps happening, try:")
+        print("  Nếu lỗi này vẫn tiếp diễn, hãy thử:")
         print("    1. pip install --upgrade requests urllib3")
         print("    2. pkg install python ncurses")
-        print("    3. Run with --headless flag")
+        print("    3. Chạy kèm cờ --headless")
         print()
         sys.exit(1)
