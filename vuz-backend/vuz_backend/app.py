@@ -500,7 +500,7 @@ class VuzBackendApp:
                 raise HttpError(403, "Cross-origin request blocked", "ORIGIN_BLOCKED")
             self._check_csrf_for_mutation(method.upper(), path, norm_headers)
 
-            if not path.startswith("/api/"):
+            if not (path.startswith("/api/") or path.startswith("/v1/bot/")):
                 return self._serve_web(path)
 
             if self.server_mode == "user" and (path == "/api/admin" or path.startswith("/api/admin/")):
@@ -671,6 +671,13 @@ class VuzBackendApp:
                     "ed25519_public_key_hex": self.keyring.ed25519_public_hex,
                 },
             )
+
+        if method == "GET" and (path.startswith("/v1/bot/") or path == "/api/bot/v2/manifest"):
+            from .routers.vuzbot_bridge import handle_vuzbot_get
+
+            routed = handle_vuzbot_get(path, __version__)
+            if routed is not None:
+                return self._json_resp(routed[0], routed[1])
 
         if path == "/api/staging/echo" and method in ("GET", "HEAD"):
             return self._json_resp(

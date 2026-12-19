@@ -553,6 +553,13 @@ fun OnlineCenterScreen(
             )
           }
           item {
+            VuzBotV2Panel(
+              language = language,
+              gatewayUrl = botSummary.vuzbotGatewayUrl,
+              onAuditAction = onAuditBridge,
+            )
+          }
+          item {
             CyberCard(accentColor = ElectricPurple) {
               Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
