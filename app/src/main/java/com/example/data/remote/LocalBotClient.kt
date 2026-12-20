@@ -435,7 +435,7 @@ class LocalBotClient(
     fun mapHttpError(code: Int, serverError: String): BotResult.Error = when (code) {
       401 -> BotResult.Error(
         BotErrorKind.INVALID_SECRET,
-        "Sai Local API Secret (HTTP 401). Kiểm tra lại bằng 'vzbot-config show-config' hoặc bấm 'Tạo ngẫu nhiên'.",
+        "Sai Local API Secret (HTTP 401). Nếu vừa bấm 'Tạo', hãy bấm 'Tắt Server' rồi 'Bật Server' để nạp secret mới (hoặc xem LOCAL_API_SECRET trong ~/.vuz-workstation/bot/.env).",
         code,
       )
       503 -> BotResult.Error(

@@ -213,23 +213,63 @@ class VzBotLocalServerViewModel(
     if (_state.value.busy) return
     viewModelScope.launch {
       _state.update { it.copy(busy = true) }
+      val prevCfg = store.getConfig()
       val newSecret = store.generateAndSaveSecret()
+
+      // 1) If server is already online with old secret, rotate live via POST /config (calls CFG.reload()).
+      val liveRotated = if (prevCfg.localApiSecret.isNotBlank()) {
+        client.updateConfig(
+          port = prevCfg.localPort,
+          secret = prevCfg.localApiSecret,
+          newApiSecret = newSecret,
+        ) is BotResult.Success
+      } else {
+        false
+      }
+
+      if (liveRotated) {
+        onAudit("vzbot_local_secret_rotate", "mode=live_config", "INFO")
+        _state.update {
+          it.copy(
+            summary = store.getSummary(),
+            secretInput = "",
+            message = "Đã xoay & nạp secret mới trực tiếp vào server. Đang kiểm tra lại...",
+            messageIsError = false,
+          )
+        }
+        delay(500L)
+        checkConnectionInternal(silentIfOffline = false)
+        _state.update { it.copy(busy = false) }
+        return@launch
+      }
+
+      // 2) Fallback: write .env via RUN_COMMAND and restart running server so it reloads .env.
       val (dispatched, msg) = VzBotTermuxController.setEnv(getApplication(), "LOCAL_API_SECRET", newSecret)
-      onAudit("vzbot_local_secret_rotate", "dispatched=$dispatched", if (dispatched) "INFO" else "WARN")
+      val serverWasOnline = client.health(prevCfg.localPort) is BotResult.Success
+      var restarted = false
+      if (dispatched && serverWasOnline) {
+        delay(450L)
+        restarted = VzBotTermuxController.restartServer(getApplication()).first
+      }
+      onAudit(
+        "vzbot_local_secret_rotate",
+        "mode=termux dispatched=$dispatched restarted=$restarted",
+        if (dispatched) "INFO" else "WARN",
+      )
       _state.update {
         it.copy(
           summary = store.getSummary(),
           secretInput = "",
-          message = if (dispatched) {
-            "Đã tạo & đẩy secret mới sang Termux (chmod 600). Đang kiểm tra /health + /status..."
-          } else {
-            "Đã lưu secret mới trong app, nhưng chưa đẩy được sang Termux: $msg"
+          message = when {
+            dispatched && restarted -> "Đã đẩy secret mới & khởi động lại server để nạp .env. Đang kiểm tra..."
+            dispatched -> "Đã tạo & đẩy secret mới sang Termux (chmod 600). Đang kiểm tra /health + /status..."
+            else -> "Đã lưu secret mới trong app, nhưng chưa đẩy được sang Termux: $msg"
           },
           messageIsError = !dispatched,
         )
       }
       if (dispatched) {
-        delay(1200L)
+        delay(if (restarted) 2800L else 1200L)
         checkConnectionInternal(silentIfOffline = false)
       }
       _state.update { it.copy(busy = false) }
