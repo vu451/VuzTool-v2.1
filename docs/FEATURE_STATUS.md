@@ -207,3 +207,16 @@
 - **F148:** `Đã có` — `ui/screens/LegalAndSupportDialog.kt`, `AndroidManifest.xml`, `Stage2SecurityComplianceTest.kt`
 - **F149:** `Đã có` — `.github/workflows/build-apk.yml` (`SHA256SUMS.txt`, `update.json`, `softprops/action-gh-release`)
 - **F150:** `Đã có` — Tổng hợp toàn bộ bộ kiểm thử `PolicyEngine100CasesTest`, `AgentModeVerificationTest`, `LicenseHardeningSecurityTest`, `BridgeDeepLinkSecurityTest`, `ShareTargetSecurityTest`, `WidgetSecurityTest`, `NetworkAndLoggingSecurityTest`, `RoomMigrationFullHistoryTest`, `test_local_server_security.py`, `test_termux_bridge.py`.
+
+---
+
+## Phần 3 — Gói nâng cấp UI tối giản, Link4m Get Key 24h, Mod Hub & VM Panel (`v1.1.1 Upgrade Pack`)
+
+| Hạng mục | Trạng thái | Tệp triển khai & Kiểm thử |
+|---|---|---|
+| **Giao diện tối giản mặc định & mật độ (`UiDensity`)** | `Đã có` | `NextGenStyleSystem.kt` (`PREMIUM_MINIMAL` mặc định, `COMFORTABLE`/`COMPACT` áp dụng cả 6 style), `Theme.kt`, `CyberComponents.kt`, `ThemeStudioSection.kt`, Bento card Key 24h / VM / Mod Hub trên `DashboardScreen.kt` |
+| **Web Get Key 24h (Link4m) & Chống lạm dụng** | `Đã có` | `vz_cloud/worker.js` (`/getkey`, `/key-page`, `/api/access-key/stats`), `vz_cloud/getkey-web.html`, `AccessKeyManager.kt` (`AccessKeyAbuseGuard`: cooldown 30s / 10 lỗi/ngày UTC), `AccessKeyGateScreen.kt` (vòng tròn đếm ngược 24h), `docs/LINK4M_GETKEY_GUIDE.md` |
+| **Mod Hub — Danh mục Game Mods cosmetic/QoL** | `Đã có` | `ModHubManager.kt` (`GameModCategory`: `THEME`/`HUD`/`MACRO`/`SAVE_TOOL`, từ chối rõ cheat/memory-injection/bypass anti-cheat), `ModHubPanel.kt` (filter chip + preset an toàn) |
+| **VM Panel hợp nhất & Command Palette mở rộng** | `Đã có` | `VmWorkspaceManager.kt` (ước tính RAM/CPU, cảnh báo RAM thấp, giới hạn Free=1 / Pro 24h=2 phiên), `VmWorkspacePanel.kt` (nhúng trên `TermuxX11DesktopPanel.kt`), `CommandPaletteEngine.kt` (`OPEN_MOD_HUB`, `OPEN_VM_PANEL`, `OPEN_GET_KEY`), `MainActivity.kt` |
+| **Kiểm thử hồi quy gói nâng cấp** | `Đã có` | `VuzUpgradePackTest.kt`, cập nhật default style trong `NextGenRedesignAndVuzV5Test.kt` |
+

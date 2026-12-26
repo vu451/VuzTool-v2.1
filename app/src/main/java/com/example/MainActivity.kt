@@ -144,6 +144,7 @@ class MainActivity : FragmentActivity() {
         themeMode = rootSettings.selectedThemeMode,
         reducedMotion = rootSettings.reducedMotionEnabled,
         designStyle = nextGenStyle.style,
+        density = nextGenStyle.density,
         customHybrid = nextGenStyle.customHybrid,
       ) {
         val pendingWidgetDest by widgetDestState.collectAsStateWithLifecycle()
@@ -1324,6 +1325,16 @@ fun VuzToolApp(
               pendingToolUltraSection = UltraSection.SHADOW_HUB
               pendingToolUltraLab = true
               currentDest = MainDestination.TOOLS
+            }
+            CommandPaletteActions.OPEN_MOD_HUB -> {
+              currentDest = MainDestination.STORE
+            }
+            CommandPaletteActions.OPEN_VM_PANEL -> {
+              pendingStudioTab = StudioTab.DESKTOP_X11
+              currentDest = MainDestination.DEV_STUDIO
+            }
+            CommandPaletteActions.OPEN_GET_KEY -> {
+              currentDest = MainDestination.LICENSES
             }
           }
         }

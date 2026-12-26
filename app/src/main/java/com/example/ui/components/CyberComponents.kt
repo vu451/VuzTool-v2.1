@@ -373,7 +373,7 @@ fun CyberCard(
     Column(
       modifier = Modifier
         .background(glassFill)
-        .padding(16.dp),
+        .padding(styleTokens.cardPaddingDp.dp),
       content = content,
     )
   }

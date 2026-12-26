@@ -23,6 +23,8 @@ import com.example.tools.ModBackupRecord
 import com.example.tools.ModHubManager
 import com.example.ui.theme.*
 
+import com.example.tools.GameModCategory
+
 data class ModPresetTemplate(
   val id: String,
   val nameVi: String,
@@ -30,24 +32,45 @@ data class ModPresetTemplate(
   val license: String,
   val sourceUrl: String,
   val configBody: String,
+  val category: GameModCategory = GameModCategory.THEME,
 )
 
 private val SAFE_MOD_TEMPLATES = listOf(
   ModPresetTemplate(
     id = "mod_obsidian_hud_cfg",
-    nameVi = "Preset Cấu hình Terminal High-Contrast",
-    nameEn = "High-Contrast Terminal Config Preset",
+    nameVi = "Preset Giao diện Terminal Tối giản",
+    nameEn = "Minimal Dark Terminal Theme Preset",
     license = "MIT",
     sourceUrl = "https://github.com/vu451/VuzTool-v2.1",
-    configBody = "# Vz Tool Termux HUD Preset (MIT)\nfont_size=14\nbell_character=ignore\nhide_soft_keyboard_on_startup=true\ncolor_scheme=obsidian_neon\n",
+    configBody = "# Vz Tool Minimal Theme Preset (MIT)\nfont_size=14\nbell_character=ignore\nhide_soft_keyboard_on_startup=true\ncolor_scheme=minimal_slate\n",
+    category = GameModCategory.THEME,
+  ),
+  ModPresetTemplate(
+    id = "mod_fps_ping_hud",
+    nameVi = "Game HUD — Cấu hình FPS / Ping / RAM",
+    nameEn = "Game HUD — FPS / Ping / RAM Config",
+    license = "MIT",
+    sourceUrl = "https://github.com/vu451/VuzTool-v2.1",
+    configBody = """{"type":"device_hud_overlay","show_fps_estimate":true,"show_ping_ms":true,"show_ram_mb":true,"opacity":0.82,"position":"top_left","license":"MIT"}""",
+    category = GameModCategory.HUD,
   ),
   ModPresetTemplate(
     id = "mod_json_keymap_cfg",
-    nameVi = "Preset Phím tắt Vim/Tmux (JSON)",
-    nameEn = "Vim/Tmux Extra Keys Preset (JSON)",
+    nameVi = "Keymap / Macro Phím tắt Tự định nghĩa (JSON)",
+    nameEn = "User-Defined Keymap / Macro Preset (JSON)",
     license = "Apache-2.0",
     sourceUrl = "https://github.com/vu451/VuzTool-v2.1",
-    configBody = """{"profile":"vim_tmux","extra_keys":[["ESC","/","-","HOME","UP","END","PGUP"],["TAB","CTRL","ALT","LEFT","DOWN","RIGHT","PGDN"]],"license":"Apache-2.0"}""",
+    configBody = """{"profile":"custom_keymap","extra_keys":[["ESC","/","-","HOME","UP","END","PGUP"],["TAB","CTRL","ALT","LEFT","DOWN","RIGHT","PGDN"]],"note":"User-defined keys only; no auto-aim/memory patch","license":"Apache-2.0"}""",
+    category = GameModCategory.MACRO,
+  ),
+  ModPresetTemplate(
+    id = "mod_save_backup_manifest",
+    nameVi = "Mẫu Sao lưu Save-file Cá nhân (SAF)",
+    nameEn = "Personal Save-file Backup Manifest (SAF)",
+    license = "CC-BY-4.0",
+    sourceUrl = "https://github.com/vu451/VuzTool-v2.1",
+    configBody = """{"type":"saf_save_manifest","backup_before_apply":true,"verify_sha256":true,"scope":"user_selected_saf_only"}""",
+    category = GameModCategory.SAVE_TOOL,
   ),
 )
 
@@ -97,15 +120,39 @@ fun ModHubSection(
       )
     }
 
-    // 2. Safe Templates
+    // 2. Safe Game Mods & Config Templates
+    var selectedCategory by remember { mutableStateOf<GameModCategory?>(null) }
+    val filteredTemplates = remember(selectedCategory) {
+      if (selectedCategory == null) SAFE_MOD_TEMPLATES
+      else SAFE_MOD_TEMPLATES.filter { it.category == selectedCategory }
+    }
     CyberCard(accentColor = NeonCyan) {
       Text(
-        VuzStrings.t(language, "Mẫu Config / Resource Hợp Lệ", "Verified Config Presets"),
+        VuzStrings.t(language, "Game Mods & Preset An Toàn (Cosmetic/QoL)", "Safe Game Mods & Presets (Cosmetic/QoL)"),
         style = MaterialTheme.typography.titleSmall,
         color = NeonCyan,
       )
+      Spacer(Modifier.height(6.dp))
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        item {
+          FilterChip(
+            selected = selectedCategory == null,
+            onClick = { selectedCategory = null },
+            label = { Text(VuzStrings.t(language, "Tất cả", "All")) },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("modhub_cat_all"),
+          )
+        }
+        items(GameModCategory.entries) { cat ->
+          FilterChip(
+            selected = selectedCategory == cat,
+            onClick = { selectedCategory = cat },
+            label = { Text(VuzStrings.t(language, cat.labelVi, cat.labelEn)) },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("modhub_cat_${cat.code}"),
+          )
+        }
+      }
       Spacer(Modifier.height(8.dp))
-      SAFE_MOD_TEMPLATES.forEach { tpl ->
+      filteredTemplates.forEach { tpl ->
         Row(
           modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
           horizontalArrangement = Arrangement.SpaceBetween,
@@ -113,7 +160,7 @@ fun ModHubSection(
         ) {
           Column(Modifier.weight(1f)) {
             Text(if (language == AppLanguage.VI) tpl.nameVi else tpl.nameEn, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-            Text("License: ${tpl.license}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+            Text("${VuzStrings.t(language, tpl.category.labelVi, tpl.category.labelEn)} · ${tpl.license}", style = MaterialTheme.typography.labelSmall, color = TextMuted)
           }
           OutlinedButton(
             onClick = {

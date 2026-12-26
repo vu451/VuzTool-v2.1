@@ -111,7 +111,30 @@ fun ThemeStudioSection(
       }
     }
 
-    Spacer(Modifier.height(10.dp))
+    Spacer(Modifier.height(8.dp))
+
+    // UI Density Toggle (Compact / Comfortable — 4dp scale)
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        text = VuzStrings.t(language, "Mật độ:", "Density:"),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      UiDensity.entries.forEach { d ->
+        FilterChip(
+          selected = styleState.density == d,
+          onClick = { scope.launch { NextGenStyleStore.setDensity(context, d) } },
+          label = { Text(VuzStrings.t(language, d.labelVi, d.labelEn), maxLines = 1) },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("density_chip_${d.code}"),
+        )
+      }
+    }
+
+    Spacer(Modifier.height(8.dp))
 
     // Live Preview Card reflecting active style tokens instantly
     val previewShape = RoundedCornerShape(tokens.cornerRadiusDp.dp)

@@ -313,6 +313,23 @@ async function deriveDailyKey(secret, tier, cycleId) {
   const prefix = tier === "pro" ? "VZP" : "VZ";
   return `${prefix}-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
 }
+function safeHttpsUrl(raw) {
+  try {
+    const u = new URL(String(raw || "").trim());
+    return u.protocol === "https:" ? u.toString() : "";
+  } catch {
+    return "";
+  }
+}
+async function bumpKeyStat(env, cycleId, field) {
+  if (!env.VZ_KV) return;
+  try {
+    const k = `keystats:${cycleId}`;
+    const cur = (await env.VZ_KV.get(k, "json")) || { ok: 0, fail: 0, standard: 0, pro: 0 };
+    cur[field] = (cur[field] || 0) + 1;
+    await env.VZ_KV.put(k, JSON.stringify(cur), { expirationTtl: 7 * 86400 });
+  } catch { /* non-blocking telemetry */ }
+}
 async function handleVerifyAccessKey(req, env) {
   if (!env.KEY_SIGNING_SECRET) return json({ ok: false, error: "KEY_SIGNING_SECRET chưa cấu hình trên Worker" }, 503);
   const body = await readBody(req);
@@ -322,9 +339,49 @@ async function handleVerifyAccessKey(req, env) {
   const { cycleId, expiresAtMs } = currentCycle();
   const expected = await deriveDailyKey(env.KEY_SIGNING_SECRET, tier, cycleId);
   if (await safeEq(inputKey, expected)) {
+    await bumpKeyStat(env, cycleId, "ok");
+    await bumpKeyStat(env, cycleId, tier);
     return json({ ok: true, tier, cycleId, expiresAtMs });
   }
+  await bumpKeyStat(env, cycleId, "fail");
   return json({ ok: false, error: "Key sai hoặc đã hết hạn chu kỳ 24h" }, 403);
+}
+async function handleAccessKeyStats(env, url) {
+  if (!env.ADMIN_KEY) return json({ ok: false, error: "ADMIN_KEY chưa cấu hình" }, 503);
+  if (!(await safeEq(url.searchParams.get("k") || "", env.ADMIN_KEY))) return json({ ok: false, error: "sai khóa" }, 401);
+  const { cycleId, expiresAtMs } = currentCycle();
+  const stats = env.VZ_KV
+    ? ((await env.VZ_KV.get(`keystats:${cycleId}`, "json")) || { ok: 0, fail: 0, standard: 0, pro: 0 })
+    : { ok: 0, fail: 0, standard: 0, pro: 0 };
+  return json({ ok: true, cycleId, expiresAtMs, stats });
+}
+async function handleGetKeyPortal(env) {
+  const stdUrl = safeHttpsUrl(env.LINK4M_STANDARD_URL);
+  const proUrl = safeHttpsUrl(env.LINK4M_PRO_URL);
+  const { cycleId, expiresAtMs } = currentCycle();
+  const expiryIso = new Date(expiresAtMs).toISOString().replace("T", " ").slice(0, 16) + " UTC";
+  const stdBtn = stdUrl
+    ? `<a class="btn primary" href="${escHtml(stdUrl)}" rel="noopener noreferrer">Vượt Link4m — Key Thường</a>`
+    : `<div class="warn">Chưa cấu hình LINK4M_STANDARD_URL trên Worker.</div>`;
+  const proBtn = proUrl
+    ? `<a class="btn" href="${escHtml(proUrl)}" rel="noopener noreferrer">Vượt Link4m — Key Pro</a>`
+    : `<div class="warn">Chưa cấu hình LINK4M_PRO_URL trên Worker.</div>`;
+  const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
+    `<title>VZ Tool — Get Key 24h</title><style>` +
+    `:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0B0E14;color:#F4F8FF;font-family:system-ui,-apple-system,sans-serif;padding:20px}` +
+    `.wrap{max-width:440px;width:100%}.card{background:#12161F;border:1px solid #283142;border-radius:16px;padding:20px;margin-bottom:12px}` +
+    `h1{font-size:20px;margin:0 0 6px}.sub{color:#9AA8BC;font-size:13px;margin:0;line-height:1.5}` +
+    `h2{font-size:15px;margin:0 0 4px}.btn{display:block;text-align:center;text-decoration:none;margin-top:12px;padding:12px 16px;border-radius:12px;border:1px solid #283142;background:#191F2B;color:#F4F8FF;font-weight:600;font-size:14px}` +
+    `.btn.primary{background:#E2E8F0;color:#0B0F17;border-color:#E2E8F0}.warn{margin-top:10px;padding:10px;border-radius:10px;background:#24190A;color:#FFBE55;font-size:12px}` +
+    `.meta{text-align:center;color:#9AA8BC;font-size:12px;margin-top:8px}</style></head><body><div class="wrap">` +
+    `<div class="card"><h1>VZ Tool · Get Key 24h</h1><p class="sub">Miễn phí qua Link4m. Nhập 1 lần, key tự đổi sau mỗi 24 giờ.</p></div>` +
+    `<div class="card"><h2>1. Key Thường (Mở ứng dụng)</h2><p class="sub">Dùng để mở khóa truy cập ứng dụng VZ Tool trong 24 giờ.</p>${stdBtn}</div>` +
+    `<div class="card"><h2>2. Key Pro (Tính năng nâng cao)</h2><p class="sub">Mở thêm DNS VPN, HUD, Vault không giới hạn và Termux Bridge.</p>${proBtn}</div>` +
+    `<p class="meta">Chu kỳ ${escHtml(cycleId)} · Đổi mã lúc ${escHtml(expiryIso)}</p></div></body></html>`;
+  return new Response(html, {
+    status: 200,
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+  });
 }
 async function handleCurrentAccessKeys(env, url) {
   if (!env.ADMIN_KEY) return json({ ok: false, error: "ADMIN_KEY chưa cấu hình" }, 503);
@@ -373,6 +430,7 @@ async function apiRoute(req, env, path) {
   if (path === "/api/health") return json({ ok: true, name: "vz-cloud-bot", version: VERSION });
   if (path === "/api/access-key/verify") return req.method === "POST" ? handleVerifyAccessKey(req, env) : json({ ok: false, error: "method" }, 405);
   if (path === "/api/access-key/current") return req.method === "GET" ? handleCurrentAccessKeys(env, new URL(req.url)) : json({ ok: false, error: "method" }, 405);
+  if (path === "/api/access-key/stats") return req.method === "GET" ? handleAccessKeyStats(env, new URL(req.url)) : json({ ok: false, error: "method" }, 405);
   if (req.method !== "POST" && req.method !== "GET") return json({ ok: false, error: "method" }, 405);
   if (path === "/api/pair/claim") return req.method === "POST" ? claimPair(req, env) : json({ ok: false, error: "method" }, 405);
   const dev = await authDevice(req, env);
@@ -431,6 +489,7 @@ async function route(req, env, ctx) {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
   if (path === "/") return json({ ok: true, name: "vz-cloud-bot", version: VERSION });
+  if (path === "/getkey" && req.method === "GET") return handleGetKeyPortal(env);
   if (path === "/key-page" && req.method === "GET") return handleKeyPage(env, url);
   if (path === "/setup" && req.method === "GET") return setup(req, env, url);
   if (path === "/telegram" && req.method === "POST") {

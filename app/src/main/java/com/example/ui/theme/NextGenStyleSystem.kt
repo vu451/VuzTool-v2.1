@@ -74,7 +74,24 @@ enum class VuzDesignStyle(
 
   companion object {
     fun fromCode(code: String?): VuzDesignStyle =
-      entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: CYBER_LIQUID_GLASS
+      entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: PREMIUM_MINIMAL
+  }
+}
+
+enum class UiDensity(
+  val code: String,
+  val labelVi: String,
+  val labelEn: String,
+  val cardPaddingDp: Int,
+  val itemSpacingDp: Int,
+) {
+  COMFORTABLE("comfortable", "Thoáng", "Comfortable", 16, 12),
+  COMPACT("compact", "Gọn", "Compact", 12, 8),
+  ;
+
+  companion object {
+    fun fromCode(code: String?): UiDensity =
+      entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: COMFORTABLE
   }
 }
 
@@ -122,7 +139,8 @@ data class CustomHybridThemeConfig(
 
 @Immutable
 data class NextGenStyleState(
-  val style: VuzDesignStyle = VuzDesignStyle.CYBER_LIQUID_GLASS,
+  val style: VuzDesignStyle = VuzDesignStyle.PREMIUM_MINIMAL,
+  val density: UiDensity = UiDensity.COMFORTABLE,
   val customHybrid: CustomHybridThemeConfig = CustomHybridThemeConfig(),
 )
 
@@ -136,11 +154,14 @@ data class VuzStyleTokens(
   val tonalElevationDp: Float,
   val useMonospace: Boolean,
   val animIntensity: AnimationIntensity,
+  val cardPaddingDp: Int = 16,
+  val itemSpacingDp: Int = 12,
 )
 
 fun resolveStyleTokens(
   style: VuzDesignStyle,
   customHybrid: CustomHybridThemeConfig = CustomHybridThemeConfig(),
+  density: UiDensity = UiDensity.COMFORTABLE,
 ): VuzStyleTokens = when (style) {
   VuzDesignStyle.CYBER_LIQUID_GLASS -> VuzStyleTokens(
     style = style,
@@ -151,16 +172,20 @@ fun resolveStyleTokens(
     tonalElevationDp = 1f,
     useMonospace = false,
     animIntensity = AnimationIntensity.SMOOTH,
+    cardPaddingDp = density.cardPaddingDp,
+    itemSpacingDp = density.itemSpacingDp,
   )
   VuzDesignStyle.PREMIUM_MINIMAL -> VuzStyleTokens(
     style = style,
     cornerRadiusDp = 16,
     cardBorderWidthDp = 0.75f,
     glassHighlightAlpha = 0.0f,
-    borderAlpha = 0.22f,
+    borderAlpha = 0.24f,
     tonalElevationDp = 0f,
     useMonospace = false,
     animIntensity = AnimationIntensity.SUBTLE,
+    cardPaddingDp = density.cardPaddingDp,
+    itemSpacingDp = density.itemSpacingDp,
   )
   VuzDesignStyle.CYBER_TECH -> VuzStyleTokens(
     style = style,
@@ -171,6 +196,8 @@ fun resolveStyleTokens(
     tonalElevationDp = 2f,
     useMonospace = false,
     animIntensity = AnimationIntensity.SMOOTH,
+    cardPaddingDp = density.cardPaddingDp,
+    itemSpacingDp = density.itemSpacingDp,
   )
   VuzDesignStyle.TERMINAL_PRO -> VuzStyleTokens(
     style = style,
@@ -181,6 +208,8 @@ fun resolveStyleTokens(
     tonalElevationDp = 0f,
     useMonospace = true,
     animIntensity = AnimationIntensity.SUBTLE,
+    cardPaddingDp = density.cardPaddingDp,
+    itemSpacingDp = density.itemSpacingDp,
   )
   VuzDesignStyle.MATERIAL_EXPRESSIVE -> VuzStyleTokens(
     style = style,
@@ -191,6 +220,8 @@ fun resolveStyleTokens(
     tonalElevationDp = 3f,
     useMonospace = false,
     animIntensity = AnimationIntensity.SMOOTH,
+    cardPaddingDp = density.cardPaddingDp,
+    itemSpacingDp = density.itemSpacingDp,
   )
   VuzDesignStyle.CUSTOM_HYBRID -> VuzStyleTokens(
     style = style,
@@ -201,11 +232,13 @@ fun resolveStyleTokens(
     tonalElevationDp = if (customHybrid.glassAlpha > 0.03f) 1.5f else 0f,
     useMonospace = false,
     animIntensity = customHybrid.animIntensity,
+    cardPaddingDp = density.cardPaddingDp,
+    itemSpacingDp = density.itemSpacingDp,
   )
 }
 
 val LocalVuzStyle = staticCompositionLocalOf {
-  resolveStyleTokens(VuzDesignStyle.CYBER_LIQUID_GLASS)
+  resolveStyleTokens(VuzDesignStyle.PREMIUM_MINIMAL)
 }
 
 fun buildShapesForCornerRadius(cornerDp: Int): Shapes {
@@ -404,6 +437,7 @@ fun buildColorSchemeForStyle(
 
 object NextGenStyleStore {
   private val KEY_STYLE = stringPreferencesKey("design_style")
+  private val KEY_DENSITY = stringPreferencesKey("ui_density")
   private val KEY_ACCENT_ID = stringPreferencesKey("custom_accent_id")
   private val KEY_CORNER_DP = intPreferencesKey("custom_corner_dp")
   private val KEY_GLASS_ALPHA = floatPreferencesKey("custom_glass_alpha")
@@ -414,6 +448,7 @@ object NextGenStyleStore {
     context.applicationContext.nextGenStyleDataStore.data.map { p ->
       NextGenStyleState(
         style = VuzDesignStyle.fromCode(p[KEY_STYLE]),
+        density = UiDensity.fromCode(p[KEY_DENSITY]),
         customHybrid = CustomHybridThemeConfig(
           accentId = p[KEY_ACCENT_ID] ?: "electric_blue",
           cornerRadiusDp = (p[KEY_CORNER_DP] ?: 18).coerceIn(4, 28),
@@ -426,6 +461,10 @@ object NextGenStyleStore {
 
   suspend fun setStyle(context: Context, style: VuzDesignStyle) {
     context.applicationContext.nextGenStyleDataStore.edit { it[KEY_STYLE] = style.code }
+  }
+
+  suspend fun setDensity(context: Context, density: UiDensity) {
+    context.applicationContext.nextGenStyleDataStore.edit { it[KEY_DENSITY] = density.code }
   }
 
   suspend fun updateCustomHybrid(context: Context, config: CustomHybridThemeConfig) {

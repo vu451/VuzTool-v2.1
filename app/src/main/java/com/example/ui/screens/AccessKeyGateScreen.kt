@@ -184,6 +184,39 @@ fun AccessKeyGateScreen(
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
+          // Circular 24h countdown ring
+          val activeMs = maxOf(keyState.proRemainingMs, keyState.standardRemainingMs)
+          val progress = (activeMs.toFloat() / (24f * 3600_000f)).coerceIn(0f, 1f)
+          val ringColor = if (activeMs > 0L) vuzColors.success else MaterialTheme.colorScheme.outline
+          Box(
+            modifier = Modifier.size(56.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            CircularProgressIndicator(
+              progress = { if (activeMs > 0L) progress else 0.08f },
+              modifier = Modifier.fillMaxSize(),
+              color = ringColor,
+              trackColor = MaterialTheme.colorScheme.surfaceVariant,
+              strokeWidth = 4.dp,
+            )
+            Text(
+              text = if (activeMs > 0L) AccessKeyManager.formatRemaining(activeMs) else "24h",
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Bold,
+              color = if (activeMs > 0L) vuzColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+        if (keyState.config.isServerConfigured) {
+          Spacer(Modifier.height(8.dp))
+          TextButton(
+            onClick = { openSafeLink("${keyState.config.verifyServerUrl.trimEnd('/')}/getkey", "Trang web Get Key") },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("open_web_getkey_portal_button"),
+          ) {
+            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(VuzStrings.t(language, "Mở trang web Get Key (/getkey)", "Open Web Get Key (/getkey)"))
+          }
         }
         if (keyState.clockTampered) {
           Spacer(Modifier.height(8.dp))

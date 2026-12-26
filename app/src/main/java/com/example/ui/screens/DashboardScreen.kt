@@ -44,6 +44,8 @@ import com.example.data.local.ToolHistoryEntity
 import com.example.data.model.*
 import com.example.data.remote.AppUpdateInfo
 import com.example.data.remote.NetworkStatus
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.tools.AccessKeyManager
 import com.example.tools.HardwareTorchHelper
 import com.example.tools.ToolDefinitions
 import com.example.ui.components.*
@@ -241,6 +243,75 @@ fun DashboardScreen(
               contentDescription = VuzStrings.t(language, "Đồng bộ ngay", "Sync now"),
               tint = primary,
             )
+          }
+        }
+      }
+    }
+
+    // 1b. Minimalist Key 24h & Quick Hub Bento Card
+    item {
+      val keyState by AccessKeyManager.state.collectAsStateWithLifecycle()
+      CyberCard(
+        accentColor = if (keyState.proActive) vuzColors.success else MaterialTheme.colorScheme.outline,
+        modifier = Modifier.testTag("dashboard_key_bento_card"),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = when {
+                keyState.proActive -> VuzStrings.t(language, "Key Pro đang bật", "Pro Key Active")
+                keyState.standardActive -> VuzStrings.t(language, "Key Thường đang bật", "Standard Key Active")
+                else -> VuzStrings.t(language, "Key miễn phí 24h (Link4m)", "Free 24h Key (Link4m)")
+              },
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = when {
+                keyState.proActive -> VuzStrings.t(language, "Còn ${AccessKeyManager.formatRemaining(keyState.proRemainingMs)} · Tự đổi sau 24h", "${AccessKeyManager.formatRemaining(keyState.proRemainingMs)} left · 24h cycle")
+                keyState.standardActive -> VuzStrings.t(language, "Còn ${AccessKeyManager.formatRemaining(keyState.standardRemainingMs)} · Mở thêm Pro khi cần", "${AccessKeyManager.formatRemaining(keyState.standardRemainingMs)} left · Add Pro anytime")
+                else -> VuzStrings.t(language, "Nhập 1 lần, tự đổi mã sau 24 giờ", "Enter once, rotates every 24h")
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          FilledTonalButton(
+            onClick = onNavigateLicenses,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("dashboard_get_key_button"),
+          ) {
+            Icon(Icons.Filled.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(VuzStrings.t(language, "Get Key", "Get Key"), maxLines = 1)
+          }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedButton(
+            onClick = { onOpenDevStudio(StudioTab.DESKTOP_X11) },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_vm_panel_shortcut"),
+            contentPadding = PaddingValues(horizontal = 10.dp),
+          ) {
+            Icon(Icons.Filled.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(VuzStrings.t(language, "Máy ảo (VM)", "VM Panel"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
+          OutlinedButton(
+            onClick = onNavigateTools,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dashboard_mod_hub_shortcut"),
+            contentPadding = PaddingValues(horizontal = 10.dp),
+          ) {
+            Icon(Icons.Filled.Extension, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(VuzStrings.t(language, "Game Mods", "Game Mods"), maxLines = 1, overflow = TextOverflow.Ellipsis)
           }
         }
       }

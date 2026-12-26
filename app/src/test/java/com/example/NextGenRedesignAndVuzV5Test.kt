@@ -128,7 +128,7 @@ class NextGenRedesignAndVuzV5Test {
     NextGenStyleStore.resetToDefault(context)
 
     val initial = NextGenStyleStore.flow(context).first()
-    assertEquals(VuzDesignStyle.CYBER_LIQUID_GLASS, initial.style)
+    assertEquals(VuzDesignStyle.PREMIUM_MINIMAL, initial.style)
 
     NextGenStyleStore.updateCustomHybrid(
       context,
@@ -148,7 +148,7 @@ class NextGenRedesignAndVuzV5Test {
 
     NextGenStyleStore.resetToDefault(context)
     val afterReset = NextGenStyleStore.flow(context).first()
-    assertEquals(VuzDesignStyle.CYBER_LIQUID_GLASS, afterReset.style)
+    assertEquals(VuzDesignStyle.PREMIUM_MINIMAL, afterReset.style)
     assertEquals("electric_blue", afterReset.customHybrid.accentId)
   }
 

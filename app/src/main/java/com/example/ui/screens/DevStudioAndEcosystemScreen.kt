@@ -172,6 +172,7 @@ fun DevStudioAndEcosystemScreen(
         localSessionToken = localSessionToken,
         onShowBanner = onShowBanner,
         onAuditBridgeCommand = onAuditBridgeCommand,
+        isProUser = isProUser,
       )
       StudioTab.EDITOR -> MiniCodeEditorPanel(
         language = language,

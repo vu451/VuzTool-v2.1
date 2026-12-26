@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VZ Tool — Get Key 24h (Link4m)</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: #0B0E14; color: #F4F8FF; font-family: system-ui, -apple-system, sans-serif; padding: 20px;
+    }
+    .wrap { max-width: 440px; width: 100%; }
+    .card { background: #12161F; border: 1px solid #283142; border-radius: 16px; padding: 20px; margin-bottom: 12px; }
+    h1 { font-size: 20px; margin: 0 0 6px; letter-spacing: -0.2px; }
+    h2 { font-size: 15px; margin: 0 0 4px; }
+    .sub { color: #9AA8BC; font-size: 13px; margin: 0; line-height: 1.5; }
+    .btn {
+      display: block; width: 100%; text-align: center; text-decoration: none; margin-top: 12px;
+      padding: 12px 16px; border-radius: 12px; border: 1px solid #283142; background: #191F2B;
+      color: #F4F8FF; font-weight: 600; font-size: 14px; cursor: pointer;
+    }
+    .btn.primary { background: #E2E8F0; color: #0B0F17; border-color: #E2E8F0; }
+    .steps { margin: 10px 0 0; padding-left: 18px; color: #9AA8BC; font-size: 13px; line-height: 1.6; }
+    .meta { text-align: center; color: #7C8CA3; font-size: 12px; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section class="card">
+      <h1>VZ Tool · Get Key 24h</h1>
+      <p class="sub">Đã bỏ Pro trả phí. Vượt Link4m để lấy key miễn phí, nhập 1 lần và tự động đổi mã sau mỗi 24 giờ.</p>
+    </section>
+
+    <section class="card">
+      <h2>1. Key Thường (Mở ứng dụng)</h2>
+      <p class="sub">Mở khóa truy cập ứng dụng VZ Tool trong chu kỳ 24 giờ.</p>
+      <a class="btn primary" id="stdLink" href="#" rel="noopener noreferrer">Vượt Link4m — Key Thường</a>
+    </section>
+
+    <section class="card">
+      <h2>2. Key Pro (Tính năng nâng cao)</h2>
+      <p class="sub">Mở thêm DNS VPN, HUD, Vault không giới hạn và Termux Bridge.</p>
+      <a class="btn" id="proLink" href="#" rel="noopener noreferrer">Vượt Link4m — Key Pro</a>
+    </section>
+
+    <section class="card">
+      <h2>Cách sử dụng</h2>
+      <ol class="steps">
+        <li>Chọn loại key muốn lấy và hoàn thành vượt Link4m.</li>
+        <li>Nhấn <strong>Sao chép Key</strong> trên trang đích.</li>
+        <li>Mở app VZ Tool → <strong>Key 24h (Link4m)</strong> → dán và bấm <strong>Mở</strong>.</li>
+      </ol>
+    </section>
+
+    <p class="meta" id="countdown">Đang tính thời gian đổi mã 24h...</p>
+  </main>
+
+  <script>
+    // Cấu hình 2 link HTTPS Link4m của bạn tại đây trước khi deploy tĩnh.
+    const CONFIG = {
+      standardLink4m: "https://link4m.com/THAY-LINK-THUONG",
+      proLink4m: "https://link4m.com/THAY-LINK-PRO"
+    };
+    function applySafeHref(id, url) {
+      const el = document.getElementById(id);
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol === "https:") { el.href = parsed.toString(); return; }
+      } catch {}
+      el.removeAttribute("href");
+      el.textContent = "Chưa cấu hình URL HTTPS hợp lệ";
+    }
+    applySafeHref("stdLink", CONFIG.standardLink4m);
+    applySafeHref("proLink", CONFIG.proLink4m);
+
+    function tick() {
+      const now = Date.now();
+      const dayMs = 24 * 60 * 60 * 1000;
+      const left = (Math.floor(now / dayMs) + 1) * dayMs - now;
+      const h = Math.floor(left / 3600000);
+      const m = Math.floor((left % 3600000) / 60000);
+      document.getElementById("countdown").textContent =
+        "Chu kỳ đổi mã tiếp theo sau: " + String(h).padStart(2, "0") + "g " + String(m).padStart(2, "0") + "p (UTC)";
+    }
+    tick();
+    setInterval(tick, 30000);
+  </script>
+</body>
+</html>

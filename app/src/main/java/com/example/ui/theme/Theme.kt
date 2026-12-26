@@ -213,7 +213,8 @@ fun VuzToolTheme(
   themePackId: String = "default_obsidian",
   themeMode: String = VuzThemeMode.DARK.code,
   reducedMotion: Boolean = false,
-  designStyle: VuzDesignStyle = VuzDesignStyle.CYBER_LIQUID_GLASS,
+  designStyle: VuzDesignStyle = VuzDesignStyle.PREMIUM_MINIMAL,
+  density: UiDensity = UiDensity.COMFORTABLE,
   customHybrid: CustomHybridThemeConfig = CustomHybridThemeConfig(),
   content: @Composable () -> Unit,
 ) {
@@ -227,7 +228,7 @@ fun VuzToolTheme(
   }
 
   val basePreset = VuzThemeRegistry.resolve(themePackId)
-  val styleTokens = resolveStyleTokens(designStyle, customHybrid)
+  val styleTokens = resolveStyleTokens(designStyle, customHybrid, density)
   val usePackPresetOverride = themePackId != "default_obsidian" && designStyle == VuzDesignStyle.CYBER_LIQUID_GLASS
 
   val scheme = when {

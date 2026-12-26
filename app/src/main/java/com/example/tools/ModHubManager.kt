@@ -26,11 +26,25 @@ data class ModBackupRecord(
 )
 
 /**
- * Policy-safe Mod Hub for user-owned config/theme/resource bundles.
- * Strictly prohibits binary patches, anti-cheat bypasses, cracked APKs, and closed-license redistribution,
- * and enforces SHA-256 verified SAF backup before overwriting any target document.
+ * Categories permitted in Vuz Tool Game Mods Hub (cosmetic & QoL only).
+ * NOTE: This system strictly DOES NOT support third-party game memory injection,
+ * anti-cheat bypasses, auto-aim, DRM cracks, or APK binary patching.
+ */
+enum class GameModCategory(val code: String, val labelVi: String, val labelEn: String) {
+  THEME("theme", "Theme / Skin", "Theme / Skin"),
+  HUD("hud", "HUD Thông số", "HUD Overlay"),
+  MACRO("macro", "Phím tắt / Macro", "User Macro"),
+  SAVE_TOOL("save_tool", "Save Tool (SAF)", "Save Tool (SAF)"),
+}
+
+/**
+ * Policy-safe Mod Hub for user-owned config/theme/resource bundles & cosmetic Game Mods.
+ * Strictly prohibits binary patches, memory-injection, anti-cheat bypasses, cracked APKs,
+ * and closed-license redistribution. Enforces SHA-256 verified SAF backup before overwriting.
  */
 object ModHubManager {
+
+  val ALLOWED_GAME_MOD_CATEGORIES: Set<GameModCategory> = GameModCategory.entries.toSet()
 
   val ALLOWED_REDISTRIBUTION_LICENSES = setOf(
     "MIT",

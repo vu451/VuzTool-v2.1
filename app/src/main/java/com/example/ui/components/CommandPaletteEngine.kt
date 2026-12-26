@@ -43,6 +43,9 @@ object CommandPaletteActions {
   const val OPEN_STORE = "open_store"
   const val OPEN_SETUP = "open_setup"
   const val OPEN_SHADOW_HUB = "open_shadow_hub"
+  const val OPEN_MOD_HUB = "open_mod_hub"
+  const val OPEN_VM_PANEL = "open_vm_panel"
+  const val OPEN_GET_KEY = "open_get_key"
 }
 
 object CommandPaletteEngine {
@@ -138,6 +141,30 @@ object CommandPaletteEngine {
         subtitle = VuzStrings.t(language, "Cấu hình INI, kiểm tra @keystore:, Diff, Hoàn tác & Dry-Run", "Edit INI rules, @keystore: checks, Diff, Undo & Dry-Run"),
         keywords = "shadow hub ini dns block bot rule dry run",
         target = CommandPaletteTarget.QuickAction(CommandPaletteActions.OPEN_SHADOW_HUB),
+      ),
+      CommandPaletteItem(
+        id = "act_${CommandPaletteActions.OPEN_MOD_HUB}",
+        kind = CommandPaletteKind.ACTION,
+        title = VuzStrings.t(language, "Mod Hub (Giao diện / HUD / Macro)", "Mod Hub (Theme / HUD / Macro)"),
+        subtitle = VuzStrings.t(language, "Gói mod cosmetic & QoL an toàn qua sandbox", "Safe cosmetic & QoL mods via sandbox"),
+        keywords = "mod hub game mods theme hud macro save tool cosmetic",
+        target = CommandPaletteTarget.QuickAction(CommandPaletteActions.OPEN_MOD_HUB),
+      ),
+      CommandPaletteItem(
+        id = "act_${CommandPaletteActions.OPEN_VM_PANEL}",
+        kind = CommandPaletteKind.ACTION,
+        title = VuzStrings.t(language, "VM Panel (Máy ảo Termux:X11)", "VM Panel (Termux:X11 Workspace)"),
+        subtitle = VuzStrings.t(language, "Quản lý phiên desktop ảo, ước tính RAM/CPU & khởi chạy nhanh", "Manage virtual desktop sessions, RAM/CPU budgets & quick launch"),
+        keywords = "vm panel may ao virtual workspace termux x11 xfce lxqt",
+        target = CommandPaletteTarget.QuickAction(CommandPaletteActions.OPEN_VM_PANEL),
+      ),
+      CommandPaletteItem(
+        id = "act_${CommandPaletteActions.OPEN_GET_KEY}",
+        kind = CommandPaletteKind.ACTION,
+        title = VuzStrings.t(language, "Get Key 24h (Link4m)", "Get 24h Key (Link4m)"),
+        subtitle = VuzStrings.t(language, "Mở trang lấy Key 24h miễn phí hoặc nhập mã kích hoạt", "Open 24h free key page or enter activation key"),
+        keywords = "get key 24h link4m key kich hoat pro license",
+        target = CommandPaletteTarget.QuickAction(CommandPaletteActions.OPEN_GET_KEY),
       ),
     )
 

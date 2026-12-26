@@ -42,6 +42,7 @@ fun TermuxX11DesktopPanel(
   localSessionToken: String,
   onShowBanner: (String) -> Unit,
   onAuditBridgeCommand: (String, String, String) -> Unit,
+  isProUser: Boolean = false,
 ) {
   val scope = rememberCoroutineScope()
   val execState by PrivilegeAndTermuxBridge.execState.collectAsStateWithLifecycle()
@@ -67,7 +68,12 @@ fun TermuxX11DesktopPanel(
     scope.launch {
       if (openX11After) {
         val (_, x11Msg) = TermuxX11Manager.openTermuxX11Activity(context)
+        TermuxX11Manager.profiles.firstOrNull { it.id == plan.profileId }?.let {
+          VmWorkspaceManager.recordSessionStarted(it)
+        }
         onShowBanner(x11Msg)
+      } else if (plan.profileId == "stop_x11") {
+        VmWorkspaceManager.stopAllSessions()
       }
       val res = PrivilegeAndTermuxBridge.executeTermuxCommand(
         context = context,
@@ -89,6 +95,41 @@ fun TermuxX11DesktopPanel(
     verticalArrangement = Arrangement.spacedBy(12.dp),
     contentPadding = PaddingValues(bottom = 24.dp),
   ) {
+    // 0. Unified VM Panel (RAM/CPU budgets, Free vs Pro 24h session cap, quick launch)
+    item {
+      VmWorkspacePanel(
+        language = language,
+        context = context,
+        isProUser = isProUser,
+        execRunning = execState.running,
+        onShowBanner = onShowBanner,
+        onRequestStartProfile = { profile ->
+          selectedProfile = profile
+          val plan = TermuxX11Manager.buildVerifiedLaunchPlan(profile)
+          pendingConfirmAction = Triple(
+            VuzStrings.t(language, "Khởi chạy VM (${profile.nameVi})", "Start VM (${profile.nameEn})"),
+            plan,
+            true,
+          )
+        },
+        onRequestStopAll = {
+          val cmd = TermuxX11Manager.buildStopDesktopCommand()
+          val plan = X11LaunchPlan(
+            profileId = "stop_x11",
+            title = "Stop & Cleanup Desktop X11",
+            command = cmd,
+            scriptSha256 = TermuxX11Manager.sha256Hex(cmd),
+            policyDecision = PolicyEngine.evaluate(PolicyRequest(cmd)),
+          )
+          pendingConfirmAction = Triple(
+            VuzStrings.t(language, "Dừng tiến trình X11 & Dọn dẹp", "Stop & Cleanup X11 Processes"),
+            plan,
+            false,
+          )
+        },
+      )
+    }
+
     // 1. Desktop (X11) Hero Controls + Open / Stop
     item {
       CyberCard(accentColor = NeonCyan) {
