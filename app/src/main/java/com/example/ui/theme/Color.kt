@@ -9,31 +9,43 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 
-// VzTheme Liquid Glass Dark Palette (High-Contrast WCAG AA/AAA)
-val DarkBg = Color(0xFF070B16)
-val DarkSurface = Color(0xFF0D1424)
-val DarkSurfaceElevated = Color(0xFF151F36)
-val DarkBorder = Color(0xFF253252)
-val DarkTextPrimary = Color(0xFFF3F4F6)
-val DarkTextSecondary = Color(0xFFA0AEC0)
-val DarkTextMuted = Color(0xFF8C96A8)
+// VzTheme Next-Gen Cyber Liquid Glass Dark Palette (WCAG AA/AAA)
+val NextGenBg = Color(0xFF070B14)
+val NextGenBg2 = Color(0xFF0B1220)
+val NextGenSurface = Color(0xFF111B2D)
+val NextGenElevated = Color(0xFF16243A)
+val NextGenPrimary = Color(0xFF168BFF)
+val NextGenSecondary = Color(0xFF36C5FF)
+val NextGenTextPrimary = Color(0xFFF4F8FF)
+val NextGenTextSecondary = Color(0xFF91A4BE)
+val NextGenSuccess = Color(0xFF27D99A)
+val NextGenWarning = Color(0xFFFFBE55)
+val NextGenError = Color(0xFFFF5D73)
 
-val LiquidGlassTint = Color(0x12FFFFFF)
-val LiquidGlassBorder = Color(0x22FFFFFF)
-val LiquidBlue = Color(0xFF69A7FF)
+val DarkBg = NextGenBg
+val DarkSurface = NextGenSurface
+val DarkSurfaceElevated = NextGenElevated
+val DarkBorder = Color(0xFF24344D)
+val DarkTextPrimary = NextGenTextPrimary
+val DarkTextSecondary = NextGenTextSecondary
+val DarkTextMuted = Color(0xFF8AA0BC)
+
+val LiquidGlassTint = Color(0x14FFFFFF)
+val LiquidGlassBorder = Color(0x2836C5FF)
+val LiquidBlue = NextGenPrimary
 val LiquidViolet = Color(0xFFA78BFA)
 
-val NeonCyan = LiquidBlue
-val NeonCyanDim = Color(0xFF2563EB)
+val NeonCyan = NextGenSecondary
+val NeonCyanDim = Color(0xFF1368C4)
 val ElectricPurple = LiquidViolet
 val ElectricPurpleDim = Color(0xFF7C3AED)
 val VioletDeep = Color(0xFF15122C)
-val VuzRed = Color(0xFFFF647C)
+val VuzRed = NextGenError
 val VuzRedDim = Color(0xFF991B1B)
 
-val EmeraldSuccess = Color(0xFF42D6A4)
-val AmberWarning = Color(0xFFFFBF69)
-val RoseDanger = Color(0xFFFF647C)
+val EmeraldSuccess = NextGenSuccess
+val AmberWarning = NextGenWarning
+val RoseDanger = NextGenError
 
 // Light Palette (WCAG >= 4.5:1 / >= 7:1)
 val LightBg = Color(0xFFF6F7FB)

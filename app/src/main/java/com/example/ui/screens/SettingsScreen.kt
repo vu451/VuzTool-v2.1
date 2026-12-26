@@ -44,6 +44,7 @@ import com.example.tools.VuzDnsVpnService
 import com.example.ui.components.CyberCard
 import com.example.ui.components.LanguageToggleButton
 import com.example.ui.components.NeonBadge
+import com.example.ui.components.ThemeStudioSection
 import com.example.ui.theme.*
 
 @Composable
@@ -208,6 +209,11 @@ fun SettingsScreen(
             modifier = Modifier.testTag("settings_reduced_motion_switch"),
           )
         }
+        HorizontalDivider(
+          modifier = Modifier.padding(vertical = 10.dp),
+          color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+        )
+        ThemeStudioSection(language = language)
       }
     }
 

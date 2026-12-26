@@ -70,7 +70,7 @@ object NotificationRouter {
         if (sendTermux) {
           TelegramNotifier.notify(appCtx, clean)
         }
-        if (sendCloud && cloudCfg.isPaired && shouldSendCloud(clean)) {
+        if (sendCloud && cloudCfg.isPaired && !cloudCfg.isProScopeOnly && shouldSendCloud(clean)) {
           val res = cloudClient.notify(cloudCfg.baseUrl, cloudCfg.token, clean)
           if (res is CloudResult.Error && res.kind == CloudErrorKind.UNAUTHORIZED) {
             store.clearPairing()

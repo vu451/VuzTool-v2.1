@@ -58,8 +58,11 @@ import com.example.data.local.AppMode
 import com.example.data.model.*
 import com.example.security.ClipboardSafetyHelper
 import com.example.security.configureAppCheck
+import androidx.lifecycle.lifecycleScope
 import com.example.tools.BridgeDeepLinkRequest
+import com.example.tools.CloudProManager
 import com.example.tools.PrivilegeAndTermuxBridge
+import kotlinx.coroutines.launch
 import com.example.tools.ReminderNotifier
 import com.example.tools.ShareActionDispatcher
 import com.example.tools.ShareIntentParser
@@ -118,6 +121,11 @@ class MainActivity : FragmentActivity() {
     VuzStrings.init(this)
     configureAppCheck(this, intent)
     ReminderNotifier.ensureChannel(this)
+    CloudProManager.schedulePeriodicRefresh(this)
+    lifecycleScope.launch {
+      CloudProManager.refreshFromStorage(this@MainActivity)
+      CloudProManager.refreshFromServer(this@MainActivity)
+    }
     bridgeRequestState.value = PrivilegeAndTermuxBridge.parseBridgeDeepLinkRequest(intent?.data)
     vuzDeepLinkState.value = VuzDeepLinkRouter.parse(intent?.data)
     widgetDestState.value = intent?.getStringExtra(VuzQuickWidgetProvider.EXTRA_VUZ_DEST)
@@ -126,11 +134,15 @@ class MainActivity : FragmentActivity() {
     setContent {
       val rootVm: VuzViewModel = viewModel()
       val rootSettings by rootVm.settings.collectAsStateWithLifecycle()
+      val styleFlow = remember { com.example.ui.theme.NextGenStyleStore.flow(this@MainActivity) }
+      val nextGenStyle by styleFlow.collectAsStateWithLifecycle(initialValue = com.example.ui.theme.NextGenStyleState())
       VuzToolTheme(
         dynamicColor = rootSettings.dynamicColorEnabled,
         themePackId = rootSettings.selectedThemePackId,
         themeMode = rootSettings.selectedThemeMode,
         reducedMotion = rootSettings.reducedMotionEnabled,
+        designStyle = nextGenStyle.style,
+        customHybrid = nextGenStyle.customHybrid,
       ) {
         val pendingWidgetDest by widgetDestState.collectAsStateWithLifecycle()
         val pendingSharedPayload by sharedPayloadState.collectAsStateWithLifecycle()
@@ -502,7 +514,24 @@ fun VuzToolApp(
       sessionToken = "workspace",
       deviceId = vm.repo.deviceId,
     )
-    val isProUser = license?.planCode != PlanType.FREE.code && license?.isActive == true
+    val cloudProState by CloudProManager.state.collectAsStateWithLifecycle()
+    val appLifecycleOwner = LocalLifecycleOwner.current
+    val appCtx = LocalContext.current
+    val proRefreshScope = rememberCoroutineScope()
+    DisposableEffect(appLifecycleOwner) {
+      val obs = LifecycleEventObserver { _, event ->
+        if (event == Lifecycle.Event.ON_RESUME) {
+          proRefreshScope.launch {
+            CloudProManager.refreshFromStorage(appCtx)
+            CloudProManager.refreshFromServer(appCtx)
+          }
+        }
+      }
+      appLifecycleOwner.lifecycle.addObserver(obs)
+      onDispose { appLifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+    // Preserve legacy Pro/license flow while unlocking Pro via Cloud Bot server-verified `until`.
+    val isProUser = (license?.planCode != PlanType.FREE.code && license?.isActive == true) || cloudProState.active
 
     val barDestinations = remember(appMode) {
       if (appMode == AppMode.DEVELOPER) {

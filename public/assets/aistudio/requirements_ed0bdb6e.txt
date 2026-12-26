@@ -1,0 +1,20 @@
+# VUZ AI TOOL ULTRA PRO v4.0 - Python dependencies
+#
+# QUAN TRONG: Tat ca module cot loi cua VUZ (core, config, network, project_manager,
+# system, ai_manager, web_studio, api_manager, loadtest, security_audit, x11_manager,
+# dashboard) CHI dung thu vien chuan cua Python 3 - KHONG can cai them goi nao.
+# File nay chi liet ke cac goi TUY CHON ma vai framework web do "vuz web new" tao ra
+# can khi ban chon chay chung (vd Flask/FastAPI). Cai bang:
+#   pip install -r requirements.txt --break-system-packages
+#
+# Khong co dong nao bat buoc cho ban than VUZ hoat dong.
+
+# Du an mau loai "flask" (tuy chon, chi can khi ban 'vuz web install <ten-du-an-flask>')
+flask>=3.0
+
+# Du an mau loai "fastapi" (tuy chon)
+fastapi>=0.110
+uvicorn>=0.29
+
+# Audit dependency Python nang cao hon (tuy chon, 'vuz audit project' tu phat hien neu thieu)
+pip-audit>=2.7

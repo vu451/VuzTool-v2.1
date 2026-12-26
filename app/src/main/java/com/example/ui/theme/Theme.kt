@@ -34,31 +34,31 @@ enum class VuzThemeMode(val code: String, val labelVi: String, val labelEn: Stri
 
 private val VuzDarkColorScheme =
   darkColorScheme(
-    primary = NeonCyan,
-    onPrimary = DarkBg,
-    primaryContainer = Color(0xFF13294B),
-    onPrimaryContainer = Color(0xFFD6E6FF),
-    secondary = ElectricPurple,
-    onSecondary = DarkBg,
-    secondaryContainer = Color(0xFF251A48),
-    onSecondaryContainer = Color(0xFFF3E8FF),
-    tertiary = EmeraldSuccess,
-    onTertiary = DarkBg,
-    tertiaryContainer = Color(0xFF0E3325),
+    primary = NextGenPrimary,
+    onPrimary = Color(0xFF04101F),
+    primaryContainer = Color(0xFF122C54),
+    onPrimaryContainer = Color(0xFFD6E9FF),
+    secondary = NextGenSecondary,
+    onSecondary = Color(0xFF04141D),
+    secondaryContainer = Color(0xFF102E42),
+    onSecondaryContainer = Color(0xFFCFF2FF),
+    tertiary = NextGenSuccess,
+    onTertiary = Color(0xFF041A12),
+    tertiaryContainer = Color(0xFF0D3326),
     onTertiaryContainer = Color(0xFFA7F3D0),
-    background = DarkBg,
-    onBackground = DarkTextPrimary,
-    surface = DarkSurface,
-    onSurface = DarkTextPrimary,
-    surfaceVariant = DarkSurfaceElevated,
-    onSurfaceVariant = DarkTextSecondary,
+    background = NextGenBg,
+    onBackground = NextGenTextPrimary,
+    surface = NextGenSurface,
+    onSurface = NextGenTextPrimary,
+    surfaceVariant = NextGenElevated,
+    onSurfaceVariant = NextGenTextSecondary,
     outline = DarkBorder,
-    outlineVariant = Color(0xFF1E2842),
-    inverseSurface = Color(0xFFF3F4F6),
-    inverseOnSurface = Color(0xFF070B16),
-    inversePrimary = Color(0xFF1D4ED8),
-    error = RoseDanger,
-    onError = DarkBg,
+    outlineVariant = Color(0xFF1A2840),
+    inverseSurface = Color(0xFFF4F8FF),
+    inverseOnSurface = Color(0xFF070B14),
+    inversePrimary = Color(0xFF0B66D6),
+    error = NextGenError,
+    onError = Color(0xFF1F0509),
   )
 
 private val VuzAmoledColorScheme =
@@ -213,6 +213,8 @@ fun VuzToolTheme(
   themePackId: String = "default_obsidian",
   themeMode: String = VuzThemeMode.DARK.code,
   reducedMotion: Boolean = false,
+  designStyle: VuzDesignStyle = VuzDesignStyle.CYBER_LIQUID_GLASS,
+  customHybrid: CustomHybridThemeConfig = CustomHybridThemeConfig(),
   content: @Composable () -> Unit,
 ) {
   val context = LocalContext.current
@@ -225,6 +227,9 @@ fun VuzToolTheme(
   }
 
   val basePreset = VuzThemeRegistry.resolve(themePackId)
+  val styleTokens = resolveStyleTokens(designStyle, customHybrid)
+  val usePackPresetOverride = themePackId != "default_obsidian" && designStyle == VuzDesignStyle.CYBER_LIQUID_GLASS
+
   val scheme = when {
     dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
       val dyn = if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -234,18 +239,29 @@ fun VuzToolTheme(
         dyn
       }
     }
-    !isDark -> VuzLightColorScheme
-    mode == VuzThemeMode.AMOLED -> basePreset.copy(
+    usePackPresetOverride && isDark && mode == VuzThemeMode.AMOLED -> basePreset.copy(
       background = AmoledBg,
       surface = AmoledSurface,
       surfaceVariant = AmoledElevated,
       outline = AmoledBorder,
     )
-    else -> basePreset
+    usePackPresetOverride && isDark -> basePreset
+    else -> buildColorSchemeForStyle(
+      style = designStyle,
+      isDark = isDark,
+      isAmoled = mode == VuzThemeMode.AMOLED,
+      baseDarkScheme = basePreset,
+      lightScheme = VuzLightColorScheme,
+      customHybrid = customHybrid,
+    )
   }
 
   val semantic = when {
     !isDark -> LightSemanticColors.copy(
+      background = scheme.background,
+      surface = scheme.surface,
+      surfaceElevated = scheme.surfaceVariant,
+      border = scheme.outline,
       accentPrimary = scheme.primary,
       accentSecondary = scheme.secondary,
     )
@@ -260,18 +276,25 @@ fun VuzToolTheme(
       border = scheme.outline,
       accentPrimary = scheme.primary,
       accentSecondary = scheme.secondary,
+      onAccent = scheme.onPrimary,
+      textPrimary = scheme.onBackground,
       textSecondary = scheme.onSurfaceVariant,
     )
   }
 
+  val effectiveReducedMotion = reducedMotion || styleTokens.animIntensity == AnimationIntensity.OFF
+  val dynamicShapes = buildShapesForCornerRadius(styleTokens.cornerRadiusDp)
+  val dynamicTypography = buildTypographyForStyle(designStyle)
+
   CompositionLocalProvider(
     LocalVuzColors provides semantic,
-    LocalReducedMotion provides reducedMotion,
+    LocalVuzStyle provides styleTokens,
+    LocalReducedMotion provides effectiveReducedMotion,
   ) {
     MaterialTheme(
       colorScheme = scheme,
-      typography = VuzTypography,
-      shapes = VuzShapes,
+      typography = dynamicTypography,
+      shapes = dynamicShapes,
       content = content,
     )
   }

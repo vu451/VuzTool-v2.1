@@ -11,6 +11,7 @@ import com.example.core.security.NotifyChannel
 import com.example.data.remote.CloudBotClient
 import com.example.data.remote.CloudErrorKind
 import com.example.data.remote.CloudResult
+import com.example.tools.CloudProManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +30,7 @@ data class CloudBotUiState(
   val askingAi: Boolean = false,
   val summary: CloudBotSummary = CloudBotSummary(),
   val baseUrlInput: String = "",
+  val botUsernameInput: String = "",
   val pairingCodeInput: String = "",
   val deviceNameInput: String = Build.MODEL?.take(40).orEmpty().ifBlank { "Điện thoại" },
   val chatInput: String = "",
@@ -51,10 +53,12 @@ class CloudBotViewModel(
   init {
     viewModelScope.launch {
       val sum = store.getSummary()
+      CloudProManager.refreshFromStorage(getApplication())
       _state.update {
         it.copy(
           summary = sum,
           baseUrlInput = sum.baseUrl,
+          botUsernameInput = sum.botUsername,
         )
       }
       if (sum.isPaired) {
@@ -65,6 +69,10 @@ class CloudBotViewModel(
 
   fun onBaseUrlChange(v: String) {
     _state.update { it.copy(baseUrlInput = v.trim()) }
+  }
+
+  fun onBotUsernameChange(v: String) {
+    _state.update { it.copy(botUsernameInput = CloudBotConfig.sanitizeBotUsername(v)) }
   }
 
   fun onPairingCodeChange(v: String) {
@@ -133,41 +141,55 @@ class CloudBotViewModel(
       when (val res = client.claimPair(st.baseUrlInput, st.pairingCodeInput, st.deviceNameInput)) {
         is CloudResult.Success -> {
           val cleanUrl = st.baseUrlInput.trim().trimEnd('/')
+          val claimedScope = res.data.scope
+          if (st.botUsernameInput.isNotBlank()) {
+            store.saveBotUsername(st.botUsernameInput)
+          }
           store.savePairedDevice(
             baseUrl = cleanUrl,
             token = res.data.token,
             deviceId = res.data.deviceId,
             deviceName = res.data.deviceName,
+            scope = claimedScope,
           )
-          // Automatically route notifications to Cloud if user previously had nothing paired
-          val currentChannel = store.getSummary().notifyChannel
-          if (currentChannel == NotifyChannel.TERMUX_LOCAL) {
-            store.setNotifyChannel(NotifyChannel.BOTH)
+          // Automatically route notifications to Cloud ONLY when full scope
+          if (claimedScope != CloudBotConfig.SCOPE_PRO) {
+            val currentChannel = store.getSummary().notifyChannel
+            if (currentChannel == NotifyChannel.TERMUX_LOCAL) {
+              store.setNotifyChannel(NotifyChannel.BOTH)
+            }
           }
-          onAudit("cloud_bot_pair_claim", "deviceId=${res.data.deviceId}", "INFO")
+          onAudit("cloud_bot_pair_claim", "deviceId=${res.data.deviceId} scope=$claimedScope", "INFO")
           _state.update {
             it.copy(
               summary = store.getSummary(),
               pairingCodeInput = "",
-              message = "Đã ghép đôi! Đang đồng bộ thông tin thiết bị (thử tối đa 3 lần)...",
+              message = "Đã ghép đôi! Đang đồng bộ trạng thái Pro (thử tối đa 3 lần)...",
               messageIsError = false,
             )
           }
           // Cloudflare KV propagation lag retry: up to 3 attempts, 2s apart
           when (val meRes = client.fetchMeWithRetry(cleanUrl, res.data.token, maxAttempts = 3, delayMs = 2000L)) {
             is CloudResult.Success -> {
+              val me = meRes.data
+              val resolvedUntil = if (me.pro.untilEpochSec > 0L) me.pro.untilEpochSec else 0L
               store.updateMeSnapshot(
-                deviceId = meRes.data.deviceId,
-                deviceName = meRes.data.deviceName,
-                model = meRes.data.model,
-                quotaUsed = meRes.data.quotaUsed,
-                quotaLimit = meRes.data.quotaLimit,
+                deviceId = me.deviceId,
+                deviceName = me.deviceName,
+                scope = me.deviceScope,
+                model = me.model,
+                quotaUsed = me.quotaUsed,
+                quotaLimit = me.quotaLimit,
+                proUntilEpochSec = resolvedUntil,
+                proShopEnabled = me.pro.shopEnabled,
               )
+              CloudProManager.refreshFromStorage(getApplication())
+              val proNote = if (CloudBotConfig.isProUntilActive(resolvedUntil)) " · 👑 Pro đang bật" else ""
               _state.update {
                 it.copy(
                   busy = false,
                   summary = store.getSummary(),
-                  message = "Ghép đôi thành công: ${meRes.data.deviceName} [${meRes.data.deviceId}] · ${meRes.data.model}",
+                  message = "Ghép đôi thành công: ${me.deviceName} [${me.deviceId}] (${me.deviceScope})$proNote",
                   messageIsError = false,
                 )
               }
@@ -176,12 +198,13 @@ class CloudBotViewModel(
               if (meRes.kind == CloudErrorKind.UNAUTHORIZED) {
                 store.clearPairing()
               }
+              CloudProManager.refreshFromStorage(getApplication())
               _state.update {
                 it.copy(
                   busy = false,
                   summary = store.getSummary(),
                   message = if (meRes.kind == CloudErrorKind.UNAUTHORIZED) {
-                    "Thiết bị đã bị thu hồi, hãy ghép đôi lại."
+                    "Thiết bị đã bị thu hồi, hãy ghép lại."
                   } else {
                     "Đã lưu ghép đôi nhưng chưa đọc được /api/me: ${meRes.message}"
                   },
@@ -219,17 +242,28 @@ class CloudBotViewModel(
     if (!cfg.isPaired) return
     when (val res = client.me(cfg.baseUrl, cfg.token)) {
       is CloudResult.Success -> {
+        val me = res.data
+        val resolvedUntil = if (me.pro.untilEpochSec > 0L) me.pro.untilEpochSec else 0L
         store.updateMeSnapshot(
-          deviceId = res.data.deviceId,
-          deviceName = res.data.deviceName,
-          model = res.data.model,
-          quotaUsed = res.data.quotaUsed,
-          quotaLimit = res.data.quotaLimit,
+          deviceId = me.deviceId,
+          deviceName = me.deviceName,
+          scope = me.deviceScope,
+          model = me.model,
+          quotaUsed = me.quotaUsed,
+          quotaLimit = me.quotaLimit,
+          proUntilEpochSec = resolvedUntil,
+          proShopEnabled = me.pro.shopEnabled,
         )
+        CloudProManager.refreshFromStorage(getApplication())
+        val statusMsg = if (me.deviceScope == CloudBotConfig.SCOPE_PRO) {
+          if (CloudBotConfig.isProUntilActive(resolvedUntil)) "Đã cập nhật: gói Pro đang hoạt động." else "Đã cập nhật: chưa có gói Pro."
+        } else {
+          "Đã cập nhật trạng thái: ${me.quotaUsed}/${me.quotaLimit} lượt AI hôm nay."
+        }
         _state.update {
           it.copy(
             summary = store.getSummary(),
-            message = if (silentIfOffline) it.message else "Đã cập nhật trạng thái: ${res.data.quotaUsed}/${res.data.quotaLimit} lượt AI hôm nay.",
+            message = if (silentIfOffline) it.message else statusMsg,
             messageIsError = if (silentIfOffline) it.messageIsError else false,
           )
         }
@@ -237,15 +271,19 @@ class CloudBotViewModel(
       is CloudResult.Error -> {
         if (res.kind == CloudErrorKind.UNAUTHORIZED) {
           store.clearPairing()
+          CloudProManager.refreshFromStorage(getApplication())
           _state.update {
             it.copy(
               summary = store.getSummary(),
-              message = "Thiết bị đã bị thu hồi, hãy ghép đôi lại.",
+              message = "Thiết bị đã bị thu hồi, hãy ghép lại.",
               messageIsError = true,
             )
           }
-        } else if (!silentIfOffline) {
-          _state.update { it.copy(message = res.message, messageIsError = true) }
+        } else {
+          CloudProManager.refreshFromStorage(getApplication())
+          if (!silentIfOffline) {
+            _state.update { it.copy(message = res.message, messageIsError = true) }
+          }
         }
       }
     }
@@ -351,6 +389,7 @@ class CloudBotViewModel(
         client.unpair(cfg.baseUrl, cfg.token)
       }
       store.clearPairing()
+      CloudProManager.refreshFromStorage(getApplication())
       onAudit("cloud_bot_unpair", "done=true", "INFO")
       _state.update {
         it.copy(

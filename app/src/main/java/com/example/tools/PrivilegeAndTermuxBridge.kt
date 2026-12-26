@@ -850,6 +850,7 @@ object PrivilegeAndTermuxBridge {
     executablePath: String = "/data/data/com.termux/files/usr/bin/bash",
     arguments: Array<String> = arrayOf("-lc", "vuz --diag"),
     background: Boolean = false,
+    openTermuxOnFailure: Boolean = false,
   ): Pair<Boolean, String> {
     if (!isPackageInstalled(context.packageManager, "com.termux")) {
       return false to "Termux (com.termux) chưa được cài đặt trên thiết bị."
@@ -857,7 +858,17 @@ object PrivilegeAndTermuxBridge {
     if (!isAllowedExecutablePath(executablePath)) {
       return false to "Bị chặn: Đường dẫn thực thi không nằm trong allowlist ($executablePath)."
     }
-    val cmdSummary = if (arguments.size >= 2 && arguments[0] == "-lc") {
+    val isSecretSetEnv = executablePath.endsWith("/vzbot-config") &&
+      arguments.size >= 3 &&
+      arguments[0] == "setenv"
+    val safeArgsDisplay = if (isSecretSetEnv) {
+      "setenv ${arguments[1]} ***"
+    } else {
+      arguments.joinToString(" ")
+    }
+    val cmdSummary = if (isSecretSetEnv) {
+      "vzbot-config setenv ${arguments[1]}"
+    } else if (arguments.size >= 2 && arguments[0] == "-lc") {
       arguments.drop(1).joinToString(" ")
     } else {
       "${executablePath.substringAfterLast('/')} ${arguments.joinToString(" ")}".trim()
@@ -897,32 +908,27 @@ object PrivilegeAndTermuxBridge {
         putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0")
         putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pendingIntent)
       }
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && background) {
-        try {
+      // Termux docs recommend startService() first to avoid ForegroundServiceDidNotStartInTimeException
+      // on MIUI/HyperOS/Android 12+ when RunCommandService executes a short background command.
+      try {
+        context.startService(intent)
+      } catch (startEx: Exception) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
           context.startForegroundService(intent)
-        } catch (_: Exception) {
-          context.startService(intent)
-        }
-      } else {
-        try {
-          context.startService(intent)
-        } catch (_: Exception) {
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent)
-          } else {
-            throw IllegalStateException("Unable to start Termux RunCommandService")
-          }
+        } else {
+          throw startEx
         }
       }
-      true to "Đã gửi lệnh sang Termux Bridge: ${arguments.joinToString(" ")}"
+      true to "Đã gửi lệnh sang Termux Bridge: ${safeArgsDisplay.ifBlank { executablePath.substringAfterLast('/') }}"
     }.getOrElse { err ->
-      // Fallback: open Termux app directly so user can run `vuz` if background start was restricted
-      runCatching {
-        val launch = context.packageManager.getLaunchIntentForPackage("com.termux")
-          ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (launch != null) context.startActivity(launch)
+      if (openTermuxOnFailure) {
+        runCatching {
+          val launch = context.packageManager.getLaunchIntentForPackage("com.termux")
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          if (launch != null) context.startActivity(launch)
+        }
       }
-      false to "Termux chưa bật allow-external-apps=true hoặc hạn chế nền: ${err.message}"
+      false to "Termux từ chối lệnh nền (${err.javaClass.simpleName}). Hãy kiểm tra allow-external-apps=true, tắt tối ưu pin cho Termux, và đảm bảo đã mở Termux ít nhất 1 lần."
     }
   }
 

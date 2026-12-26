@@ -21,6 +21,7 @@ enum class CloudErrorKind {
   MISSING_TOKEN,
   BAD_REQUEST,
   UNAUTHORIZED,
+  SCOPE_PRO_ONLY,
   DEVICE_LIMIT,
   RATE_LIMITED,
   AI_ERROR,
@@ -52,15 +53,24 @@ data class CloudPairClaimResult(
   val token: String,
   val deviceId: String,
   val deviceName: String,
+  val scope: String = CloudBotConfig.SCOPE_FULL,
+)
+
+data class CloudProInfo(
+  val active: Boolean = false,
+  val untilEpochSec: Long = 0L,
+  val shopEnabled: Boolean = false,
 )
 
 data class CloudMeSnapshot(
   val ok: Boolean,
   val deviceId: String,
   val deviceName: String,
-  val model: String,
-  val quotaUsed: Int,
-  val quotaLimit: Int,
+  val deviceScope: String = CloudBotConfig.SCOPE_FULL,
+  val model: String = "",
+  val quotaUsed: Int = 0,
+  val quotaLimit: Int = 40,
+  val pro: CloudProInfo = CloudProInfo(),
 )
 
 data class CloudAskResult(
@@ -171,11 +181,13 @@ class CloudBotClient(
       .build()
 
     executeJson(standardClient, req, isAskEndpoint = false) { obj ->
+      val rawScope = obj.optString("scope", CloudBotConfig.SCOPE_FULL).trim().lowercase()
       CloudPairClaimResult(
         ok = obj.optBoolean("ok", false),
         token = obj.optString("token", ""),
         deviceId = obj.optString("device_id", ""),
         deviceName = obj.optString("device_name", safeName),
+        scope = if (rawScope == CloudBotConfig.SCOPE_PRO) CloudBotConfig.SCOPE_PRO else CloudBotConfig.SCOPE_FULL,
       )
     }
   }
@@ -199,13 +211,21 @@ class CloudBotClient(
     executeJson(standardClient, req, isAskEndpoint = false) { obj ->
       val dev = obj.optJSONObject("device")
       val quota = obj.optJSONObject("quota")
+      val proObj = obj.optJSONObject("pro")
+      val rawScope = dev?.optString("scope", CloudBotConfig.SCOPE_FULL)?.trim()?.lowercase().orEmpty()
       CloudMeSnapshot(
         ok = obj.optBoolean("ok", false),
         deviceId = dev?.optString("id").orEmpty(),
         deviceName = dev?.optString("name").orEmpty(),
+        deviceScope = if (rawScope == CloudBotConfig.SCOPE_PRO) CloudBotConfig.SCOPE_PRO else CloudBotConfig.SCOPE_FULL,
         model = obj.optString("model", ""),
         quotaUsed = quota?.optInt("used", 0) ?: 0,
         quotaLimit = quota?.optInt("limit", 40) ?: 40,
+        pro = CloudProInfo(
+          active = proObj?.optBoolean("active", false) ?: false,
+          untilEpochSec = proObj?.optLong("until", 0L) ?: 0L,
+          shopEnabled = proObj?.optBoolean("shop", false) ?: false,
+        ),
       )
     }
   }
@@ -380,7 +400,12 @@ class CloudBotClient(
     ): CloudResult.Error = when (code) {
       401 -> CloudResult.Error(
         CloudErrorKind.UNAUTHORIZED,
-        "Thiết bị đã bị thu hồi, hãy ghép đôi lại.",
+        "Thiết bị đã bị thu hồi, hãy ghép lại.",
+        code,
+      )
+      403 -> CloudResult.Error(
+        CloudErrorKind.SCOPE_PRO_ONLY,
+        "Thiết bị này chỉ nhận trạng thái Pro.",
         code,
       )
       429 -> CloudResult.Error(
@@ -390,7 +415,7 @@ class CloudBotClient(
       )
       409 -> CloudResult.Error(
         CloudErrorKind.DEVICE_LIMIT,
-        serverError.ifBlank { "Đã đạt tối đa 5 thiết bị. Hãy gửi /unpair bớt trên bot Telegram." },
+        serverError.ifBlank { "Đã đủ 5 thiết bị, hãy /unpair bớt trong bot." },
         code,
       )
       400 -> CloudResult.Error(

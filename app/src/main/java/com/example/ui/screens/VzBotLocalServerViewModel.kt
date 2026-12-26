@@ -249,7 +249,7 @@ class VzBotLocalServerViewModel(
       var restarted = false
       if (dispatched && serverWasOnline) {
         delay(450L)
-        restarted = VzBotTermuxController.restartServer(getApplication()).first
+        restarted = VzBotTermuxController.restartServerSuspend(getApplication()).first
       }
       onAudit(
         "vzbot_local_secret_rotate",
@@ -380,8 +380,8 @@ class VzBotLocalServerViewModel(
           val upd = res.data.updated.joinToString(", ")
           var note = "Đã đồng bộ [$upd] sang Termux .env (chmod 600)."
           if (res.data.restartRequired) {
-            VzBotTermuxController.restartServer(getApplication())
-            note += " Đã yêu cầu khởi động lại server cho cổng $targetPort."
+            VzBotTermuxController.restartServerSuspend(getApplication())
+            note += " Đã khởi động lại server cho cổng $targetPort."
             delay(1800L)
           }
           onAudit("vzbot_local_config_sync", "updated=$upd restart=${res.data.restartRequired}", "INFO")

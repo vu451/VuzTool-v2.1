@@ -86,16 +86,27 @@ object VzBotTermuxController {
     )
   }
 
+  suspend fun restartServerSuspend(context: Context, pauseMs: Long = 1300L): Pair<Boolean, String> {
+    val perm = inspectPermission(context)
+    if (!perm.termuxInstalled) return false to "Chưa cài đặt Termux (com.termux)."
+    if (!perm.runCommandGranted) return false to "Chưa cấp quyền Termux RUN_COMMAND."
+    stopServer(context)
+    kotlinx.coroutines.delay(pauseMs.coerceIn(500L, 4000L))
+    return startServer(context)
+  }
+
   fun restartServer(context: Context): Pair<Boolean, String> {
     val perm = inspectPermission(context)
     if (!perm.termuxInstalled) return false to "Chưa cài đặt Termux (com.termux)."
     if (!perm.runCommandGranted) return false to "Chưa cấp quyền Termux RUN_COMMAND."
-    return PrivilegeAndTermuxBridge.launchTermuxCommand(
-      context = context,
-      executablePath = "$TERMUX_BIN/bash",
-      arguments = arrayOf("-lc", "vzbot-off && sleep 1 && vzbot-on"),
-      background = true,
-    )
+    // Avoid `bash -lc "vzbot-off && sleep 1 && vzbot-on"` which PolicyEngine rejects.
+    val off = stopServer(context)
+    val on = startServer(context)
+    return if (on.first) {
+      true to "Đã gửi lệnh tắt & bật lại VzBot server."
+    } else {
+      false to (if (!off.first) off.second else on.second)
+    }
   }
 
   fun checkStatus(context: Context): Pair<Boolean, String> {

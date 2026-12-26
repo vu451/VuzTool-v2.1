@@ -324,42 +324,51 @@ fun CyberCard(
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val vuzColors = LocalVuzColors.current
+  val styleTokens = LocalVuzStyle.current
+  val reduceMotion = rememberReduceMotion()
   val outline = MaterialTheme.colorScheme.outline
+  val primary = MaterialTheme.colorScheme.primary
   val resolvedAccent = if (accentColor == Color.Unspecified || accentColor == SurfaceBorder) outline else accentColor
   val hasCustomAccent = resolvedAccent != outline
+  val borderTopAlpha = if (hasCustomAccent) styleTokens.borderAlpha.coerceAtLeast(0.45f) else styleTokens.borderAlpha
   val borderBrush = if (vuzColors.isDark && !hasCustomAccent) {
     Brush.verticalGradient(
       listOf(
-        Color.White.copy(alpha = 0.16f),
-        outline.copy(alpha = 0.85f),
+        primary.copy(alpha = (borderTopAlpha * 0.65f).coerceIn(0.08f, 0.7f)),
+        outline.copy(alpha = (borderTopAlpha + 0.45f).coerceIn(0.35f, 0.95f)),
       ),
     )
   } else {
     Brush.verticalGradient(
       listOf(
-        resolvedAccent.copy(alpha = if (hasCustomAccent) 0.55f else 0.9f),
-        resolvedAccent.copy(alpha = if (hasCustomAccent) 0.25f else 0.8f),
+        resolvedAccent.copy(alpha = borderTopAlpha.coerceIn(0.25f, 0.90f)),
+        resolvedAccent.copy(alpha = (borderTopAlpha * 0.45f).coerceIn(0.15f, 0.60f)),
       ),
     )
   }
-  val glassFill = if (vuzColors.isDark) {
+  val glassFill = if (vuzColors.isDark && styleTokens.glassHighlightAlpha > 0f) {
     Brush.verticalGradient(
       listOf(
-        Color.White.copy(alpha = 0.06f),
+        Color.White.copy(alpha = styleTokens.glassHighlightAlpha),
         Color.Transparent,
       ),
     )
   } else {
     Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
   }
-  Surface(
-    modifier = modifier
+  val sizingModifier = if (reduceMotion) {
+    modifier.fillMaxWidth()
+  } else {
+    modifier
       .fillMaxWidth()
-      .animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)),
+      .animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow))
+  }
+  Surface(
+    modifier = sizingModifier,
     color = MaterialTheme.colorScheme.surface,
-    shape = RoundedCornerShape(18.dp),
-    border = BorderStroke(1.dp, borderBrush),
-    tonalElevation = 1.dp,
+    shape = RoundedCornerShape(styleTokens.cornerRadiusDp.dp),
+    border = BorderStroke(styleTokens.cardBorderWidthDp.dp, borderBrush),
+    tonalElevation = styleTokens.tonalElevationDp.dp,
   ) {
     Column(
       modifier = Modifier

@@ -174,4 +174,14 @@
     <string name="vuzbot_chat_hint">Nhập lệnh (/status, /stats...) hoặc hỏi bot</string>
     <string name="vuzbot_config_builder_title">Trình tạo nhanh config.json VuzBot</string>
     <string name="vuzbot_termux_actions_title">Đồng bộ &amp; Điều khiển VuzBot qua Termux</string>
+    <string name="cloud_pro_activate_cta">Kích hoạt Pro</string>
+    <string name="cloud_pro_pair_cta">Ghép đôi</string>
+    <string name="cloud_pro_refresh_status">Làm mới trạng thái</string>
+    <string name="cloud_pro_open_bot_shop">Mở bot để mua</string>
+    <string name="cloud_pro_unpair">Hủy ghép đôi</string>
+    <string name="cloud_pro_badge_active">Pro đến %1$s</string>
+    <string name="cloud_pro_badge_inactive">Chưa có Pro</string>
+    <string name="cloud_pro_scope_only_note">Thiết bị này chỉ nhận trạng thái Pro (không dùng AI/thông báo qua Cloud).</string>
+    <string name="cloud_pro_steps_guide">1. Mở bot Telegram, mua gói Pro.\n2. Bấm \"🔑 Kích hoạt Pro trong app\" hoặc gửi /linkapp để nhận mã 8 số.\n3. Nhập mã (1234-5678) và URL HTTPS vào đây.</string>
+    <string name="cloud_pro_bot_username_label">Username bot Telegram (tùy chọn)</string>
 </resources>

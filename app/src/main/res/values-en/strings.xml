@@ -173,4 +173,14 @@
     <string name="vuzbot_chat_hint">Enter command (/status, /stats...) or prompt</string>
     <string name="vuzbot_config_builder_title">Visual VuzBot config.json Builder</string>
     <string name="vuzbot_termux_actions_title">Termux VuzBot Sync &amp; Daemon Controls</string>
+    <string name="cloud_pro_activate_cta">Activate Pro</string>
+    <string name="cloud_pro_pair_cta">Pair</string>
+    <string name="cloud_pro_refresh_status">Refresh status</string>
+    <string name="cloud_pro_open_bot_shop">Open bot to buy</string>
+    <string name="cloud_pro_unpair">Unpair</string>
+    <string name="cloud_pro_badge_active">Pro until %1$s</string>
+    <string name="cloud_pro_badge_inactive">No Pro yet</string>
+    <string name="cloud_pro_scope_only_note">This device receives Pro status only (Cloud AI &amp; alerts disabled).</string>
+    <string name="cloud_pro_steps_guide">1. Open the Telegram bot and buy a Pro plan.\n2. Tap \"🔑 Activate Pro in app\" or send /linkapp for an 8-digit code.\n3. Enter the code (1234-5678) and HTTPS URL here.</string>
+    <string name="cloud_pro_bot_username_label">Telegram bot username (optional)</string>
 </resources>
