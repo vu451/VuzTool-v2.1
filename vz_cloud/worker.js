@@ -39,7 +39,7 @@ const fmtCode = (c) => c.slice(0, 4) + "-" + c.slice(4);
 const clip = (s, n = CLIP) => String(s).slice(0, n);
 
 function scrub(env, s) {
-  for (const k of ["BOT_TOKEN", "OPENROUTER_API_KEY", "WEBHOOK_SECRET", "ADMIN_KEY"]) {
+  for (const k of ["BOT_TOKEN", "OPENROUTER_API_KEY", "WEBHOOK_SECRET", "ADMIN_KEY", "KEY_SIGNING_SECRET", "KEY_PAGE_TOKEN"]) {
     if (env[k]) s = s.split(env[k]).join("***");
   }
   return s.replace(/\d{6,12}:[A-Za-z0-9_-]{30,}/g, "***");
@@ -296,8 +296,83 @@ async function claimPair(req, env) {
   sendText(env, rec.chat, `✅ Đã ghép thiết bị "${name}" [${h.slice(0, 6)}].`).catch(() => {});
   return json({ ok: true, token, device_id: h.slice(0, 6), device_name: name });
 }
+// ---------- 24h rotating Link4m access keys (HMAC-SHA256, zero secret in APK)
+const KEY_DAY_MS = 24 * 60 * 60 * 1000;
+function currentCycle(nowMs = Date.now()) {
+  const dayStart = Math.floor(nowMs / KEY_DAY_MS) * KEY_DAY_MS;
+  const cycleId = new Date(dayStart).toISOString().slice(0, 10);
+  return { cycleId, expiresAtMs: dayStart + KEY_DAY_MS };
+}
+function escHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+}
+async function deriveDailyKey(secret, tier, cycleId) {
+  const k = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", k, enc.encode(`vuz-access-v1:${tier}:${cycleId}`)));
+  const raw = hex(sig).toUpperCase().slice(0, 12);
+  const prefix = tier === "pro" ? "VZP" : "VZ";
+  return `${prefix}-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+}
+async function handleVerifyAccessKey(req, env) {
+  if (!env.KEY_SIGNING_SECRET) return json({ ok: false, error: "KEY_SIGNING_SECRET chưa cấu hình trên Worker" }, 503);
+  const body = await readBody(req);
+  const inputKey = body && typeof body.key === "string" ? body.key.trim().toUpperCase() : "";
+  const tier = body && body.tier === "pro" ? "pro" : "standard";
+  if (!inputKey || inputKey.length > 40) return json({ ok: false, error: "Thiếu key hoặc sai định dạng" }, 400);
+  const { cycleId, expiresAtMs } = currentCycle();
+  const expected = await deriveDailyKey(env.KEY_SIGNING_SECRET, tier, cycleId);
+  if (await safeEq(inputKey, expected)) {
+    return json({ ok: true, tier, cycleId, expiresAtMs });
+  }
+  return json({ ok: false, error: "Key sai hoặc đã hết hạn chu kỳ 24h" }, 403);
+}
+async function handleCurrentAccessKeys(env, url) {
+  if (!env.ADMIN_KEY) return json({ ok: false, error: "ADMIN_KEY chưa cấu hình" }, 503);
+  if (!(await safeEq(url.searchParams.get("k") || "", env.ADMIN_KEY))) return json({ ok: false, error: "sai khóa" }, 401);
+  if (!env.KEY_SIGNING_SECRET) return json({ ok: false, error: "KEY_SIGNING_SECRET chưa cấu hình" }, 503);
+  const { cycleId, expiresAtMs } = currentCycle();
+  const [standardKey, proKey] = await Promise.all([
+    deriveDailyKey(env.KEY_SIGNING_SECRET, "standard", cycleId),
+    deriveDailyKey(env.KEY_SIGNING_SECRET, "pro", cycleId),
+  ]);
+  return json({ ok: true, cycleId, expiresAtMs, standardKey, proKey });
+}
+async function handleKeyPage(env, url) {
+  if (!env.KEY_SIGNING_SECRET) return new Response("KEY_SIGNING_SECRET missing", { status: 503 });
+  if (env.KEY_PAGE_TOKEN) {
+    const provided = url.searchParams.get("t") || "";
+    if (!(await safeEq(provided, env.KEY_PAGE_TOKEN))) {
+      return new Response("Forbidden", { status: 403 });
+    }
+  }
+  const tier = url.searchParams.get("tier") === "pro" ? "pro" : "standard";
+  const { cycleId, expiresAtMs } = currentCycle();
+  const key = await deriveDailyKey(env.KEY_SIGNING_SECRET, tier, cycleId);
+  const title = tier === "pro" ? "VZ TOOL — Key Pro (24h)" : "VZ TOOL — Key Thường (24h)";
+  const expiry = new Date(expiresAtMs).toISOString().replace("T", " ").slice(0, 16) + " UTC";
+  const safeTitle = escHtml(title);
+  const safeKey = escHtml(key);
+  const safeExpiry = escHtml(expiry);
+  const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${safeTitle}</title>` +
+    `<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#070B14;color:#F4F8FF;font-family:system-ui,sans-serif;padding:20px}` +
+    `.card{max-width:420px;width:100%;background:#111B2D;border:1px solid #24344D;border-radius:18px;padding:24px;text-align:center}` +
+    `.key{font-family:ui-monospace,monospace;font-size:22px;font-weight:700;letter-spacing:1px;background:#0B1220;border:1px solid #168BFF;border-radius:12px;padding:14px;margin:16px 0;word-break:break-all;color:#36C5FF}` +
+    `button{background:#168BFF;color:#04101F;border:0;border-radius:12px;padding:12px 20px;font-weight:700;font-size:15px;cursor:pointer;width:100%}` +
+    `.meta{color:#91A4BE;font-size:13px;margin-top:12px}</style></head><body><div class="card">` +
+    `<h2>${safeTitle}</h2><p class="meta">Dán mã này vào VZ Tool để mở khóa 24 giờ.</p>` +
+    `<div class="key" id="k">${safeKey}</div>` +
+    `<button onclick="navigator.clipboard.writeText(document.getElementById('k').innerText).then(()=>this.innerText='Đã sao chép!')">Sao chép Key</button>` +
+    `<p class="meta">Chu kỳ đổi mới lúc: ${safeExpiry}</p></div></body></html>`;
+  return new Response(html, {
+    status: 200,
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
 async function apiRoute(req, env, path) {
   if (path === "/api/health") return json({ ok: true, name: "vz-cloud-bot", version: VERSION });
+  if (path === "/api/access-key/verify") return req.method === "POST" ? handleVerifyAccessKey(req, env) : json({ ok: false, error: "method" }, 405);
+  if (path === "/api/access-key/current") return req.method === "GET" ? handleCurrentAccessKeys(env, new URL(req.url)) : json({ ok: false, error: "method" }, 405);
   if (req.method !== "POST" && req.method !== "GET") return json({ ok: false, error: "method" }, 405);
   if (path === "/api/pair/claim") return req.method === "POST" ? claimPair(req, env) : json({ ok: false, error: "method" }, 405);
   const dev = await authDevice(req, env);
@@ -356,6 +431,7 @@ async function route(req, env, ctx) {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
   if (path === "/") return json({ ok: true, name: "vz-cloud-bot", version: VERSION });
+  if (path === "/key-page" && req.method === "GET") return handleKeyPage(env, url);
   if (path === "/setup" && req.method === "GET") return setup(req, env, url);
   if (path === "/telegram" && req.method === "POST") {
     if (!env.WEBHOOK_SECRET) return json({ ok: false }, 503);

@@ -41,6 +41,7 @@ import com.example.security.DistributionPolicy
 import com.example.tools.CacheCleanupInfo
 import com.example.tools.FloatingHudService
 import com.example.tools.VuzDnsVpnService
+import com.example.ui.components.AccessKeySettingsSection
 import com.example.ui.components.CyberCard
 import com.example.ui.components.LanguageToggleButton
 import com.example.ui.components.NeonBadge
@@ -87,6 +88,7 @@ fun SettingsScreen(
   onSignOutGoogle: () -> Unit,
   onLogout: () -> Unit,
   onOpenSetupCenter: () -> Unit = {},
+  onOpenAccessKeys: () -> Unit = {},
 ) {
   val context = LocalContext.current
   var backendUrl by remember(settings.backendUrl) { mutableStateOf(settings.backendUrl) }
@@ -215,6 +217,13 @@ fun SettingsScreen(
         )
         ThemeStudioSection(language = language)
       }
+    }
+
+    item {
+      AccessKeySettingsSection(
+        language = language,
+        onOpenKeyScreen = onOpenAccessKeys,
+      )
     }
 
     item {

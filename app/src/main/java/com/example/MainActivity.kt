@@ -60,6 +60,7 @@ import com.example.security.ClipboardSafetyHelper
 import com.example.security.configureAppCheck
 import androidx.lifecycle.lifecycleScope
 import com.example.tools.BridgeDeepLinkRequest
+import com.example.tools.AccessKeyManager
 import com.example.tools.CloudProManager
 import com.example.tools.PrivilegeAndTermuxBridge
 import kotlinx.coroutines.launch
@@ -123,6 +124,7 @@ class MainActivity : FragmentActivity() {
     ReminderNotifier.ensureChannel(this)
     CloudProManager.schedulePeriodicRefresh(this)
     lifecycleScope.launch {
+      AccessKeyManager.refresh(this@MainActivity)
       CloudProManager.refreshFromStorage(this@MainActivity)
       CloudProManager.refreshFromServer(this@MainActivity)
     }
@@ -444,10 +446,12 @@ fun VuzToolApp(
     },
     contentWindowInsets = WindowInsets.safeDrawing,
   ) { innerPadding ->
+    val accessKeyState by AccessKeyManager.state.collectAsStateWithLifecycle()
     val rootStage = when {
       isBooting -> "boot"
       !settings.onboardingCompleted -> "onboarding"
       !isWorkspaceEntered -> "auth"
+      accessKeyState.gateRequiredAndLocked -> "access_key_gate"
       else -> "workspace"
     }
 
@@ -502,6 +506,13 @@ fun VuzToolApp(
           modifier = Modifier.padding(innerPadding),
         )
 
+        "access_key_gate" -> com.example.ui.screens.AccessKeyGateScreen(
+          language = language,
+          deviceId = vm.repo.deviceId,
+          isStartupGate = true,
+          modifier = Modifier.padding(innerPadding),
+        )
+
         else -> {
 
     val activeSession = session ?: AuthSessionState(
@@ -522,6 +533,7 @@ fun VuzToolApp(
       val obs = LifecycleEventObserver { _, event ->
         if (event == Lifecycle.Event.ON_RESUME) {
           proRefreshScope.launch {
+            AccessKeyManager.refresh(appCtx)
             CloudProManager.refreshFromStorage(appCtx)
             CloudProManager.refreshFromServer(appCtx)
           }
@@ -530,8 +542,8 @@ fun VuzToolApp(
       appLifecycleOwner.lifecycle.addObserver(obs)
       onDispose { appLifecycleOwner.lifecycle.removeObserver(obs) }
     }
-    // Preserve legacy Pro/license flow while unlocking Pro via Cloud Bot server-verified `until`.
-    val isProUser = (license?.planCode != PlanType.FREE.code && license?.isActive == true) || cloudProState.active
+    // Paid Pro removed: advanced features unlock via 24h Link4m Pro Key.
+    val isProUser = accessKeyState.proActive
 
     val barDestinations = remember(appMode) {
       if (appMode == AppMode.DEVELOPER) {
@@ -553,9 +565,7 @@ fun VuzToolApp(
         add(MainDestination.STORE)
         add(MainDestination.AI)
         add(MainDestination.PROFILE)
-        if (session != null) {
-          add(MainDestination.LICENSES)
-        }
+        add(MainDestination.LICENSES)
         add(MainDestination.SETTINGS)
       }
     }
@@ -1064,25 +1074,11 @@ fun VuzToolApp(
                   onRunNetworkTool = vm::runTool,
                 )
 
-                MainDestination.LICENSES -> LicensePaymentScreen(
-                  session = activeSession,
+                MainDestination.LICENSES -> com.example.ui.screens.AccessKeyGateScreen(
                   language = language,
-                  settings = settings,
-                  license = license,
-                  plans = plans,
-                  campaigns = campaigns,
-                  payments = userPayments,
-                  licenseHistory = userLicenseHistory,
-                  onRedeemCode = vm::redeemCode,
-                  onRequestPayment = vm::requestPayment,
-                  onClaimCampaign = vm::claimCampaign,
-                  onRefreshLicense = vm::refreshLicense,
-                  onTransferDevice = vm::transferDevice,
-                  backendUsername = backendUsername,
-                  licenseSyncing = licenseSyncing,
-                  onConnectBackend = vm::connectBackendAndSyncLicense,
-                  onDisconnectBackend = vm::disconnectBackend,
-                  onShowBanner = vm::postBanner,
+                  deviceId = vm.repo.deviceId,
+                  isStartupGate = false,
+                  onOpenSettings = { currentDest = MainDestination.SETTINGS },
                 )
 
                 MainDestination.SETTINGS -> SettingsScreen(
@@ -1131,6 +1127,7 @@ fun VuzToolApp(
                   onSignOutGoogle = { syncVm.signOutGoogle(context) },
                   onLogout = vm::logout,
                   onOpenSetupCenter = { showSetupCenterSheet = true },
+                  onOpenAccessKeys = { currentDest = MainDestination.LICENSES },
                 )
               }
             }
